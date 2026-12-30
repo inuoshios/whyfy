@@ -542,7 +542,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     CGFloat mainX = hero.origin.x + 71.0;
     CGFloat rightW = 84.0;
     CGFloat mainW = NSMaxX(hero) - 13.0 - rightW - 8.0 - mainX;
-    WFDrawText(@"Current network", WFFont(9.0, NSFontWeightBold), WFFaint(dark), NSMakeRect(mainX, hero.origin.y + 12.0, mainW, 11.0), NSTextAlignmentLeft, NSLineBreakByClipping, 1.1);
+    WFDrawText(@"CURRENT NETWORK", WFFont(9.5, NSFontWeightBold), WFFaint(dark), NSMakeRect(mainX, hero.origin.y + 11.5, mainW, 12.0), NSTextAlignmentLeft, NSLineBreakByClipping, 1.2);
     WFDrawText(WFStr(m[@"ssid"]), WFFont(17.0, NSFontWeightSemibold), WFInk(dark), NSMakeRect(mainX, hero.origin.y + 23.0, mainW, 21.0), NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -0.3);
     WFDrawText(WFStr(m[@"meta"]), WFFont(11.0, NSFontWeightMedium), WFMuted(dark), NSMakeRect(mainX, hero.origin.y + 46.0, mainW, 14.0), NSTextAlignmentLeft, NSLineBreakByTruncatingTail, 0);
 
@@ -571,7 +571,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
 
     // Section head
     NSRect section = [self rectFor:@"section"];
-    WFDrawText(@"Saved nearby", WFFont(9.5, NSFontWeightBold), WFFaint(dark), NSMakeRect(section.origin.x + 4.0, section.origin.y + 3.0, 120.0, 13.0), NSTextAlignmentLeft, NSLineBreakByClipping, 1.2);
+    WFDrawText(@"SAVED NEARBY", WFFont(9.5, NSFontWeightBold), WFFaint(dark), NSMakeRect(section.origin.x + 4.0, section.origin.y + 2.5, 140.0, 13.0), NSTextAlignmentLeft, NSLineBreakByClipping, 1.2);
     NSString *chip = WFStr(m[@"nearby_chip"]);
     if (chip.length > 0) {
         NSFont *chipFont = WFFont(10.0, NSFontWeightSemibold);
@@ -731,7 +731,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     WFFillGradientCircle(orb, WFColor(109, 87, 64, 1), WFColor(43, 34, 24, 1));
     WFDrawSymbol(@"location", NSInsetRect(orb, 14.5, 14.5), 23.0, NSFontWeightSemibold, WFColor(255, 230, 196, 1));
     CGFloat y = NSMaxY(orb) + 5.0;
-    WFDrawText(@"Permission needed", WFFont(9.0, NSFontWeightBold), WFWarm(dark), NSMakeRect(card.origin.x + 16.0, y, 292.0, 12.0), NSTextAlignmentCenter, NSLineBreakByClipping, 1.1);
+    WFDrawText(@"PERMISSION NEEDED", WFFont(9.5, NSFontWeightBold), WFWarm(dark), NSMakeRect(card.origin.x + 16.0, y, 292.0, 12.0), NSTextAlignmentCenter, NSLineBreakByClipping, 1.2);
     y += 12.0 + 2.0;
     WFDrawText(WFStr(m[@"permission_title"]), WFFont(16.0, NSFontWeightSemibold), WFInk(dark), NSMakeRect(card.origin.x + 16.0, y, 292.0, 21.0), NSTextAlignmentCenter, NSLineBreakByTruncatingTail, -0.25);
     y += 21.0 + 3.0;
