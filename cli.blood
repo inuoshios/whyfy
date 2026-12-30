@@ -75,8 +75,8 @@ fn print_result(result: ouroboros.protocol.ScanResult) -> u8 needs { std.sys.Std
         std.sys.Stdio.write_out("Scan failed: ${result.error}\n")?
         return 1u8
     }
-    let out = "SSID                              RSSI       BSSID             SECURITY\n"
-    out.push("-----------------------------------------------------------------------------\n")
+    let out = "${pad_right("SSID", 32u64)} ${pad_right("RSSI", 10u64)} ${pad_right("BSSID", 17u64)} SECURITY\n"
+    out.push("----------------------------------------------------------------------\n")
     for net in result.networks {
         let rssi_text = "${net.rssi} dBm"
         let security = ouroboros.platform.security_label(net.security.to_i32())

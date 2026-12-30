@@ -872,6 +872,7 @@ pub fn run() -> u8 needs { ouroboros.platform.Sys, std.sys.Fs, std.sys.Env, std.
     ouroboros.platform.menu_create()
     let r = Runtime.new(move cfg, move p)
     r.log("ouroboros starting")
+    r.log("config: scan_interval=${r.cfg.scan_interval_ms}ms threshold=${r.cfg.switch_threshold_dbm}dBm cooldown=${r.cfg.cooldown_ms}ms confirm_scans=${r.cfg.confirm_scans} whitelist=${r.cfg.whitelist.len()}")
     if r.cfg.apple_provider {
         r.log("note: apple_provider is ignored; CoreWLAN and networksetup are always used together")
     }

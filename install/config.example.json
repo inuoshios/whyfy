@@ -1,0 +1,8 @@
+{
+    "scan_interval": "5s",
+    "switch_threshold_dbm": 10,
+    "cooldown_period": "5m",
+    "whitelist": [],
+    "confirm_scans": 3,
+    "apple_provider": false
+}
