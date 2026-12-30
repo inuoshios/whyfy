@@ -1,11 +1,11 @@
 Package {
-    name: "ouroboros"
+    name: "whyfy"
     version: "1.0.0"
-    entry: "ouroboros.main"
+    entry: "whyfy.main"
     ffi: Ffi {
-        symbols: ["ob_*"]
+        symbols: ["wf_*"]
         macos: Link {
-            c_sources: ["native/ouroboros.m"]
+            c_sources: ["native/whyfy.m", "native/whyfy_ui.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["Foundation", "AppKit", "CoreWLAN", "CoreLocation", "ServiceManagement"]
         }

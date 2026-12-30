@@ -1,6 +1,6 @@
-/// JSON exchanged between the app and `ouroboros --scan` through
+/// JSON exchanged between the app and `whyfy --scan` through
 /// `scan.request` (a plain token line) and `scan.result.json`.
-namespace ouroboros.protocol
+namespace whyfy.protocol
 
 @derive(std.Json)
 pub struct ScanNet {
@@ -16,4 +16,43 @@ pub struct ScanResult {
     pub ok: bool,
     pub error: str,
     pub networks: Vec<ScanNet>,
+}
+
+/// One row in the popover's "Saved nearby" list. `tone` is "accent", "normal" or "weak".
+@derive(std.Json)
+pub struct UiRow {
+    pub ssid: str,
+    pub sub: str,
+    pub badge: str,
+    pub rssi: str,
+    pub rssi_unit: str,
+    pub bars: i64,
+    pub tone: str,
+    pub current: bool,
+    pub best: bool,
+}
+
+/// Everything the native popover needs for one frame, encoded as JSON by the app.
+/// `mode` is "live" or "permission". `mood` is "good" or "weak".
+@derive(std.Json)
+pub struct UiModel {
+    pub mode: str,
+    pub menu_title: str,
+    pub chip: str,
+    pub chip_tone: str,
+    pub ssid: str,
+    pub meta: str,
+    pub rssi: str,
+    pub rssi_unit: str,
+    pub mood: str,
+    pub spark: Vec<i64>,
+    pub auto_on: bool,
+    pub auto_caption: str,
+    pub nearby_chip: str,
+    pub rows: Vec<UiRow>,
+    pub login_on: bool,
+    pub permission_title: str,
+    pub permission_body: str,
+    pub permission_button: str,
+    pub notice: str,
 }

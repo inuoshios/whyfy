@@ -1,9 +1,9 @@
 #!/bin/sh
-# Create the local self-signed code-signing identity Ouroboros uses.
+# Create the local self-signed code-signing identity Whyfy uses.
 # A stable signature lets macOS keep the Location permission across rebuilds.
 set -eu
 
-NAME="${1:-Ouroboros Local Dev}"
+NAME="${1:-Whyfy Local Dev}"
 KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 if security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -qF "\"$NAME\""; then
@@ -11,7 +11,7 @@ if security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -qF "\"$
     exit 0
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/ouroboros-cert.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/whyfy-cert.XXXXXX")
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
@@ -22,7 +22,7 @@ openssl req -x509 -newkey rsa:2048 -nodes \
     -addext "keyUsage=critical,digitalSignature" \
     -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null
 
-PASS="ouroboros-$$-$(date +%s)"
+PASS="whyfy-$$-$(date +%s)"
 openssl pkcs12 -export -legacy -macalg sha1 \
     -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES \
     -out "$TMP/cert.p12" -inkey "$TMP/key.pem" -in "$TMP/cert.pem" \

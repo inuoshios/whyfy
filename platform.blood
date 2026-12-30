@@ -1,11 +1,11 @@
-/// Blood side of the macOS bridge in `native/ouroboros.m`.
+/// Blood side of the macOS bridge in `native/whyfy.m`.
 ///
 /// `Sys` is the only extern service. The wrappers below hide fixed output buffers
 /// and byte counts from the app: they return owned Blood values and never block
 /// the main loop for scanning or joining (those are polled handles).
-namespace ouroboros.platform
+namespace whyfy.platform
 
-// Keep these in sync with the OB_CLICK_* enum in native/ouroboros.m.
+// Keep these in sync with the WF_CLICK_* enum in native/whyfy_ui.m.
 pub const CLICK_AUTO: u32 = 1u32
 pub const CLICK_SCAN: u32 = 2u32
 pub const CLICK_RECONNECT: u32 = 4u32
@@ -34,23 +34,18 @@ priv const BSSID_CAP: u64 = 32u64
 priv const NAME_CAP: u64 = 64u64
 
 pub extern service Sys {
-    fn app_init() = "ob_app_init"
-    fn menu_create() = "ob_menu_create"
-    fn menu_pump(seconds: f64) = "ob_menu_pump"
-    fn menu_take_clicks() -> u32 = "ob_menu_take_clicks"
-    fn menu_set_title(text: [u8]) = "ob_menu_set_title"
-    fn menu_set_status(text: [u8]) = "ob_menu_set_status"
-    fn menu_set_signal(text: [u8]) = "ob_menu_set_signal"
-    fn menu_set_auto(text: [u8], checked: i32) = "ob_menu_set_auto"
-    fn menu_set_login(checked: i32) = "ob_menu_set_login"
-    fn menu_set_loc_visible(visible: i32) = "ob_menu_set_loc_visible"
+    fn app_init() = "wf_app_init"
+    fn ui_init() = "wf_ui_init"
+    fn ui_pump(seconds: f64) = "wf_ui_pump"
+    fn ui_update(json: [u8]) = "wf_ui_update"
+    fn ui_take_clicks() -> u32 = "wf_ui_take_clicks"
 
-    fn location_init() = "ob_location_init"
-    fn location_request() = "ob_location_request"
-    fn location_status() -> i32 = "ob_location_status"
+    fn location_init() = "wf_location_init"
+    fn location_request() = "wf_location_request"
+    fn location_status() -> i32 = "wf_location_status"
 
-    fn wifi_power() -> i32 = "ob_wifi_power"
-    fn wifi_iface(mut out: [u8]) -> i32 = "ob_wifi_iface"
+    fn wifi_power() -> i32 = "wf_wifi_power"
+    fn wifi_iface(mut out: [u8]) -> i32 = "wf_wifi_iface"
     fn wifi_current(
         mut ssid: [u8],
         mut ssid_len: u64,
@@ -59,11 +54,11 @@ pub extern service Sys {
         mut rssi: i32,
         mut phy: i32,
         mut security: i32,
-    ) -> i32 = "ob_wifi_current"
+    ) -> i32 = "wf_wifi_current"
 
-    fn scan_start() -> u64 = "ob_scan_start"
-    fn scan_poll(handle: u64) -> i32 = "ob_scan_poll"
-    fn scan_count(handle: u64) -> i32 = "ob_scan_count"
+    fn scan_start() -> u64 = "wf_scan_start"
+    fn scan_poll(handle: u64) -> i32 = "wf_scan_poll"
+    fn scan_count(handle: u64) -> i32 = "wf_scan_count"
     fn scan_at(
         handle: u64,
         idx: i32,
@@ -74,27 +69,27 @@ pub extern service Sys {
         mut rssi: i32,
         mut phy: i32,
         mut security: i32,
-    ) -> i32 = "ob_scan_at"
-    fn scan_release(handle: u64) = "ob_scan_release"
+    ) -> i32 = "wf_scan_at"
+    fn scan_release(handle: u64) = "wf_scan_release"
 
-    fn join_start(ssid: [u8]) -> u64 = "ob_join_start"
-    fn join_poll(handle: u64) -> i32 = "ob_join_poll"
-    fn join_detail(handle: u64) -> i32 = "ob_join_detail"
-    fn join_release(handle: u64) = "ob_join_release"
+    fn join_start(ssid: [u8]) -> u64 = "wf_join_start"
+    fn join_poll(handle: u64) -> i32 = "wf_join_poll"
+    fn join_detail(handle: u64) -> i32 = "wf_join_detail"
+    fn join_release(handle: u64) = "wf_join_release"
 
-    fn preferred_refresh() -> i32 = "ob_preferred_refresh"
-    fn preferred_count() -> i32 = "ob_preferred_count"
-    fn preferred_at(idx: i32, mut out: [u8], mut out_len: u64) -> i32 = "ob_preferred_at"
+    fn preferred_refresh() -> i32 = "wf_preferred_refresh"
+    fn preferred_count() -> i32 = "wf_preferred_count"
+    fn preferred_at(idx: i32, mut out: [u8], mut out_len: u64) -> i32 = "wf_preferred_at"
 
-    fn log_append(path: [u8], line: [u8]) = "ob_log_append"
-    fn open_logs(path: [u8]) -> i32 = "ob_open_logs"
-    fn open_location_settings() -> i32 = "ob_open_location_settings"
+    fn log_append(path: [u8], line: [u8]) = "wf_log_append"
+    fn open_logs(path: [u8]) -> i32 = "wf_open_logs"
+    fn open_location_settings() -> i32 = "wf_open_location_settings"
 
-    fn login_item_status() -> i32 = "ob_login_item_status"
-    fn login_item_set(on: i32) -> i32 = "ob_login_item_set"
+    fn login_item_status() -> i32 = "wf_login_item_status"
+    fn login_item_set(on: i32) -> i32 = "wf_login_item_set"
 
-    fn single_instance() -> i32 = "ob_single_instance"
-    fn process_id() -> i32 = "ob_process_id"
+    fn single_instance() -> i32 = "wf_single_instance"
+    fn process_id() -> i32 = "wf_process_id"
 }
 
 /// The current connection as reported by CoreWLAN.
@@ -167,21 +162,10 @@ pub fn phy_label(code: i32) -> str {
 // MARK: - Tiny bridge calls
 
 pub fn app_init() needs { Sys } { Sys.app_init() }
-pub fn menu_create() needs { Sys } { Sys.menu_create() }
-pub fn menu_pump(seconds: f64) needs { Sys } { Sys.menu_pump(seconds) }
-pub fn menu_take_clicks() -> u32 needs { Sys } { Sys.menu_take_clicks() }
-pub fn menu_set_title(text: str) needs { Sys } { Sys.menu_set_title(text) }
-pub fn menu_set_status(text: str) needs { Sys } { Sys.menu_set_status(text) }
-pub fn menu_set_signal(text: str) needs { Sys } { Sys.menu_set_signal(text) }
-pub fn menu_set_auto(text: str, checked: bool) needs { Sys } {
-    Sys.menu_set_auto(text, if checked { 1i32 } else { 0i32 })
-}
-pub fn menu_set_login(checked: bool) needs { Sys } {
-    Sys.menu_set_login(if checked { 1i32 } else { 0i32 })
-}
-pub fn menu_set_loc_visible(visible: bool) needs { Sys } {
-    Sys.menu_set_loc_visible(if visible { 1i32 } else { 0i32 })
-}
+pub fn ui_init() needs { Sys } { Sys.ui_init() }
+pub fn ui_pump(seconds: f64) needs { Sys } { Sys.ui_pump(seconds) }
+pub fn ui_update(json: str) needs { Sys } { Sys.ui_update(json) }
+pub fn ui_take_clicks() -> u32 needs { Sys } { Sys.ui_take_clicks() }
 
 pub fn location_init() needs { Sys } { Sys.location_init() }
 pub fn location_request() needs { Sys } { Sys.location_request() }

@@ -1,10 +1,10 @@
-/// Pure switching policy for Ouroboros.
+/// Pure switching policy for Whyfy.
 ///
 /// Nothing in this file touches the network, a clock, or the operating system:
 /// callers observe Wi-Fi (power, current network, scan) and hand it to
 /// `Monitor.decide`, then report the join result with `record_join_success` or
 /// `record_join_failure`. That keeps every rule testable without real Wi-Fi.
-namespace ouroboros.core
+namespace whyfy.core
 
 /// Why the monitor wants to join a network.
 @derive(Copy, Eq, Show)
@@ -99,6 +99,60 @@ pub fn best_allowed(scan: [Network], allowed: [str]) -> Option<Network> {
     }
 }
 
+/// Allowed nearby networks, strongest first, one entry per SSID (its strongest AP).
+/// Empty, redacted and RSSI-0 entries are skipped; at most `limit` entries are returned.
+pub fn rank_allowed(scan: [Network], allowed: [str], limit: u64) -> Vec<Network> {
+    let unique: Vec<Network> = Vec.new<Network>()
+    for n in scan {
+        if n.rssi == 0i32 || n.ssid.len() == 0u64 || n.ssid == "<redacted>" {
+            continue
+        }
+        if !ssid_allowed(allowed, n.ssid) {
+            continue
+        }
+        let found: bool = false
+        let found_idx: u64 = 0u64
+        let i: u64 = 0u64
+        while i < unique.len() {
+            if unique[i].ssid == n.ssid {
+                found = true
+                found_idx = i
+                break
+            }
+            i += 1u64
+        }
+        if found {
+            if n.rssi > unique[found_idx].rssi {
+                unique[found_idx].rssi = n.rssi
+            }
+        } else {
+            unique.push(Network { ssid: n.ssid.clone(), rssi: n.rssi })
+        }
+    }
+    let out: Vec<Network> = Vec.new<Network>()
+    let used: Vec<bool> = Vec.filled(unique.len(), false)
+    let picked: u64 = 0u64
+    while picked < limit && picked < unique.len() {
+        let best_i: u64 = 0u64
+        let best_set: bool = false
+        let i: u64 = 0u64
+        while i < unique.len() {
+            if !used[i] && (!best_set || unique[i].rssi > unique[best_i].rssi) {
+                best_i = i
+                best_set = true
+            }
+            i += 1u64
+        }
+        if !best_set {
+            break
+        }
+        used[best_i] = true
+        out.push(Network { ssid: unique[best_i].ssid.clone(), rssi: unique[best_i].rssi })
+        picked += 1u64
+    }
+    out
+}
+
 /// Monitor-owned state between ticks. Built by `Monitor.new`; mutated by this module.
 pub struct Monitor {
     priv last_switch_ms: Option<u64>,
@@ -135,6 +189,16 @@ pub fn Monitor.in_backoff(m: Monitor, now_ms: u64) -> bool {
     now_ms < m.backoff_until_ms
 }
 
+/// The SSID currently being confirmed for an upgrade, or "" when none.
+pub fn Monitor.candidate_ssid(m: Monitor) -> str {
+    m.candidate_ssid.clone()
+}
+
+/// How many consecutive scans have agreed on the current candidate.
+pub fn Monitor.candidate_count(m: Monitor) -> u32 {
+    m.candidate_count
+}
+
 /// Drop any half-built upgrade candidate (manual action, permission loss, power off)
 /// so the next upgrade has to confirm from scratch.
 pub fn Monitor.clear_candidate(mut m: Monitor) {
@@ -169,7 +233,7 @@ pub fn Monitor.record_join_failure(mut m: Monitor, now_ms: u64, policy: Policy) 
 /// Decide what to do for one observation.
 ///
 /// Rules, in order:
-/// 1. Wi-Fi powered off: never join, drop any candidate. (Ouroboros never turns Wi-Fi on.)
+/// 1. Wi-Fi powered off: never join, drop any candidate. (Whyfy never turns Wi-Fi on.)
 /// 2. A failed join in backoff: do nothing, including not counting confirmations.
 /// 3. Disconnected: join the strongest allowed network now; cooldown does not apply.
 /// 4. Connected: only upgrade to a different allowed network whose signal is at least

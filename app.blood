@@ -1,9 +1,9 @@
-/// Ouroboros menu bar app runtime.
+/// Whyfy menu bar app runtime.
 ///
 /// Everything in this file runs on the main thread. Blocking macOS work (CoreWLAN
 /// scans, networksetup joins) happens in native background jobs that the loop polls,
 /// so the menu stays responsive and at most one scan or join is ever in flight.
-namespace ouroboros.app
+namespace whyfy.app
 
 priv const PHASE_WAITING: i32 = 0i32
 priv const PHASE_AUTHORIZED: i32 = 1i32
@@ -40,9 +40,9 @@ enum Job {
 
 /// Whole app state. Lives only on the main thread.
 pub struct Runtime {
-    cfg: ouroboros.config.Config,
-    policy: ouroboros.core.Policy,
-    monitor: ouroboros.core.Monitor,
+    cfg: whyfy.config.Config,
+    policy: whyfy.core.Policy,
+    monitor: whyfy.core.Monitor,
     saved: Vec<str>,
     allowed: Vec<str>,
     job: Job,
@@ -57,7 +57,7 @@ pub struct Runtime {
     power_known: bool,
     power_on: bool,
     iface: str,
-    current: Option<ouroboros.platform.CurrentInfo>,
+    current: Option<whyfy.platform.CurrentInfo>,
     last_ssid: str,
 
     next_scan_ms: u64,
@@ -66,23 +66,20 @@ pub struct Runtime {
     next_login_ms: u64,
     login_status: i32,
     running: bool,
-    paths: ouroboros.paths.Paths,
+    paths: whyfy.paths.Paths,
+    joining_ssid: str,
+    joining_upgrade: bool,
 
     // Last values pushed to AppKit / status.txt, to avoid useless updates.
-    ui_ready: bool,
-    ui_title: str,
-    ui_status: str,
-    ui_signal: str,
-    ui_auto_text: str,
-    ui_auto_checked: bool,
-    ui_login_checked: bool,
-    ui_loc_visible: bool,
+    ui_json: str,
+    rssi_history: Vec<i64>,
+    nearby: Vec<whyfy.core.Network>,
     snapshot_text: str,
 }
 
-pub fn Runtime.new(move cfg: ouroboros.config.Config, move p: ouroboros.paths.Paths) -> Runtime {
-    let defaults = ouroboros.core.Policy.defaults()
-    let pol = ouroboros.core.Policy {
+pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> Runtime {
+    let defaults = whyfy.core.Policy.defaults()
+    let pol = whyfy.core.Policy {
         threshold_dbm: cfg.switch_threshold_dbm,
         cooldown_ms: cfg.cooldown_ms,
         confirm_scans: cfg.confirm_scans,
@@ -92,7 +89,7 @@ pub fn Runtime.new(move cfg: ouroboros.config.Config, move p: ouroboros.paths.Pa
     Runtime {
         cfg: cfg,
         policy: pol,
-        monitor: ouroboros.core.Monitor.new(),
+        monitor: whyfy.core.Monitor.new(),
         saved: Vec.new<str>(),
         allowed: Vec.new<str>(),
         job: Job.Idle,
@@ -101,7 +98,7 @@ pub fn Runtime.new(move cfg: ouroboros.config.Config, move p: ouroboros.paths.Pa
         pending_cli_token: "",
         note_text: "",
         note_until_ms: 0u64,
-        loc: ouroboros.platform.LOCATION_UNKNOWN,
+        loc: whyfy.platform.LOCATION_UNKNOWN,
         loc_phase: PHASE_WAITING,
         power_known: false,
         power_on: false,
@@ -115,14 +112,11 @@ pub fn Runtime.new(move cfg: ouroboros.config.Config, move p: ouroboros.paths.Pa
         login_status: -2i32,
         running: true,
         paths: p,
-        ui_ready: false,
-        ui_title: "",
-        ui_status: "",
-        ui_signal: "",
-        ui_auto_text: "",
-        ui_auto_checked: true,
-        ui_login_checked: false,
-        ui_loc_visible: false,
+        joining_ssid: "",
+        joining_upgrade: false,
+        ui_json: "",
+        rssi_history: Vec.new<i64>(),
+        nearby: Vec.new<whyfy.core.Network>(),
         snapshot_text: "",
     }
 }
@@ -133,15 +127,35 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } {
 
 priv fn signal_mood(rssi: i32) -> str {
     if rssi == 0i32 {
-        "mysterious"
+        "Mysterious"
     } else if rssi >= -50i32 {
-        "sparkly"
+        "Sparkly"
     } else if rssi >= -65i32 {
-        "cozy"
+        "Cozy"
     } else if rssi >= -75i32 {
-        "wobbly"
+        "Wobbly"
     } else {
-        "far away"
+        "Far away"
+    }
+}
+
+priv fn rssi_display(rssi: i32) -> str {
+    if rssi < 0i32 {
+        "−${-rssi}"
+    } else {
+        "${rssi}"
+    }
+}
+
+priv fn bars_for_rssi(rssi: i32) -> i64 {
+    if rssi >= -53i32 {
+        4i64
+    } else if rssi >= -65i32 {
+        3i64
+    } else if rssi >= -76i32 {
+        2i64
+    } else {
+        1i64
     }
 }
 
@@ -154,13 +168,13 @@ priv fn display_ssid(ssid: str) -> str {
 }
 
 priv fn permission_label(st: i32) -> str {
-    if st == ouroboros.platform.LOCATION_ALWAYS || st == ouroboros.platform.LOCATION_WHEN_IN_USE {
+    if st == whyfy.platform.LOCATION_ALWAYS || st == whyfy.platform.LOCATION_WHEN_IN_USE {
         "authorized"
-    } else if st == ouroboros.platform.LOCATION_DENIED {
+    } else if st == whyfy.platform.LOCATION_DENIED {
         "denied"
-    } else if st == ouroboros.platform.LOCATION_RESTRICTED {
+    } else if st == whyfy.platform.LOCATION_RESTRICTED {
         "restricted"
-    } else if st == ouroboros.platform.LOCATION_NOT_DETERMINED {
+    } else if st == whyfy.platform.LOCATION_NOT_DETERMINED {
         "not determined"
     } else {
         "unknown"
@@ -168,9 +182,9 @@ priv fn permission_label(st: i32) -> str {
 }
 
 priv fn location_phase(st: i32) -> i32 {
-    if st == ouroboros.platform.LOCATION_ALWAYS || st == ouroboros.platform.LOCATION_WHEN_IN_USE {
+    if st == whyfy.platform.LOCATION_ALWAYS || st == whyfy.platform.LOCATION_WHEN_IN_USE {
         PHASE_AUTHORIZED
-    } else if st == ouroboros.platform.LOCATION_DENIED || st == ouroboros.platform.LOCATION_RESTRICTED {
+    } else if st == whyfy.platform.LOCATION_DENIED || st == whyfy.platform.LOCATION_RESTRICTED {
         PHASE_DENIED
     } else {
         PHASE_WAITING
@@ -197,12 +211,12 @@ priv fn join_error_label(code: i32) -> str {
     }
 }
 
-fn Runtime.log(mut r: Runtime, line: str) needs { ouroboros.platform.Sys } {
-    ouroboros.platform.log_append(r.paths.log_path, line)
+fn Runtime.log(mut r: Runtime, line: str) needs { whyfy.platform.Sys } {
+    whyfy.platform.log_append(r.paths.log_path, line)
 }
 
 fn Runtime.is_authorized(r: Runtime) -> bool {
-    r.loc == ouroboros.platform.LOCATION_ALWAYS || r.loc == ouroboros.platform.LOCATION_WHEN_IN_USE
+    r.loc == whyfy.platform.LOCATION_ALWAYS || r.loc == whyfy.platform.LOCATION_WHEN_IN_USE
 }
 
 fn Runtime.set_note(mut r: Runtime, text: str, now: u64, ttl_ms: u64) {
@@ -230,8 +244,8 @@ fn Runtime.rebuild_allowed(mut r: Runtime) {
     r.allowed = next
 }
 
-fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
-    let res = ouroboros.platform.preferred_networks()
+fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+    let res = whyfy.platform.preferred_networks()
     if res.ok {
         let count = res.names.len()
         r.saved = res.names
@@ -243,8 +257,8 @@ fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { ouroboros.platform.Sy
     r.next_saved_ms = now + 60_000u64
 }
 
-fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
-    r.iface = ouroboros.platform.iface_name()
+fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+    r.iface = whyfy.platform.iface_name()
     if r.iface.len() > 0u64 {
         r.log("watching Wi-Fi on ${r.iface}")
     } else {
@@ -262,8 +276,8 @@ fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { ouroboros.platform.Sy
     r.next_login_ms = now
 }
 
-fn Runtime.update_location(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
-    let st = ouroboros.platform.location_status()
+fn Runtime.update_location(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+    let st = whyfy.platform.location_status()
     let phase = location_phase(st)
     r.loc = st
     if phase == r.loc_phase {
@@ -274,21 +288,43 @@ fn Runtime.update_location(mut r: Runtime, now: u64) needs { ouroboros.platform.
         r.log("location access granted")
         r.on_authorized(now)
     } else if phase == PHASE_DENIED {
-        r.log("location access is denied or restricted (status ${st}); allow Ouroboros in System Settings > Privacy & Security > Location Services")
+        r.log("location access is denied or restricted (status ${st}); allow Whyfy in System Settings > Privacy & Security > Location Services")
         r.current = .None
         r.last_ssid = ""
         r.monitor.clear_candidate()
+        r.clear_history()
     } else {
         r.monitor.clear_candidate()
+        r.clear_history()
     }
 }
 
-fn Runtime.refresh_current(mut r: Runtime) needs { ouroboros.platform.Sys } {
-    match ouroboros.platform.current_network() {
+fn Runtime.push_history(mut r: Runtime, rssi: i32) {
+    r.rssi_history.push(rssi.to_i64())
+    if r.rssi_history.len() > 16u64 {
+        let next: Vec<i64> = Vec.new<i64>()
+        let i: u64 = 1u64
+        while i < r.rssi_history.len() {
+            next.push(r.rssi_history[i])
+            i += 1u64
+        }
+        r.rssi_history = next
+    }
+}
+
+fn Runtime.clear_history(mut r: Runtime) {
+    r.rssi_history = Vec.new<i64>()
+}
+
+fn Runtime.refresh_current(mut r: Runtime) needs { whyfy.platform.Sys } {
+    match whyfy.platform.current_network() {
         .Some(c) => {
             if c.ssid != r.last_ssid {
                 r.log("connected to ${c.ssid} (${c.rssi} dBm)")
                 r.last_ssid = c.ssid.clone()
+            }
+            if c.rssi != 0i32 {
+                r.push_history(c.rssi)
             }
             r.current = .Some(c)
         }
@@ -298,18 +334,19 @@ fn Runtime.refresh_current(mut r: Runtime) needs { ouroboros.platform.Sys } {
                 r.last_ssid = ""
             }
             r.current = .None
+            r.clear_history()
         }
     }
 }
 
-fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     if !r.is_authorized() {
         return
     }
     if r.iface.len() == 0u64 {
-        r.iface = ouroboros.platform.iface_name()
+        r.iface = whyfy.platform.iface_name()
     }
-    let pw = ouroboros.platform.power()
+    let pw = whyfy.platform.power()
     if pw < 0i32 {
         if !r.power_known {
             r.log("no Wi-Fi interface found")
@@ -319,6 +356,8 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } 
         r.current = .None
         r.last_ssid = ""
         r.monitor.clear_candidate()
+        r.clear_history()
+        r.nearby = Vec.new<whyfy.core.Network>()
         return
     }
     let on = pw == 1i32
@@ -337,6 +376,8 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } 
         r.current = .None
         r.last_ssid = ""
         r.monitor.clear_candidate()
+        r.clear_history()
+        r.nearby = Vec.new<whyfy.core.Network>()
         return
     }
     if now >= r.next_current_ms {
@@ -345,15 +386,15 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } 
     }
 }
 
-fn Runtime.update_login(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     if now < r.next_login_ms {
         return
     }
     r.next_login_ms = now + 2_000u64
-    r.login_status = ouroboros.platform.login_item_status()
+    r.login_status = whyfy.platform.login_item_status()
 }
 
-fn Runtime.poll_scan_request(mut r: Runtime) needs { ouroboros.platform.Sys, std.sys.Fs } {
+fn Runtime.poll_scan_request(mut r: Runtime) needs { whyfy.platform.Sys, std.sys.Fs } {
     let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
         std.sys.IoError { .. } => false,
     }
@@ -382,25 +423,25 @@ fn Runtime.poll_scan_request(mut r: Runtime) needs { ouroboros.platform.Sys, std
     r.log("CLI scan requested")
 }
 
-fn core_from_entries(entries: [ouroboros.platform.ScanEntry]) -> Vec<ouroboros.core.Network> {
-    let out: Vec<ouroboros.core.Network> = Vec.new<ouroboros.core.Network>()
+fn core_from_entries(entries: [whyfy.platform.ScanEntry]) -> Vec<whyfy.core.Network> {
+    let out: Vec<whyfy.core.Network> = Vec.new<whyfy.core.Network>()
     for e in entries {
-        out.push(ouroboros.core.Network { ssid: e.ssid.clone(), rssi: e.rssi })
+        out.push(whyfy.core.Network { ssid: e.ssid.clone(), rssi: e.rssi })
     }
     out
 }
 
-fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [ouroboros.platform.ScanEntry]) needs { ouroboros.platform.Sys, std.sys.Fs } {
-    let nets: Vec<ouroboros.protocol.ScanNet> = Vec.new<ouroboros.protocol.ScanNet>()
+fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platform.ScanEntry]) needs { whyfy.platform.Sys, std.sys.Fs } {
+    let nets: Vec<whyfy.protocol.ScanNet> = Vec.new<whyfy.protocol.ScanNet>()
     for e in entries {
-        nets.push(ouroboros.protocol.ScanNet {
+        nets.push(whyfy.protocol.ScanNet {
             ssid: e.ssid.clone(),
             bssid: e.bssid.clone(),
             rssi: e.rssi.to_i64(),
             security: e.security.to_i64(),
         })
     }
-    let result = ouroboros.protocol.ScanResult { token: token.clone(), ok: true, error: "", networks: nets }
+    let result = whyfy.protocol.ScanResult { token: token.clone(), ok: true, error: "", networks: nets }
     let text = std.json.encode(result)
     let written = try { std.sys.Fs.write_atomic(r.paths.scan_result, text)? }
     match written {
@@ -409,12 +450,12 @@ fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [ouroboros.pla
     }
 }
 
-fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { ouroboros.platform.Sys, std.sys.Fs } {
-    let result = ouroboros.protocol.ScanResult {
+fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { whyfy.platform.Sys, std.sys.Fs } {
+    let result = whyfy.protocol.ScanResult {
         token: token.clone(),
         ok: false,
         error: message.clone(),
-        networks: Vec.new<ouroboros.protocol.ScanNet>(),
+        networks: Vec.new<whyfy.protocol.ScanNet>(),
     }
     let text = std.json.encode(result)
     let written = try { std.sys.Fs.write_atomic(r.paths.scan_result, text)? }
@@ -424,8 +465,8 @@ fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { ou
     }
 }
 
-fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
-    let handle = ouroboros.platform.scan_start()
+fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+    let handle = whyfy.platform.scan_start()
     if handle == 0u64 {
         r.log("could not start a scan")
         r.next_scan_ms = now + r.cfg.scan_interval_ms
@@ -440,18 +481,20 @@ fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs
     r.job = Job.Scanning { handle: handle, purpose: purpose }
 }
 
-fn Runtime.start_join(mut r: Runtime, ssid: str, purpose: JoinPurpose, now: u64) needs { ouroboros.platform.Sys } {
-    let handle = ouroboros.platform.join_start(ssid)
+fn Runtime.start_join(mut r: Runtime, ssid: str, purpose: JoinPurpose, now: u64) needs { whyfy.platform.Sys } {
+    let handle = whyfy.platform.join_start(ssid)
     if handle == 0u64 {
         r.log("could not start joining ${ssid}")
         r.monitor.record_join_failure(now, r.policy)
         r.set_note("Couldn't start joining ${ssid}", now, NOTE_SHORT_MS)
         return
     }
+    r.joining_ssid = ssid.clone()
+    r.joining_upgrade = purpose == JoinPurpose.AutoUpgrade
     r.job = Job.Joining { handle: handle, ssid: ssid.clone(), purpose: purpose }
 }
 
-fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     r.next_scan_ms = now + r.cfg.scan_interval_ms
     r.log("scan failed (code ${code})")
     if r.pending_cli_token.len() > 0u64 {
@@ -466,12 +509,14 @@ fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, n
     }
 }
 
-fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<ouroboros.platform.ScanEntry>, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<whyfy.platform.ScanEntry>, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     // A CLI waiter can be satisfied by whichever scan finished first.
     if r.pending_cli_token.len() > 0u64 {
         let pending = std.mem.replace(mut r.pending_cli_token, move "")
         r.write_scan_result(pending, entries)
     }
+    let all_nets = core_from_entries(entries)
+    r.nearby = whyfy.core.rank_allowed(all_nets, r.allowed, 3u64)
     match purpose {
         .CliScan { token } => {
             r.write_scan_result(token, entries)
@@ -483,9 +528,8 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<o
                 r.set_note("Wi-Fi is off", now, NOTE_SHORT_MS)
                 return
             }
-            let nets = core_from_entries(entries)
-            match ouroboros.core.best_allowed(nets, r.allowed) {
-                .Some(b) => r.set_note("Scan: ${b.ssid} ${b.rssi} dBm", now, NOTE_LONG_MS),
+            match whyfy.core.best_allowed(all_nets, r.allowed) {
+                .Some(b) => r.set_note("Scan: ${b.ssid} ${rssi_display(b.rssi)} dBm", now, NOTE_LONG_MS),
                 .None => r.set_note("No known networks nearby", now, NOTE_LONG_MS),
             }
         }
@@ -495,8 +539,7 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<o
                 r.set_note("Wi-Fi is off", now, NOTE_SHORT_MS)
                 return
             }
-            let nets = core_from_entries(entries)
-            match ouroboros.core.best_allowed(nets, r.allowed) {
+            match whyfy.core.best_allowed(all_nets, r.allowed) {
                 .Some(b) => {
                     r.log("manual reconnect: joining ${b.ssid}")
                     r.set_note("Connecting to ${b.ssid}…", now, NOTE_LONG_MS)
@@ -512,18 +555,17 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<o
             }
             // Re-read the connection right before deciding: it may have changed during the scan.
             r.refresh_current()
-            let nets = core_from_entries(entries)
-            let connected: Option<ouroboros.core.Network> = if r.current is .Some(c) {
-                .Some(ouroboros.core.Network { ssid: c.ssid.clone(), rssi: c.rssi })
+            let connected: Option<whyfy.core.Network> = if r.current is .Some(c) {
+                .Some(whyfy.core.Network { ssid: c.ssid.clone(), rssi: c.rssi })
             } else {
                 .None
             }
-            let obs = ouroboros.core.Observation { power_on: true, connected: connected, scan: nets }
+            let obs = whyfy.core.Observation { power_on: true, connected: connected, scan: all_nets }
             let action = r.monitor.decide(now, r.policy, r.allowed, obs)
             match action {
                 .None => {}
                 .Join { ssid, reason } => {
-                    if reason == ouroboros.core.JoinReason.Upgrade {
+                    if reason == whyfy.core.JoinReason.Upgrade {
                         r.log("switching to ${ssid}: stronger signal passed threshold and ${r.cfg.confirm_scans} confirmations")
                         r.start_join(ssid, JoinPurpose.AutoUpgrade, now)
                     } else {
@@ -536,8 +578,10 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<o
     }
 }
 
-fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, code: i32, detail: i32, now: u64) needs { ouroboros.platform.Sys } {
+fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, code: i32, detail: i32, now: u64) needs { whyfy.platform.Sys } {
     r.next_current_ms = 0u64
+    r.joining_ssid = ""
+    r.joining_upgrade = false
     if code == 1i32 {
         r.monitor.record_join_success(now)
         match purpose {
@@ -562,39 +606,39 @@ fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, cod
     }
 }
 
-fn Runtime.poll_job(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+fn Runtime.poll_job(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     let job = std.mem.replace(mut r.job, move Job.Idle)
     match job {
         .Idle => {}
         .Scanning { handle, purpose } => {
-            let st = ouroboros.platform.scan_poll(handle)
+            let st = whyfy.platform.scan_poll(handle)
             if st == 0i32 {
                 r.job = Job.Scanning { handle: handle, purpose: purpose }
                 return
             }
             if st == 1i32 {
-                let entries = ouroboros.platform.scan_results(handle)
-                ouroboros.platform.scan_release(handle)
+                let entries = whyfy.platform.scan_results(handle)
+                whyfy.platform.scan_release(handle)
                 r.handle_scan_done(purpose, entries, now)
             } else {
-                ouroboros.platform.scan_release(handle)
+                whyfy.platform.scan_release(handle)
                 r.handle_scan_failed(purpose, st, now)
             }
         }
         .Joining { handle, ssid, purpose } => {
-            let st = ouroboros.platform.join_poll(handle)
+            let st = whyfy.platform.join_poll(handle)
             if st == 0i32 {
                 r.job = Job.Joining { handle: handle, ssid: ssid, purpose: purpose }
                 return
             }
-            let detail = ouroboros.platform.join_detail(handle)
-            ouroboros.platform.join_release(handle)
+            let detail = whyfy.platform.join_detail(handle)
+            whyfy.platform.join_release(handle)
             r.handle_join_done(ssid, purpose, st, detail, now)
         }
     }
 }
 
-fn Runtime.schedule(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     if !r.is_authorized() {
         return
     }
@@ -635,11 +679,11 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, st
     r.start_scan(move ScanPurpose.Auto, now)
 }
 
-fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
-    let st = ouroboros.platform.login_item_status()
+fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+    let st = whyfy.platform.login_item_status()
     r.login_status = st
-    if st == ouroboros.platform.LOGIN_ENABLED {
-        let rc = ouroboros.platform.login_item_set(false)
+    if st == whyfy.platform.LOGIN_ENABLED {
+        let rc = whyfy.platform.login_item_set(false)
         if rc != 0i32 {
             r.log("could not turn off start at login (code ${rc})")
             r.set_note("Couldn't turn off start at login (code ${rc})", now, NOTE_SHORT_MS)
@@ -647,32 +691,32 @@ fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys
             r.log("start at login turned off")
             r.set_note("Start at login: off", now, NOTE_SHORT_MS)
         }
-    } else if st == ouroboros.platform.LOGIN_NOT_REGISTERED || st == ouroboros.platform.LOGIN_NOT_FOUND {
-        let rc = ouroboros.platform.login_item_set(true)
+    } else if st == whyfy.platform.LOGIN_NOT_REGISTERED || st == whyfy.platform.LOGIN_NOT_FOUND {
+        let rc = whyfy.platform.login_item_set(true)
         if rc != 0i32 {
             r.log("could not turn on start at login (code ${rc}); install the app to ~/Applications or /Applications")
             r.set_note("Couldn't enable start at login (code ${rc})", now, NOTE_LONG_MS)
         } else {
             r.log("start at login turned on")
-            let after = ouroboros.platform.login_item_status()
-            if after == ouroboros.platform.LOGIN_REQUIRES_APPROVAL {
-                r.set_note("Approve Ouroboros in System Settings → Login Items", now, NOTE_LONG_MS)
+            let after = whyfy.platform.login_item_status()
+            if after == whyfy.platform.LOGIN_REQUIRES_APPROVAL {
+                r.set_note("Approve Whyfy in System Settings → Login Items", now, NOTE_LONG_MS)
             } else {
                 r.set_note("Start at login: on", now, NOTE_SHORT_MS)
             }
         }
-    } else if st == ouroboros.platform.LOGIN_REQUIRES_APPROVAL {
-        r.set_note("Approve Ouroboros in System Settings → Login Items", now, NOTE_LONG_MS)
+    } else if st == whyfy.platform.LOGIN_REQUIRES_APPROVAL {
+        r.set_note("Approve Whyfy in System Settings → Login Items", now, NOTE_LONG_MS)
     } else {
         r.log("start at login is not available (status ${st})")
         r.set_note("Start at login isn't available here", now, NOTE_SHORT_MS)
     }
-    r.login_status = ouroboros.platform.login_item_status()
+    r.login_status = whyfy.platform.login_item_status()
     r.next_login_ms = now + 2_000u64
 }
 
-fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { ouroboros.platform.Sys } {
-    if (clicks & ouroboros.platform.CLICK_AUTO) != 0u32 {
+fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.platform.Sys } {
+    if (clicks & whyfy.platform.CLICK_AUTO) != 0u32 {
         r.auto_on = !r.auto_on
         r.monitor.clear_candidate()
         if r.auto_on {
@@ -682,7 +726,7 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { ouroboro
             r.log("auto switch turned off")
         }
     }
-    if (clicks & ouroboros.platform.CLICK_SCAN) != 0u32 {
+    if (clicks & whyfy.platform.CLICK_SCAN) != 0u32 {
         if r.is_authorized() {
             if !r.power_on {
                 r.set_note("Wi-Fi is off; scan skipped", now, NOTE_SHORT_MS)
@@ -693,7 +737,7 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { ouroboro
             }
         }
     }
-    if (clicks & ouroboros.platform.CLICK_RECONNECT) != 0u32 {
+    if (clicks & whyfy.platform.CLICK_RECONNECT) != 0u32 {
         if r.is_authorized() {
             if !r.power_on {
                 r.set_note("Wi-Fi is off; reconnect skipped", now, NOTE_SHORT_MS)
@@ -704,22 +748,22 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { ouroboro
             }
         }
     }
-    if (clicks & ouroboros.platform.CLICK_LOGIN) != 0u32 {
+    if (clicks & whyfy.platform.CLICK_LOGIN) != 0u32 {
         r.toggle_login(now)
     }
-    if (clicks & ouroboros.platform.CLICK_LOGS) != 0u32 {
-        let rc = ouroboros.platform.open_logs(r.paths.log_path)
+    if (clicks & whyfy.platform.CLICK_LOGS) != 0u32 {
+        let rc = whyfy.platform.open_logs(r.paths.log_path)
         if rc != 0i32 {
             r.set_note("Couldn't open the log file", now, NOTE_SHORT_MS)
         }
     }
-    if (clicks & ouroboros.platform.CLICK_LOCATION_SETTINGS) != 0u32 {
-        let rc = ouroboros.platform.open_location_settings()
+    if (clicks & whyfy.platform.CLICK_LOCATION_SETTINGS) != 0u32 {
+        let rc = whyfy.platform.open_location_settings()
         if rc != 0i32 {
             r.set_note("Couldn't open System Settings", now, NOTE_SHORT_MS)
         }
     }
-    if (clicks & ouroboros.platform.CLICK_QUIT) != 0u32 {
+    if (clicks & whyfy.platform.CLICK_QUIT) != 0u32 {
         r.running = false
     }
 }
@@ -748,91 +792,265 @@ fn Runtime.build_snapshot(r: Runtime) -> str {
         if c.bssid.len() > 0u64 {
             snap.push("bssid: ${c.bssid}\n")
         }
-        snap.push("phy mode: ${ouroboros.platform.phy_label(c.phy)}\n")
-        snap.push("security: ${ouroboros.platform.security_label(c.security)}\n")
+        snap.push("phy mode: ${whyfy.platform.phy_label(c.phy)}\n")
+        snap.push("security: ${whyfy.platform.security_label(c.security)}\n")
     } else {
         snap.push("not connected\n")
     }
     snap
 }
 
-fn Runtime.render(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
-    let title: str = ""
-    let status_line: str = ""
-    let signal_line: str = ""
+fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
+    let login_on = r.login_status == whyfy.platform.LOGIN_ENABLED || r.login_status == whyfy.platform.LOGIN_REQUIRES_APPROVAL
+    let notice = r.note_text.clone()
     if !r.is_authorized() {
-        title = "∞ ?"
-        if r.loc == ouroboros.platform.LOCATION_DENIED {
-            status_line = "Location access denied"
-        } else if r.loc == ouroboros.platform.LOCATION_RESTRICTED {
-            status_line = "Location access restricted"
+        let denied = r.loc == whyfy.platform.LOCATION_DENIED || r.loc == whyfy.platform.LOCATION_RESTRICTED
+        let perm_title = if denied { "Location access is off" } else { "Location access is needed" }
+        let perm_body = if denied {
+            "macOS hides Wi-Fi names without Location access, so Whyfy can’t tell which saved network has the strongest signal."
         } else {
-            status_line = "Waiting for Location permission…"
+            "Approve the macOS Location prompt so Whyfy can read Wi-Fi names and signal strengths."
         }
-        if r.note_text.len() > 0u64 {
-            signal_line = r.note_text.clone()
-        } else if r.loc == ouroboros.platform.LOCATION_DENIED || r.loc == ouroboros.platform.LOCATION_RESTRICTED {
-            signal_line = "Allow Ouroboros in System Settings → Privacy & Security → Location Services"
+        return whyfy.protocol.UiModel {
+            mode: "permission",
+            menu_title: "∞ ?",
+            chip: if denied { "Needs permission" } else { "Permission" },
+            chip_tone: "warn",
+            ssid: "",
+            meta: "",
+            rssi: "",
+            rssi_unit: "",
+            mood: "weak",
+            spark: Vec.new<i64>(),
+            auto_on: false,
+            auto_caption: "Paused until Location access is allowed",
+            nearby_chip: "",
+            rows: Vec.new<whyfy.protocol.UiRow>(),
+            login_on: login_on,
+            permission_title: perm_title,
+            permission_body: perm_body,
+            permission_button: "Open Location Settings…",
+            notice: notice,
+        }
+    }
+    let joining = r.joining_ssid.clone()
+    let join_kind: i32 = if joining.len() > 0u64 {
+        if r.joining_upgrade { 1i32 } else { 2i32 }
+    } else {
+        0i32
+    }
+    let candidate = r.monitor.candidate_ssid()
+    let candidate_count = r.monitor.candidate_count()
+    let switching_mode = r.auto_on && candidate.len() > 0u64
+    let cur_ssid = current_ssid(r)
+    let cur_rssi = current_rssi(r)
+    let ssid: str = ""
+    let meta: str = ""
+    let rssi: str = ""
+    let rssi_unit: str = ""
+    let mood: str = "weak"
+    let menu_title: str = "∞ ?"
+    let chip: str = ""
+    let chip_tone: str = "accent"
+    if !r.power_on {
+        if r.power_known {
+            ssid = "Wi-Fi is off"
+            menu_title = "∞ off"
+            chip = "Wi-Fi off"
         } else {
-            signal_line = "Location access is needed to read Wi-Fi names"
+            ssid = "Starting…"
+            chip = "Starting"
+        }
+        meta = "Whyfy won’t turn it on"
+        rssi = "—"
+        chip_tone = "muted"
+    } else if r.current is .Some(c) {
+        ssid = c.ssid.clone()
+        meta = "${signal_mood(c.rssi)} · ${whyfy.platform.security_label(c.security)} · ${whyfy.platform.phy_label(c.phy)}"
+        rssi = rssi_display(c.rssi)
+        rssi_unit = "dBm"
+        mood = if c.rssi >= -65i32 { "good" } else { "weak" }
+        menu_title = "∞ ${rssi}"
+        if join_kind == 1i32 {
+            chip = "Switching"
+        } else if join_kind == 2i32 {
+            chip = "Reconnecting"
+        } else if switching_mode {
+            chip = "Switching soon"
+        } else if r.auto_on {
+            chip = "Watching"
+        } else {
+            chip = "Paused"
+            chip_tone = "muted"
         }
     } else {
-        if !r.power_on {
-            title = "∞ off"
-            status_line = "Wi-Fi is off"
-        } else if r.current is .Some(c) {
-            title = "∞ ${c.rssi}"
-            status_line = "${display_ssid(c.ssid)}  ${c.rssi} dBm"
-        } else {
-            title = "∞ ?"
-            status_line = "Not connected"
-        }
-        if r.note_text.len() > 0u64 {
-            signal_line = r.note_text.clone()
-        } else if !r.power_on {
-            signal_line = "Wi-Fi is off; Ouroboros won't turn it on"
-        } else if r.current is .Some(c) {
-            signal_line = "Signal mood: ${signal_mood(c.rssi)}"
-        } else if r.auto_on {
-            if r.monitor.in_backoff(now) {
-                signal_line = "Waiting before retrying"
+        ssid = "Not connected"
+        rssi = "—"
+        if r.auto_on {
+            if join_kind == 2i32 {
+                chip = "Reconnecting"
+            } else if r.monitor.in_backoff(now) {
+                chip = "Retrying soon"
+                chip_tone = "muted"
             } else {
-                signal_line = "Searching for a known network"
+                chip = "Searching"
+            }
+            if r.monitor.in_backoff(now) {
+                meta = "Waiting before retrying"
+            } else {
+                meta = "Searching for a known network"
             }
         } else {
-            signal_line = "Auto switch is off"
+            chip = "Paused"
+            chip_tone = "muted"
+            meta = "Auto switch is off"
         }
     }
-    let auto_text = if r.auto_on { "Auto switch: on" } else { "Auto switch: off" }
-    let loc_visible = r.loc == ouroboros.platform.LOCATION_DENIED || r.loc == ouroboros.platform.LOCATION_RESTRICTED
-    let login_checked = r.login_status == ouroboros.platform.LOGIN_ENABLED || r.login_status == ouroboros.platform.LOGIN_REQUIRES_APPROVAL
 
-    if !r.ui_ready || title != r.ui_title {
-        ouroboros.platform.menu_set_title(title)
-        r.ui_title = title
+    let auto_caption: str = ""
+    if !r.power_on {
+        if r.auto_on {
+            auto_caption = "On · paused while Wi-Fi is off"
+        } else {
+            auto_caption = "Off · monitoring only"
+        }
+    } else if r.auto_on {
+        if join_kind == 1i32 && joining.len() > 0u64 {
+            auto_caption = "On · switching to ${joining}"
+        } else if join_kind == 2i32 && joining.len() > 0u64 {
+            auto_caption = "On · reconnecting to ${joining}"
+        } else if switching_mode {
+            auto_caption = "On · stronger network found"
+        } else {
+            auto_caption = "On · watching saved networks"
+        }
+    } else {
+        auto_caption = "Off · monitoring only"
     }
-    if !r.ui_ready || status_line != r.ui_status {
-        ouroboros.platform.menu_set_status(status_line)
-        r.ui_status = status_line
+
+    let rows: Vec<whyfy.protocol.UiRow> = Vec.new<whyfy.protocol.UiRow>()
+    let count = r.nearby.len()
+    let idx: u64 = 0u64
+    while idx < count {
+        let n_ssid = r.nearby[idx].ssid.clone()
+        let n_rssi = r.nearby[idx].rssi
+        let is_current = cur_ssid.len() > 0u64 && cur_ssid == n_ssid
+        let gain: i32 = if cur_rssi != 0i32 { n_rssi - cur_rssi } else { 0i32 }
+        let badge: str = ""
+        let sub: str = "Saved network"
+        let tone: str = if n_rssi < -70i32 { "weak" } else { "normal" }
+        let bars: i64 = bars_for_rssi(n_rssi)
+        let best = false
+        let is_joining = joining.len() > 0u64 && joining == n_ssid && !is_current
+        let is_candidate = switching_mode && candidate == n_ssid && !is_current
+        if is_current {
+            badge = "Connected"
+            tone = "accent"
+            sub = if idx == 0u64 { "Strongest saved network" } else { "Connected" }
+        } else if is_joining {
+            badge = "Best"
+            best = true
+            tone = "accent"
+            if gain > 0i32 {
+                sub = "${gain} dBm stronger · joining now"
+            } else {
+                sub = "Joining now"
+            }
+        } else if is_candidate {
+            badge = "Best"
+            best = true
+            tone = "accent"
+            if gain > 0i32 {
+                sub = "${gain} dBm stronger · checking ${candidate_count}/${r.cfg.confirm_scans}"
+            } else {
+                sub = "Checking ${candidate_count}/${r.cfg.confirm_scans}"
+            }
+        } else if !r.auto_on && idx == 0u64 && gain > 0i32 {
+            badge = "Best"
+            tone = "accent"
+            sub = "${gain} dBm stronger · auto is off"
+        }
+        rows.push(whyfy.protocol.UiRow {
+            ssid: n_ssid,
+            sub: sub,
+            badge: badge,
+            rssi: rssi_display(n_rssi),
+            rssi_unit: "dBm",
+            bars: bars,
+            tone: tone,
+            current: is_current,
+            best: best,
+        })
+        idx += 1u64
     }
-    if !r.ui_ready || signal_line != r.ui_signal {
-        ouroboros.platform.menu_set_signal(signal_line)
-        r.ui_signal = signal_line
+
+    let nearby_chip: str = ""
+    if switching_mode {
+        nearby_chip = "${candidate} is stronger"
+    } else if join_kind == 1i32 && joining.len() > 0u64 {
+        nearby_chip = "${joining} is stronger"
+    } else if rows.len() == 0u64 {
+        if r.allowed.len() == 0u64 {
+            nearby_chip = "No saved networks"
+        } else {
+            nearby_chip = "None nearby"
+        }
+    } else if !r.auto_on {
+        nearby_chip = "Auto switch is off"
+    } else {
+        nearby_chip = "${rows.len()} in range"
     }
-    if !r.ui_ready || auto_text != r.ui_auto_text || r.auto_on != r.ui_auto_checked {
-        ouroboros.platform.menu_set_auto(auto_text, r.auto_on)
-        r.ui_auto_text = auto_text
-        r.ui_auto_checked = r.auto_on
+
+    let spark: Vec<i64> = Vec.new<i64>()
+    for s in r.rssi_history {
+        spark.push(s)
     }
-    if !r.ui_ready || login_checked != r.ui_login_checked {
-        ouroboros.platform.menu_set_login(login_checked)
-        r.ui_login_checked = login_checked
+    whyfy.protocol.UiModel {
+        mode: "live",
+        menu_title: menu_title,
+        chip: chip,
+        chip_tone: chip_tone,
+        ssid: ssid,
+        meta: meta,
+        rssi: rssi,
+        rssi_unit: rssi_unit,
+        mood: mood,
+        spark: spark,
+        auto_on: r.auto_on,
+        auto_caption: auto_caption,
+        nearby_chip: nearby_chip,
+        rows: rows,
+        login_on: login_on,
+        permission_title: "",
+        permission_body: "",
+        permission_button: "",
+        notice: notice,
     }
-    if !r.ui_ready || loc_visible != r.ui_loc_visible {
-        ouroboros.platform.menu_set_loc_visible(loc_visible)
-        r.ui_loc_visible = loc_visible
+}
+
+priv fn current_ssid(r: Runtime) -> str {
+    if r.current is .Some(c) {
+        c.ssid.clone()
+    } else {
+        ""
     }
-    r.ui_ready = true
+}
+
+priv fn current_rssi(r: Runtime) -> i32 {
+    if r.current is .Some(c) {
+        c.rssi
+    } else {
+        0i32
+    }
+}
+
+fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+    let model = r.build_ui_model(now)
+    let json = std.json.encode(model)
+    if json != r.ui_json {
+        whyfy.platform.ui_update(json)
+        r.ui_json = json
+    }
 
     let snap = r.build_snapshot()
     if snap != r.snapshot_text {
@@ -846,32 +1064,32 @@ fn Runtime.render(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.
 }
 
 /// Run the menu bar app until Quit. Returns the process exit code.
-pub fn run() -> u8 needs { ouroboros.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    ouroboros.platform.app_init()
-    if !ouroboros.platform.single_instance() {
+pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    whyfy.platform.app_init()
+    if !whyfy.platform.single_instance() {
         return 0u8
     }
-    let home = ouroboros.paths.home_dir()
-    let p = ouroboros.paths.Paths.for_home(home)
+    let home = whyfy.paths.home_dir()
+    let p = whyfy.paths.Paths.for_home(home)
 
     match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
         .Ok(_) => {}
-        .Err(e) => { ouroboros.platform.log_append(p.log_path, "could not create support directory: ${e}") }
+        .Err(e) => { whyfy.platform.log_append(p.log_path, "could not create support directory: ${e}") }
     }
 
-    let cfg: ouroboros.config.Config = ouroboros.config.Config.defaults()
+    let cfg: whyfy.config.Config = whyfy.config.Config.defaults()
     let startup_note: str = ""
-    match ouroboros.config.load(p.config) {
+    match whyfy.config.load(p.config) {
         .Ok(c) => { cfg = c }
         .Err(e) => {
-            cfg = ouroboros.config.Config.defaults()
+            cfg = whyfy.config.Config.defaults()
             startup_note = "Config error: using defaults. ${e.message}"
         }
     }
 
-    ouroboros.platform.menu_create()
+    whyfy.platform.ui_init()
     let r = Runtime.new(move cfg, move p)
-    r.log("ouroboros starting")
+    r.log("whyfy starting")
     r.log("config: scan_interval=${r.cfg.scan_interval_ms}ms threshold=${r.cfg.switch_threshold_dbm}dBm cooldown=${r.cfg.cooldown_ms}ms confirm_scans=${r.cfg.confirm_scans} whitelist=${r.cfg.whitelist.len()}")
     if r.cfg.apple_provider {
         r.log("note: apple_provider is ignored; CoreWLAN and networksetup are always used together")
@@ -882,12 +1100,12 @@ pub fn run() -> u8 needs { ouroboros.platform.Sys, std.sys.Fs, std.sys.Env, std.
         r.set_note(startup_note, note_now, 30_000u64)
     }
 
-    ouroboros.platform.location_init()
-    ouroboros.platform.location_request()
+    whyfy.platform.location_init()
+    whyfy.platform.location_request()
 
     while r.running {
-        ouroboros.platform.menu_pump(0.1)
-        let clicks = ouroboros.platform.menu_take_clicks()
+        whyfy.platform.ui_pump(0.1)
+        let clicks = whyfy.platform.ui_take_clicks()
         if clicks != 0u32 {
             let click_now = now_ms()
             r.handle_clicks(clicks, click_now)
@@ -906,7 +1124,7 @@ pub fn run() -> u8 needs { ouroboros.platform.Sys, std.sys.Fs, std.sys.Env, std.
         r.render(now_ms())
     }
 
-    r.log("ouroboros stopped")
+    r.log("whyfy stopped")
     match try { std.sys.Fs.remove(r.paths.status_path)? } {
         .Ok(_) => {}
         .Err(e) => { r.log("could not remove status file: ${e}") }

@@ -1,4 +1,4 @@
-/// JSON config for Ouroboros, compatible with the original `~/.wifi-switcher.json`.
+/// JSON config for Whyfy. The keys match the original Go version; the file lives at `~/.whyfy.json`.
 ///
 /// Accepted keys:
 /// - `scan_interval`: Go-style duration string ("5s", "1m30s") or seconds as a number.
@@ -10,7 +10,7 @@
 ///
 /// Unknown keys are ignored. Anything invalid is rejected with a message naming the field;
 /// the app then falls back to defaults and tells the user instead of running with a bad value.
-namespace ouroboros.config
+namespace whyfy.config
 
 pub const DEFAULT_SCAN_INTERVAL_MS: u64 = 5_000u64
 pub const DEFAULT_COOLDOWN_MS: u64 = 300_000u64

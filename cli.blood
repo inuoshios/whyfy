@@ -1,9 +1,9 @@
 /// Command-line modes. They never touch Wi-Fi directly:
 /// `--status` prints the running app's status file, and `--scan` asks the running
 /// app to scan through `scan.request` / `scan.result.json`.
-namespace ouroboros.cli
+namespace whyfy.cli
 
-const USAGE: str = "usage: ouroboros [--status | --scan | --help | --version]\n\nOuroboros is a macOS Wi-Fi switcher. Run it with no arguments (or from Ouroboros.app)\nto show the menu bar app. --status and --scan talk to the running app.\n"
+const USAGE: str = "usage: whyfy [--status | --scan | --help | --version]\n\nWhyfy is a macOS Wi-Fi switcher. Run it with no arguments (or from Whyfy.app)\nto show the menu bar app. --status and --scan talk to the running app.\n"
 
 pub fn usage_text() -> str {
     USAGE
@@ -17,21 +17,21 @@ fn pad_right(s: str, width: u64) -> str {
     out
 }
 
-pub fn status(p: ouroboros.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn status(p: whyfy.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let exists = try { std.sys.Fs.exists(p.status_path)? } catch {
         std.sys.IoError { .. } => false,
     }
     if !exists {
-        std.sys.Stdio.write_out("Ouroboros is not running (no status file). Start Ouroboros.app first.\n")?
+        std.sys.Stdio.write_out("Whyfy is not running (no status file). Start Whyfy.app first.\n")?
         return 1u8
     }
     let text: str = try { std.sys.Fs.read_text(p.status_path)? } catch {
         std.sys.IoError { .. } => {
-            std.sys.Stdio.write_out("Ouroboros status file could not be read.\n")?
+            std.sys.Stdio.write_out("Whyfy status file could not be read.\n")?
             return 1u8
         },
         std.Malformed { .. } => {
-            std.sys.Stdio.write_out("Ouroboros status file is not valid UTF-8.\n")?
+            std.sys.Stdio.write_out("Whyfy status file is not valid UTF-8.\n")?
             return 1u8
         },
     }
@@ -50,7 +50,7 @@ priv fn now_ns() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now()
 }
 
-priv fn read_result(path: str) -> Option<ouroboros.protocol.ScanResult> needs { std.sys.Fs } {
+priv fn read_result(path: str) -> Option<whyfy.protocol.ScanResult> needs { std.sys.Fs } {
     let exists = try { std.sys.Fs.exists(path)? } catch {
         std.sys.IoError { .. } => false,
     }
@@ -64,13 +64,13 @@ priv fn read_result(path: str) -> Option<ouroboros.protocol.ScanResult> needs { 
     if text.len() == 0u64 {
         return .None
     }
-    match try { std.json.decode<ouroboros.protocol.ScanResult>(text)? } {
+    match try { std.json.decode<whyfy.protocol.ScanResult>(text)? } {
         .Ok(result) => .Some(result),
         .Err(_) => .None,
     }
 }
 
-fn print_result(result: ouroboros.protocol.ScanResult) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn print_result(result: whyfy.protocol.ScanResult) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     if !result.ok {
         std.sys.Stdio.write_out("Scan failed: ${result.error}\n")?
         return 1u8
@@ -79,7 +79,7 @@ fn print_result(result: ouroboros.protocol.ScanResult) -> u8 needs { std.sys.Std
     out.push("----------------------------------------------------------------------\n")
     for net in result.networks {
         let rssi_text = "${net.rssi} dBm"
-        let security = ouroboros.platform.security_label(net.security.to_i32())
+        let security = whyfy.platform.security_label(net.security.to_i32())
         let line = "${pad_right(net.ssid, 32u64)} ${pad_right(rssi_text, 10u64)} ${pad_right(net.bssid, 17u64)} ${security}\n"
         out.push(line)
     }
@@ -87,7 +87,7 @@ fn print_result(result: ouroboros.protocol.ScanResult) -> u8 needs { std.sys.Std
     0u8
 }
 
-pub fn scan(p: ouroboros.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, ouroboros.platform.Sys } fails { std.sys.IoError } {
+pub fn scan(p: whyfy.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, whyfy.platform.Sys } fails { std.sys.IoError } {
     // Make sure the directory exists so a request can be queued before the first app launch.
     match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
         .Ok(_) => {}
@@ -96,7 +96,7 @@ pub fn scan(p: ouroboros.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             return 1u8
         }
     }
-    let token = "${ouroboros.platform.process_id()}-${now_ns()}"
+    let token = "${whyfy.platform.process_id()}-${now_ns()}"
     let wrote = try { std.sys.Fs.write_atomic(p.scan_request, token)? }
     match wrote {
         .Ok(_) => {}
@@ -138,20 +138,20 @@ pub fn scan(p: ouroboros.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         }
         .None => {}
     }
-    std.sys.Stdio.write_out("Ouroboros did not answer within 20 seconds. Is the app running?\n")?
+    std.sys.Stdio.write_out("Whyfy did not answer within 20 seconds. Is the app running?\n")?
     1u8
 }
 
-pub fn set_login(on: bool) -> u8 needs { ouroboros.platform.Sys, std.sys.Stdio } fails { std.sys.IoError } {
-    let rc = ouroboros.platform.login_item_set(on)
+pub fn set_login(on: bool) -> u8 needs { whyfy.platform.Sys, std.sys.Stdio } fails { std.sys.IoError } {
+    let rc = whyfy.platform.login_item_set(on)
     let verb = if on { "enable" } else { "disable" }
     if rc != 0i32 {
-        std.sys.Stdio.write_out("Could not ${verb} start at login (code ${rc}). Run this from the installed Ouroboros.app.\n")?
+        std.sys.Stdio.write_out("Could not ${verb} start at login (code ${rc}). Run this from the installed Whyfy.app.\n")?
         return 1u8
     }
-    let st = ouroboros.platform.login_item_status()
-    if st == ouroboros.platform.LOGIN_REQUIRES_APPROVAL {
-        std.sys.Stdio.write_out("Start at login registered; approve Ouroboros in System Settings > General > Login Items.\n")?
+    let st = whyfy.platform.login_item_status()
+    if st == whyfy.platform.LOGIN_REQUIRES_APPROVAL {
+        std.sys.Stdio.write_out("Start at login registered; approve Whyfy in System Settings > General > Login Items.\n")?
     } else if on {
         std.sys.Stdio.write_out("Start at login enabled.\n")?
     } else {

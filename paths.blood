@@ -1,28 +1,28 @@
-/// File locations Ouroboros uses under the user's home directory.
-namespace ouroboros.paths
+/// File locations Whyfy uses under the user's home directory.
+namespace whyfy.paths
 
 pub struct Paths {
-    /// `~/.wifi-switcher.json` (same file the original Go version read).
+    /// `~/.whyfy.json`: Whyfy's config file.
     pub config: str,
     pub support_dir: str,
     pub log_dir: str,
     pub log_path: str,
-    /// Human-readable status printed by `ouroboros --status`.
+    /// Human-readable status printed by `whyfy --status`.
     pub status_path: str,
-    /// Written by `ouroboros --scan`; consumed by the running app.
+    /// Written by `whyfy --scan`; consumed by the running app.
     pub scan_request: str,
     /// Written by the running app for the waiting `--scan` process.
     pub scan_result: str,
 }
 
 pub fn Paths.for_home(home: str) -> Paths {
-    let support_dir = "${home}/Library/Application Support/Ouroboros"
-    let log_dir = "${home}/Library/Logs/Ouroboros"
+    let support_dir = "${home}/Library/Application Support/Whyfy"
+    let log_dir = "${home}/Library/Logs/Whyfy"
     Paths {
-        config: "${home}/.wifi-switcher.json",
+        config: "${home}/.whyfy.json",
         support_dir: support_dir,
         log_dir: log_dir,
-        log_path: "${log_dir}/ouroboros.log",
+        log_path: "${log_dir}/whyfy.log",
         status_path: "${support_dir}/status.txt",
         scan_request: "${support_dir}/scan.request",
         scan_result: "${support_dir}/scan.result.json",

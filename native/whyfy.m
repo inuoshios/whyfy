@@ -1,13 +1,13 @@
-// macOS bridge for Ouroboros. Everything here is C ABI called from Blood
+// macOS bridge for Whyfy. Everything here is C ABI called from Blood
 // (`platform.blood`); the process has no Objective-C UI code outside this file.
 //
 // Design:
 // - AppKit menu and Location permission live on the main thread. Blood drives the
-//   run loop with `ob_menu_pump`, so menu clicks never block and no Blood thread
+//   run loop with `wf_menu_pump`, so menu clicks never block and no Blood thread
 //   touches AppKit.
 // - CoreWLAN scans and `networksetup` joins run on background queues; Blood starts
 //   a job, polls it, and keeps pumping the UI meanwhile.
-// - Ouroboros never turns Wi-Fi power on or off. Joining a saved network goes
+// - Whyfy never turns Wi-Fi power on or off. Joining a saved network goes
 //   through `/usr/sbin/networksetup -setairportnetwork` because CoreWLAN's
 //   `associateToNetwork:password:nil` fails on password-protected saved networks.
 
@@ -23,22 +23,11 @@
 #include <string.h>
 #include <unistd.h>
 
-// Click bits returned by ob_menu_take_clicks(); keep in sync with platform.blood.
-enum {
-    OB_CLICK_AUTO = 1u << 0,
-    OB_CLICK_SCAN = 1u << 1,
-    OB_CLICK_RECONNECT = 1u << 2,
-    OB_CLICK_LOGS = 1u << 3,
-    OB_CLICK_LOCATION_SETTINGS = 1u << 4,
-    OB_CLICK_QUIT = 1u << 5,
-    OB_CLICK_LOGIN = 1u << 6,
-};
+#define WF_SSID_CAP 64u
+#define WF_BSSID_CAP 32u
+#define WF_NAME_CAP 64u
 
-#define OB_SSID_CAP 64u
-#define OB_BSSID_CAP 32u
-#define OB_NAME_CAP 64u
-
-static NSString *ob_nsstring(const uint8_t *bytes, uint64_t len) {
+static NSString *wf_nsstring(const uint8_t *bytes, uint64_t len) {
     if (bytes == NULL || len == 0 || len > (uint64_t)NSUIntegerMax) {
         return @"";
     }
@@ -46,7 +35,7 @@ static NSString *ob_nsstring(const uint8_t *bytes, uint64_t len) {
     return s ?: @"";
 }
 
-static int32_t ob_copy_out(const void *src, uint64_t src_len, uint8_t *out, uint64_t cap, uint64_t *out_len) {
+static int32_t wf_copy_out(const void *src, uint64_t src_len, uint8_t *out, uint64_t cap, uint64_t *out_len) {
     if (out_len != NULL) {
         *out_len = src_len;
     }
@@ -59,175 +48,35 @@ static int32_t ob_copy_out(const void *src, uint64_t src_len, uint8_t *out, uint
     return 0;
 }
 
-// MARK: - Menu bar
+// MARK: - App bootstrap
 
-@interface OBTarget : NSObject
-@property(nonatomic, assign) uint32_t clicks;
-- (void)onItem:(NSMenuItem *)sender;
-@end
-
-@implementation OBTarget
-- (void)onItem:(NSMenuItem *)sender {
-    self.clicks |= (uint32_t)sender.tag;
-}
-@end
-
-static OBTarget *g_target = nil;
-static NSStatusItem *g_statusItem = nil;
-static NSMenuItem *g_statusLine = nil;
-static NSMenuItem *g_signalLine = nil;
-static NSMenuItem *g_autoLine = nil;
-static NSMenuItem *g_loginLine = nil;
-static NSMenuItem *g_locLine = nil;
-
-void ob_app_init(void) {
+void wf_app_init(void) {
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [app activateIgnoringOtherApps:YES];
-        if (g_target == nil) {
-            g_target = [[OBTarget alloc] init];
-        }
-    }
-}
-
-static NSMenuItem *ob_static_item(NSMenu *menu, NSString *title) {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
-    item.enabled = NO;
-    [menu addItem:item];
-    return item;
-}
-
-static NSMenuItem *ob_action_item(NSMenu *menu, NSString *title, uint32_t tag) {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(onItem:) keyEquivalent:@""];
-    item.target = g_target;
-    item.tag = (NSInteger)tag;
-    item.enabled = YES;
-    [menu addItem:item];
-    return item;
-}
-
-void ob_menu_create(void) {
-    @autoreleasepool {
-        if (g_statusItem != nil) {
-            return;
-        }
-        if (g_target == nil) {
-            g_target = [[OBTarget alloc] init];
-        }
-        g_statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-        g_statusItem.button.title = @"∞ WiFi";
-        g_statusItem.button.toolTip = @"Ouroboros is watching your WiFi";
-
-        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Ouroboros"];
-        menu.autoenablesItems = NO;
-        g_statusLine = ob_static_item(menu, @"warming up...");
-        g_signalLine = ob_static_item(menu, @"finding the best signal");
-        [menu addItem:[NSMenuItem separatorItem]];
-        g_autoLine = ob_action_item(menu, @"Auto switch: on", OB_CLICK_AUTO);
-        g_autoLine.state = NSControlStateValueOn;
-        (void)ob_action_item(menu, @"Scan now", OB_CLICK_SCAN);
-        (void)ob_action_item(menu, @"Reconnect to best", OB_CLICK_RECONNECT);
-        (void)ob_action_item(menu, @"Open logs", OB_CLICK_LOGS);
-        g_loginLine = ob_action_item(menu, @"Start at login", OB_CLICK_LOGIN);
-        g_loginLine.state = NSControlStateValueOff;
-        g_locLine = ob_action_item(menu, @"Location Settings…", OB_CLICK_LOCATION_SETTINGS);
-        g_locLine.hidden = YES;
-        [menu addItem:[NSMenuItem separatorItem]];
-        (void)ob_action_item(menu, @"Quit", OB_CLICK_QUIT);
-        g_statusItem.menu = menu;
-    }
-}
-
-void ob_menu_pump(double seconds) {
-    @autoreleasepool {
-        if (seconds <= 0.0) {
-            return;
-        }
-        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:seconds];
-        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:limit];
-    }
-}
-
-uint32_t ob_menu_take_clicks(void) {
-    uint32_t clicks = g_target != nil ? g_target.clicks : 0u;
-    if (g_target != nil) {
-        g_target.clicks = 0u;
-    }
-    return clicks;
-}
-
-void ob_menu_set_title(const uint8_t *text, uint64_t len) {
-    @autoreleasepool {
-        if (g_statusItem == nil) {
-            return;
-        }
-        NSString *s = ob_nsstring(text, len);
-        g_statusItem.button.title = s;
-        g_statusItem.button.toolTip = [NSString stringWithFormat:@"Ouroboros: %@", s];
-    }
-}
-
-void ob_menu_set_status(const uint8_t *text, uint64_t len) {
-    @autoreleasepool {
-        if (g_statusLine != nil) {
-            g_statusLine.title = ob_nsstring(text, len);
-        }
-    }
-}
-
-void ob_menu_set_signal(const uint8_t *text, uint64_t len) {
-    @autoreleasepool {
-        if (g_signalLine != nil) {
-            g_signalLine.title = ob_nsstring(text, len);
-        }
-    }
-}
-
-void ob_menu_set_auto(const uint8_t *text, uint64_t len, int32_t checked) {
-    @autoreleasepool {
-        if (g_autoLine != nil) {
-            g_autoLine.title = ob_nsstring(text, len);
-            g_autoLine.state = checked != 0 ? NSControlStateValueOn : NSControlStateValueOff;
-        }
-    }
-}
-
-void ob_menu_set_login(int32_t checked) {
-    @autoreleasepool {
-        if (g_loginLine != nil) {
-            g_loginLine.state = checked != 0 ? NSControlStateValueOn : NSControlStateValueOff;
-        }
-    }
-}
-
-void ob_menu_set_loc_visible(int32_t visible) {
-    @autoreleasepool {
-        if (g_locLine != nil) {
-            g_locLine.hidden = visible == 0 ? YES : NO;
-        }
     }
 }
 
 // MARK: - Location permission
 
-@interface OBLocationDelegate : NSObject <CLLocationManagerDelegate>
+@interface WFLocationDelegate : NSObject <CLLocationManagerDelegate>
 @end
 
 static CLLocationManager *g_locManager = nil;
-static OBLocationDelegate *g_locDelegate = nil;
+static WFLocationDelegate *g_locDelegate = nil;
 static int32_t g_locStatus = -1;
 
-@implementation OBLocationDelegate
+@implementation WFLocationDelegate
 - (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
     g_locStatus = (int32_t)manager.authorizationStatus;
 }
 @end
 
-void ob_location_init(void) {
+void wf_location_init(void) {
     @autoreleasepool {
         if (g_locManager == nil) {
-            g_locDelegate = [[OBLocationDelegate alloc] init];
+            g_locDelegate = [[WFLocationDelegate alloc] init];
             g_locManager = [[CLLocationManager alloc] init];
             g_locManager.delegate = g_locDelegate;
         }
@@ -235,7 +84,7 @@ void ob_location_init(void) {
     }
 }
 
-void ob_location_request(void) {
+void wf_location_request(void) {
     @autoreleasepool {
         if (g_locManager != nil) {
             [g_locManager requestWhenInUseAuthorization];
@@ -243,13 +92,13 @@ void ob_location_request(void) {
     }
 }
 
-int32_t ob_location_status(void) {
+int32_t wf_location_status(void) {
     return g_locStatus;
 }
 
 // MARK: - CoreWLAN reads (main thread)
 
-static CWWiFiClient *ob_main_wifi(void) {
+static CWWiFiClient *wf_main_wifi(void) {
     static CWWiFiClient *client = nil;
     if (client == nil) {
         client = [[CWWiFiClient alloc] init];
@@ -257,9 +106,9 @@ static CWWiFiClient *ob_main_wifi(void) {
     return client;
 }
 
-int32_t ob_wifi_power(void) {
+int32_t wf_wifi_power(void) {
     @autoreleasepool {
-        CWInterface *iface = [ob_main_wifi() interface];
+        CWInterface *iface = [wf_main_wifi() interface];
         if (iface == nil) {
             return -1;
         }
@@ -267,9 +116,9 @@ int32_t ob_wifi_power(void) {
     }
 }
 
-int32_t ob_wifi_iface(uint8_t *out, uint64_t cap) {
+int32_t wf_wifi_iface(uint8_t *out, uint64_t cap) {
     @autoreleasepool {
-        CWInterface *iface = [ob_main_wifi() interface];
+        CWInterface *iface = [wf_main_wifi() interface];
         NSString *name = iface != nil ? iface.interfaceName : nil;
         if (name.length == 0) {
             return -1;
@@ -284,7 +133,7 @@ int32_t ob_wifi_iface(uint8_t *out, uint64_t cap) {
 }
 
 // Returns 1 connected (all outputs filled), 0 no usable SSID, negative on error.
-int32_t ob_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
+int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
                         uint8_t *bssid, uint64_t bssid_cap, uint64_t *bssid_len,
                         int32_t *rssi, int32_t *phy, int32_t *security) {
     @autoreleasepool {
@@ -293,7 +142,7 @@ int32_t ob_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
         *rssi = 0;
         *phy = 0;
         *security = 0;
-        CWInterface *iface = [ob_main_wifi() interface];
+        CWInterface *iface = [wf_main_wifi() interface];
         if (iface == nil) {
             return -1;
         }
@@ -330,21 +179,21 @@ int32_t ob_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
 
 typedef struct {
     uint32_t ssid_len;
-    uint8_t ssid[OB_SSID_CAP];
+    uint8_t ssid[WF_SSID_CAP];
     uint32_t bssid_len;
-    uint8_t bssid[OB_BSSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
     int32_t rssi;
     int32_t phy;
     int32_t security;
-} OBNetRecord;
+} WFNetRecord;
 
 typedef struct {
     int32_t state; // 0 pending, 1 done, negative error
     int32_t count;
-    OBNetRecord *nets;
-} OBScanJob;
+    WFNetRecord *nets;
+} WFScanJob;
 
-static int32_t ob_phy_from_supports(CWNetwork *n) {
+static int32_t wf_phy_from_supports(CWNetwork *n) {
     if ([n supportsPHYMode:kCWPHYMode11ax]) return 6;
     if ([n supportsPHYMode:kCWPHYMode11ac]) return 5;
     if ([n supportsPHYMode:kCWPHYMode11n]) return 4;
@@ -354,7 +203,7 @@ static int32_t ob_phy_from_supports(CWNetwork *n) {
     return 0;
 }
 
-static int32_t ob_security_from_supports(CWNetwork *n) {
+static int32_t wf_security_from_supports(CWNetwork *n) {
     if ([n supportsSecurity:kCWSecurityWPA3Personal]) return 11;
     if ([n supportsSecurity:kCWSecurityWPA2Personal]) return 4;
     if ([n supportsSecurity:kCWSecurityWPAPersonal]) return 2;
@@ -366,7 +215,7 @@ static int32_t ob_security_from_supports(CWNetwork *n) {
     return 0;
 }
 
-static void ob_scan_worker(OBScanJob *job) {
+static void wf_scan_worker(WFScanJob *job) {
     @autoreleasepool {
         CWWiFiClient *client = [[CWWiFiClient alloc] init];
         CWInterface *iface = [client interface];
@@ -385,7 +234,7 @@ static void ob_scan_worker(OBScanJob *job) {
             return;
         }
         size_t cap = set.count > 0 ? set.count : 1;
-        OBNetRecord *records = (OBNetRecord *)calloc(cap, sizeof(OBNetRecord));
+        WFNetRecord *records = (WFNetRecord *)calloc(cap, sizeof(WFNetRecord));
         if (records == NULL) {
             __atomic_store_n(&job->state, -4, __ATOMIC_RELEASE);
             return;
@@ -397,23 +246,23 @@ static void ob_scan_worker(OBScanJob *job) {
                 continue;
             }
             NSData *sd = [s dataUsingEncoding:NSUTF8StringEncoding];
-            if (sd.length == 0 || sd.length >= OB_SSID_CAP || count >= (int32_t)cap) {
+            if (sd.length == 0 || sd.length >= WF_SSID_CAP || count >= (int32_t)cap) {
                 continue;
             }
-            OBNetRecord *r = &records[count];
+            WFNetRecord *r = &records[count];
             r->ssid_len = (uint32_t)sd.length;
             memcpy(r->ssid, sd.bytes, sd.length);
             NSString *b = n.bssid;
             if (b.length > 0) {
                 NSData *bd = [b dataUsingEncoding:NSUTF8StringEncoding];
-                if (bd.length > 0 && bd.length < OB_BSSID_CAP) {
+                if (bd.length > 0 && bd.length < WF_BSSID_CAP) {
                     r->bssid_len = (uint32_t)bd.length;
                     memcpy(r->bssid, bd.bytes, bd.length);
                 }
             }
             r->rssi = (int32_t)n.rssiValue;
-            r->phy = ob_phy_from_supports(n);
-            r->security = ob_security_from_supports(n);
+            r->phy = wf_phy_from_supports(n);
+            r->security = wf_security_from_supports(n);
             count++;
         }
         job->nets = records;
@@ -422,39 +271,39 @@ static void ob_scan_worker(OBScanJob *job) {
     }
 }
 
-uint64_t ob_scan_start(void) {
-    OBScanJob *job = (OBScanJob *)calloc(1, sizeof(OBScanJob));
+uint64_t wf_scan_start(void) {
+    WFScanJob *job = (WFScanJob *)calloc(1, sizeof(WFScanJob));
     if (job == NULL) {
         return 0;
     }
     __atomic_store_n(&job->state, 0, __ATOMIC_RELAXED);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        ob_scan_worker(job);
+        wf_scan_worker(job);
     });
     return (uint64_t)(uintptr_t)job;
 }
 
-int32_t ob_scan_poll(uint64_t handle) {
-    OBScanJob *job = (OBScanJob *)(uintptr_t)handle;
+int32_t wf_scan_poll(uint64_t handle) {
+    WFScanJob *job = (WFScanJob *)(uintptr_t)handle;
     if (job == NULL) {
         return -100;
     }
     return __atomic_load_n(&job->state, __ATOMIC_ACQUIRE);
 }
 
-int32_t ob_scan_count(uint64_t handle) {
-    OBScanJob *job = (OBScanJob *)(uintptr_t)handle;
+int32_t wf_scan_count(uint64_t handle) {
+    WFScanJob *job = (WFScanJob *)(uintptr_t)handle;
     if (job == NULL || __atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != 1) {
         return 0;
     }
     return job->count;
 }
 
-int32_t ob_scan_at(uint64_t handle, int32_t idx,
+int32_t wf_scan_at(uint64_t handle, int32_t idx,
                    uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
                    uint8_t *bssid, uint64_t bssid_cap, uint64_t *bssid_len,
                    int32_t *rssi, int32_t *phy, int32_t *security) {
-    OBScanJob *job = (OBScanJob *)(uintptr_t)handle;
+    WFScanJob *job = (WFScanJob *)(uintptr_t)handle;
     *ssid_len = 0;
     *bssid_len = 0;
     *rssi = 0;
@@ -463,7 +312,7 @@ int32_t ob_scan_at(uint64_t handle, int32_t idx,
     if (job == NULL || idx < 0 || idx >= job->count) {
         return -1;
     }
-    OBNetRecord *r = &job->nets[idx];
+    WFNetRecord *r = &job->nets[idx];
     if (r->ssid_len > ssid_cap) {
         return -2;
     }
@@ -479,8 +328,8 @@ int32_t ob_scan_at(uint64_t handle, int32_t idx,
     return 0;
 }
 
-void ob_scan_release(uint64_t handle) {
-    OBScanJob *job = (OBScanJob *)(uintptr_t)handle;
+void wf_scan_release(uint64_t handle) {
+    WFScanJob *job = (WFScanJob *)(uintptr_t)handle;
     if (job == NULL) {
         return;
     }
@@ -498,7 +347,7 @@ void ob_scan_release(uint64_t handle) {
 // Every private selector is feature-checked, and networksetup stays as a fallback for
 // systems without that framework (it works on older macOS releases).
 
-@interface NSObject (OBCoreWiFiSPI)
+@interface NSObject (WFCoreWiFiSPI)
 - (NSInteger)serviceType;
 - (id)coreWiFiScanResult;
 - (id)coreWiFiNetworkProfile;
@@ -516,10 +365,10 @@ typedef struct {
     int32_t state;  // 0 pending, 1 success, negative failure
     int32_t detail; // NSError code, or why the private path was skipped/failed
     uint32_t ssid_len;
-    uint8_t ssid[OB_SSID_CAP];
-} OBJoinJob;
+    uint8_t ssid[WF_SSID_CAP];
+} WFJoinJob;
 
-static bool ob_responds(id object, SEL selector) {
+static bool wf_responds(id object, SEL selector) {
     return object != nil && [object respondsToSelector:selector];
 }
 
@@ -527,7 +376,7 @@ static bool ob_responds(id object, SEL selector) {
 // -10 CoreWiFi API unavailable, -11 no matching saved PSK profile,
 // -12 target not in directed scan, -13 airportd rejected the request,
 // -14 accepted but interface did not connect in time.
-static int32_t ob_join_private(NSString *target, NSData *targetData, CWInterface *iface, int32_t *detail) {
+static int32_t wf_join_private(NSString *target, NSData *targetData, CWInterface *iface, int32_t *detail) {
     if (dlopen("/System/Library/PrivateFrameworks/CoreWiFi.framework/CoreWiFi", RTLD_NOW) == NULL) {
         return -10;
     }
@@ -537,8 +386,8 @@ static int32_t ob_join_private(NSString *target, NSData *targetData, CWInterface
     } @catch (NSException *exception) {
         corewifi = nil;
     }
-    if (!ob_responds(corewifi, @selector(serviceType)) ||
-        !ob_responds(corewifi, @selector(associateWithParameters:error:)) ||
+    if (!wf_responds(corewifi, @selector(serviceType)) ||
+        !wf_responds(corewifi, @selector(associateWithParameters:error:)) ||
         [corewifi serviceType] != 5) {
         return -10;
     }
@@ -562,13 +411,13 @@ static int32_t ob_join_private(NSString *target, NSData *targetData, CWInterface
         if (network.ssidData == nil || ![network.ssidData isEqual:targetData]) {
             continue;
         }
-        if (!ob_responds(network, @selector(coreWiFiScanResult))) {
+        if (!wf_responds(network, @selector(coreWiFiScanResult))) {
             continue;
         }
         id scan = [network coreWiFiScanResult];
         if (scan == nil ||
-            !ob_responds(scan, @selector(isPSK)) || ![scan isPSK] ||
-            !ob_responds(scan, @selector(scanRecord)) || [scan scanRecord] == nil) {
+            !wf_responds(scan, @selector(isPSK)) || ![scan isPSK] ||
+            !wf_responds(scan, @selector(scanRecord)) || [scan scanRecord] == nil) {
             continue;
         }
         NSMutableArray<CWNetworkProfile *> *matches = [NSMutableArray array];
@@ -583,14 +432,14 @@ static int32_t ob_join_private(NSString *target, NSData *targetData, CWInterface
             continue;
         }
         CWNetworkProfile *matched = matches.firstObject;
-        if (!ob_responds(matched, @selector(coreWiFiNetworkProfile))) {
+        if (!wf_responds(matched, @selector(coreWiFiNetworkProfile))) {
             continue;
         }
         id saved = [matched coreWiFiNetworkProfile];
         if (saved == nil ||
-            !ob_responds(saved, @selector(isSystemMode)) || ![saved isSystemMode] ||
-            !ob_responds(saved, @selector(isPSK)) || ![saved isPSK] ||
-            !ob_responds(saved, @selector(SSID)) || [saved SSID] == nil ||
+            !wf_responds(saved, @selector(isSystemMode)) || ![saved isSystemMode] ||
+            !wf_responds(saved, @selector(isPSK)) || ![saved isPSK] ||
+            !wf_responds(saved, @selector(SSID)) || [saved SSID] == nil ||
             ![[saved SSID] isEqual:targetData]) {
             continue;
         }
@@ -609,9 +458,9 @@ static int32_t ob_join_private(NSString *target, NSData *targetData, CWInterface
         return -10;
     }
     id parameters = [[paramsClass alloc] init];
-    if (!ob_responds(parameters, @selector(setScanResult:)) ||
-        !ob_responds(parameters, @selector(setKnownNetworkProfile:)) ||
-        !ob_responds(parameters, @selector(setPassword:))) {
+    if (!wf_responds(parameters, @selector(setScanResult:)) ||
+        !wf_responds(parameters, @selector(setKnownNetworkProfile:)) ||
+        !wf_responds(parameters, @selector(setPassword:))) {
         return -10;
     }
     [parameters setScanResult:chosenScan];
@@ -639,7 +488,7 @@ static int32_t ob_join_private(NSString *target, NSData *targetData, CWInterface
 }
 
 // Fallback for systems without CoreWiFi: returns 1, or -23 (rejected / unavailable) / -24 (no connection).
-static int32_t ob_join_fallback(NSString *target, NSData *targetData, CWInterface *iface) {
+static int32_t wf_join_fallback(NSString *target, NSData *targetData, CWInterface *iface) {
     NSString *dev = iface.interfaceName.length > 0 ? iface.interfaceName : @"en0";
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/networksetup"];
@@ -679,7 +528,7 @@ static int32_t ob_join_fallback(NSString *target, NSData *targetData, CWInterfac
     return -24;
 }
 
-static void ob_join_worker(OBJoinJob *job) {
+static void wf_join_worker(WFJoinJob *job) {
     @autoreleasepool {
         NSString *target = [[NSString alloc] initWithBytes:job->ssid
                                                     length:job->ssid_len
@@ -701,13 +550,13 @@ static void ob_join_worker(OBJoinJob *job) {
         }
 
         int32_t detail = 0;
-        int32_t result = ob_join_private(target, targetData, iface, &detail);
+        int32_t result = wf_join_private(target, targetData, iface, &detail);
         // If the private route is unavailable or has no saved PSK profile (for example an
         // open network on an older macOS), still give networksetup a chance. If that also
         // fails, keep the private failure code in `detail` for the log.
         if (result == -10 || result == -11 || result == -13) {
             int32_t private_result = result;
-            int32_t fallback = ob_join_fallback(target, targetData, iface);
+            int32_t fallback = wf_join_fallback(target, targetData, iface);
             if (fallback == 1) {
                 result = 1;
                 detail = 0;
@@ -721,11 +570,11 @@ static void ob_join_worker(OBJoinJob *job) {
     }
 }
 
-uint64_t ob_join_start(const uint8_t *ssid, uint64_t len) {
-    if (ssid == NULL || len == 0 || len >= OB_SSID_CAP) {
+uint64_t wf_join_start(const uint8_t *ssid, uint64_t len) {
+    if (ssid == NULL || len == 0 || len >= WF_SSID_CAP) {
         return 0;
     }
-    OBJoinJob *job = (OBJoinJob *)calloc(1, sizeof(OBJoinJob));
+    WFJoinJob *job = (WFJoinJob *)calloc(1, sizeof(WFJoinJob));
     if (job == NULL) {
         return 0;
     }
@@ -733,29 +582,29 @@ uint64_t ob_join_start(const uint8_t *ssid, uint64_t len) {
     memcpy(job->ssid, ssid, (size_t)len);
     __atomic_store_n(&job->state, 0, __ATOMIC_RELAXED);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        ob_join_worker(job);
+        wf_join_worker(job);
     });
     return (uint64_t)(uintptr_t)job;
 }
 
-int32_t ob_join_poll(uint64_t handle) {
-    OBJoinJob *job = (OBJoinJob *)(uintptr_t)handle;
+int32_t wf_join_poll(uint64_t handle) {
+    WFJoinJob *job = (WFJoinJob *)(uintptr_t)handle;
     if (job == NULL) {
         return -100;
     }
     return __atomic_load_n(&job->state, __ATOMIC_ACQUIRE);
 }
 
-int32_t ob_join_detail(uint64_t handle) {
-    OBJoinJob *job = (OBJoinJob *)(uintptr_t)handle;
+int32_t wf_join_detail(uint64_t handle) {
+    WFJoinJob *job = (WFJoinJob *)(uintptr_t)handle;
     if (job == NULL) {
         return 0;
     }
     return job->detail;
 }
 
-void ob_join_release(uint64_t handle) {
-    OBJoinJob *job = (OBJoinJob *)(uintptr_t)handle;
+void wf_join_release(uint64_t handle) {
+    WFJoinJob *job = (WFJoinJob *)(uintptr_t)handle;
     if (job != NULL) {
         free(job);
     }
@@ -766,9 +615,9 @@ void ob_join_release(uint64_t handle) {
 static NSArray<NSString *> *g_preferred = nil;
 
 // Runs networksetup synchronously and caches the list; returns its count, or negative on failure.
-int32_t ob_preferred_refresh(void) {
+int32_t wf_preferred_refresh(void) {
     @autoreleasepool {
-        CWInterface *iface = [ob_main_wifi() interface];
+        CWInterface *iface = [wf_main_wifi() interface];
         NSString *dev = iface.interfaceName.length > 0 ? iface.interfaceName : @"en0";
         NSTask *task = [[NSTask alloc] init];
         task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/networksetup"];
@@ -803,25 +652,25 @@ int32_t ob_preferred_refresh(void) {
     }
 }
 
-int32_t ob_preferred_count(void) {
+int32_t wf_preferred_count(void) {
     return g_preferred != nil ? (int32_t)g_preferred.count : 0;
 }
 
-int32_t ob_preferred_at(int32_t idx, uint8_t *out, uint64_t cap, uint64_t *out_len) {
+int32_t wf_preferred_at(int32_t idx, uint8_t *out, uint64_t cap, uint64_t *out_len) {
     *out_len = 0;
     if (g_preferred == nil || idx < 0 || (NSUInteger)idx >= g_preferred.count) {
         return -1;
     }
     NSData *data = [g_preferred[(NSUInteger)idx] dataUsingEncoding:NSUTF8StringEncoding];
-    return ob_copy_out(data.bytes, data.length, out, cap, out_len);
+    return wf_copy_out(data.bytes, data.length, out, cap, out_len);
 }
 
 // MARK: - Logs, settings, login item
 
-void ob_log_append(const uint8_t *path, uint64_t path_len, const uint8_t *line, uint64_t line_len) {
+void wf_log_append(const uint8_t *path, uint64_t path_len, const uint8_t *line, uint64_t line_len) {
     @autoreleasepool {
-        NSString *p = ob_nsstring(path, path_len);
-        NSString *msg = ob_nsstring(line, line_len);
+        NSString *p = wf_nsstring(path, path_len);
+        NSString *msg = wf_nsstring(line, line_len);
         if (p.length == 0) {
             return;
         }
@@ -856,9 +705,9 @@ void ob_log_append(const uint8_t *path, uint64_t path_len, const uint8_t *line, 
     }
 }
 
-int32_t ob_open_logs(const uint8_t *path, uint64_t len) {
+int32_t wf_open_logs(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = ob_nsstring(path, len);
+        NSString *p = wf_nsstring(path, len);
         if (p.length == 0) {
             return -1;
         }
@@ -875,7 +724,7 @@ int32_t ob_open_logs(const uint8_t *path, uint64_t len) {
     }
 }
 
-int32_t ob_open_location_settings(void) {
+int32_t wf_open_location_settings(void) {
     @autoreleasepool {
         NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices"];
         if (url == nil) {
@@ -886,14 +735,14 @@ int32_t ob_open_location_settings(void) {
 }
 
 // SMAppService status values: 0 not registered, 1 enabled, 2 requires approval, 3 not found.
-int32_t ob_login_item_status(void) {
+int32_t wf_login_item_status(void) {
     if (@available(macOS 13.0, *)) {
         return (int32_t)[[SMAppService mainAppService] status];
     }
     return -1;
 }
 
-int32_t ob_login_item_set(int32_t on) {
+int32_t wf_login_item_set(int32_t on) {
     if (@available(macOS 13.0, *)) {
         NSError *error = nil;
         BOOL ok;
@@ -909,7 +758,7 @@ int32_t ob_login_item_set(int32_t on) {
 
 // MARK: - Process helpers
 
-int32_t ob_single_instance(void) {
+int32_t wf_single_instance(void) {
     @autoreleasepool {
         NSString *bundle_id = [[NSBundle mainBundle] bundleIdentifier];
         if (bundle_id.length == 0) {
@@ -925,6 +774,6 @@ int32_t ob_single_instance(void) {
     }
 }
 
-int32_t ob_process_id(void) {
+int32_t wf_process_id(void) {
     return (int32_t)getpid();
 }

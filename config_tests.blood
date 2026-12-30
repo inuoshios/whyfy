@@ -1,7 +1,7 @@
-namespace ouroboros.config.tests
+namespace whyfy.config.tests
 
 priv fn parse_err(text: str) -> str {
-    match ouroboros.config.parse(text) {
+    match whyfy.config.parse(text) {
         .Ok(_) => "unexpected success",
         .Err(e) => e.message.clone(),
     }
@@ -12,14 +12,14 @@ priv fn has(text: str, needle: str) -> bool {
 }
 
 priv fn dur(text: str) -> u64 {
-    match ouroboros.config.parse_duration_ms(text) {
+    match whyfy.config.parse_duration_ms(text) {
         .Ok(v) => v,
         .Err(_) => 999_999_999u64,
     }
 }
 
 priv fn duration_err(text: str) -> str {
-    match ouroboros.config.parse_duration_ms(text) {
+    match whyfy.config.parse_duration_ms(text) {
         .Ok(_) => "unexpected success",
         .Err(e) => e.message.clone(),
     }
@@ -57,7 +57,7 @@ test "duration parser rejects junk" {
 }
 
 test "empty object gives defaults" {
-    let c = ouroboros.config.parse("{}")?
+    let c = whyfy.config.parse("{}")?
     assert c.scan_interval_ms == 5_000u64
     assert c.switch_threshold_dbm == 10i32
     assert c.cooldown_ms == 300_000u64
@@ -75,7 +75,7 @@ test "example config parses every key" {
         "apple_provider": true,
         "confirm_scans": 2
     }"#
-    let c = ouroboros.config.parse(text)?
+    let c = whyfy.config.parse(text)?
     assert c.scan_interval_ms == 5_000u64
     assert c.switch_threshold_dbm == 12i32
     assert c.cooldown_ms == 120_000u64
@@ -87,43 +87,43 @@ test "example config parses every key" {
 }
 
 test "numeric durations mean seconds" {
-    let c = ouroboros.config.parse(r#"{"scan_interval": 0.5, "cooldown_period": 60}"#)?
+    let c = whyfy.config.parse(r#"{"scan_interval": 0.5, "cooldown_period": 60}"#)?
     assert c.scan_interval_ms == 500u64
     assert c.cooldown_ms == 60_000u64
-    let d = ouroboros.config.parse(r#"{"scan_interval": 2, "cooldown_period": 90}"#)?
+    let d = whyfy.config.parse(r#"{"scan_interval": 2, "cooldown_period": 90}"#)?
     assert d.scan_interval_ms == 2_000u64
     assert d.cooldown_ms == 90_000u64
 }
 
 test "missing keys keep defaults and unknown keys are ignored" {
-    let c = ouroboros.config.parse(
+    let c = whyfy.config.parse(
         r#"{"switch_threshold_dbm": 15, "future_option": {"a": [1, 2, 3], "b": null}, "name": "x"}"#,
     )?
     assert c.switch_threshold_dbm == 15i32
     assert c.scan_interval_ms == 5_000u64
     assert c.cooldown_ms == 300_000u64
     assert c.confirm_scans == 3u32
-    let d = ouroboros.config.parse(r#"{"scan_interval": "10s", "whitelist": []}"#)?
+    let d = whyfy.config.parse(r#"{"scan_interval": "10s", "whitelist": []}"#)?
     assert d.scan_interval_ms == 10_000u64
     assert d.whitelist.len() == 0u64
 }
 
 test "whitelist decodes JSON escapes" {
-    let c = ouroboros.config.parse(r#"{"whitelist": ["Caf\u00e9", "two words"]}"#)?
+    let c = whyfy.config.parse(r#"{"whitelist": ["Caf\u00e9", "two words"]}"#)?
     assert c.whitelist.len() == 2u64
     assert c.whitelist[0] == "Café"
     assert c.whitelist[1] == "two words"
 }
 
 test "valid boundary values are accepted" {
-    let low = ouroboros.config.parse(
+    let low = whyfy.config.parse(
         r#"{"scan_interval": "250ms", "switch_threshold_dbm": 1, "cooldown_period": "1s", "confirm_scans": 1}"#,
     )?
     assert low.scan_interval_ms == 250u64
     assert low.switch_threshold_dbm == 1i32
     assert low.cooldown_ms == 1_000u64
     assert low.confirm_scans == 1u32
-    let high = ouroboros.config.parse(
+    let high = whyfy.config.parse(
         r#"{"scan_interval": "1h", "switch_threshold_dbm": 60, "cooldown_period": "24h", "confirm_scans": 20}"#,
     )?
     assert high.scan_interval_ms == 3_600_000u64
@@ -131,7 +131,7 @@ test "valid boundary values are accepted" {
     assert high.cooldown_ms == 86_400_000u64
     assert high.confirm_scans == 20u32
     let name32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
-    let c = ouroboros.config.parse(r#"{"whitelist": ["ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"]}"#)?
+    let c = whyfy.config.parse(r#"{"whitelist": ["ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"]}"#)?
     assert c.whitelist[0].len() == 32u64
     assert c.whitelist[0] == name32
 }
@@ -145,7 +145,7 @@ test "malformed and non-object documents are rejected" {
     assert has(parse_err(""), "not valid JSON")
     assert has(parse_err("{\"scan_interval\": \"5s\"} trailing"), "not valid JSON")
     assert has(parse_err("{} {}"), "not valid JSON")
-    let ok = ouroboros.config.parse("{\"scan_interval\": \"5s\"}  \n")?
+    let ok = whyfy.config.parse("{\"scan_interval\": \"5s\"}  \n")?
     assert ok.scan_interval_ms == 5_000u64
 }
 
@@ -186,13 +186,13 @@ test "bad whitelists are rejected" {
 test "bad apple_provider type is rejected" {
     assert has(parse_err(r#"{"apple_provider": "yes"}"#), "apple_provider")
     assert has(parse_err(r#"{"apple_provider": 1}"#), "apple_provider")
-    let c = ouroboros.config.parse(r#"{"apple_provider": false}"#)?
+    let c = whyfy.config.parse(r#"{"apple_provider": false}"#)?
     assert !c.apple_provider
 }
 
 test "load uses defaults when the file is missing" {
     provide { std.sys.MemFs } {
-        let c = ouroboros.config.load("/missing.json")?
+        let c = whyfy.config.load("/missing.json")?
         assert c.scan_interval_ms == 5_000u64
         assert c.switch_threshold_dbm == 10i32
     }
@@ -201,7 +201,7 @@ test "load uses defaults when the file is missing" {
 test "load reads a config file through the filesystem layer" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/cfg.json", r#"{"scan_interval": "9s", "whitelist": ["Home"]}"#)?
-        let c = ouroboros.config.load("/cfg.json")?
+        let c = whyfy.config.load("/cfg.json")?
         assert c.scan_interval_ms == 9_000u64
         assert c.whitelist.len() == 1u64
         assert c.whitelist[0] == "Home"
@@ -211,7 +211,7 @@ test "load reads a config file through the filesystem layer" {
 test "load reports invalid config files" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/bad.json", r#"{"switch_threshold_dbm": -3}"#)?
-        let message = match ouroboros.config.load("/bad.json") {
+        let message = match whyfy.config.load("/bad.json") {
             .Ok(_) => "unexpected success",
             .Err(e) => e.message.clone(),
         }
