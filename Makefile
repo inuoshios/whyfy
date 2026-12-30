@@ -4,16 +4,17 @@ SHELL := /bin/sh
 BLOOD ?= $(shell if [ -x "$$HOME/.blood/bin/blood" ]; then echo "$$HOME/.blood/bin/blood"; else command -v blood; fi)
 
 APP_NAME := Whyfy
-APP_BINARY := whyfy-menubar
+APP_BINARY := whyfy
 CLI_BINARY := whyfy
 BUILD_DIR := build
 APP_BUNDLE := $(BUILD_DIR)/$(APP_NAME).app
 SIGN_ID ?= Whyfy Local Dev
+SIGN_FLAGS ?= --timestamp=none
 INSTALL_DIR ?= $(HOME)/Applications
 CLI_INSTALL_DIR ?= $(HOME)/.local/bin
 KEYCHAIN := $(HOME)/Library/Keychains/login.keychain-db
 
-.PHONY: all build app cli cert check test run install uninstall clean logs
+.PHONY: all build app cli cert check test run install uninstall clean logs package
 
 all: build
 
@@ -27,11 +28,11 @@ app:
 		echo "error: signing identity '$(SIGN_ID)' not found; run 'make cert' first" >&2; \
 		exit 1; \
 	fi
-	codesign --force --sign "$(SIGN_ID)" --timestamp=none "$(APP_BUNDLE)"
+	codesign --force --sign "$(SIGN_ID)" $(SIGN_FLAGS) "$(APP_BUNDLE)"
 
-cli:
+cli: app
 	@mkdir -p "$(BUILD_DIR)"
-	$(BLOOD) build whyfy.main -o "$(BUILD_DIR)/$(CLI_BINARY)"
+	cp "$(APP_BUNDLE)/Contents/MacOS/$(APP_BINARY)" "$(BUILD_DIR)/$(CLI_BINARY)"
 
 cert:
 	./scripts/make-signing-cert.sh "$(SIGN_ID)"
@@ -74,3 +75,6 @@ clean:
 
 logs:
 	tail -f "$(HOME)/Library/Logs/Whyfy/whyfy.log"
+
+package: app
+	./scripts/package-macos.sh

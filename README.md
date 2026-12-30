@@ -19,12 +19,27 @@ curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-## Build and install
+## Install
+
+With Homebrew (the same tap-style install as Switchblade):
+
+```sh
+brew install --cask inuoshios/tap/whyfy
+```
+
+Or download the DMG or ZIP from
+[GitHub Releases](https://github.com/inuoshios/whyfy/releases) and drag `Whyfy.app`
+to Applications. Builds are currently signed with a local certificate rather than
+notarized; the Homebrew cask clears the quarantine flag for you. For a direct
+download, right-click `Whyfy.app` and choose **Open** the first time.
+
+## Build from source
 
 ```sh
 make cert       # one-time: creates the "Whyfy Local Dev" signing identity
 make test       # 39 tests, no Wi-Fi needed
 make install    # builds, installs to ~/Applications, enables start at login, launches
+make package    # builds dist/: DMG, ZIP, checksums and the rendered Homebrew cask
 ```
 
 `make install` puts the app in `~/Applications/Whyfy.app`, puts the CLI in
@@ -40,6 +55,7 @@ Other targets:
 | `make check` | `blood check` and `blood lint` |
 | `make logs` | Follows `~/Library/Logs/Whyfy/whyfy.log` |
 | `make uninstall` | Disables start at login, quits, removes the app and CLI; keeps config and logs |
+| `make package` | Builds the DMG/ZIP release artifacts and Homebrew cask under `dist/` |
 | `make clean` | Removes `build/` and the stray root binary |
 
 ## Menu bar
@@ -142,7 +158,7 @@ and waits up to 20 seconds for the app's result. If the app is not running it sa
 removes on Quit.
 
 `--enable-login` and `--disable-login` are used by `make install`/`uninstall`; run
-them through `~/Applications/Whyfy.app/Contents/MacOS/whyfy-menubar`.
+them through `~/Applications/Whyfy.app/Contents/MacOS/whyfy`.
 
 ## Why the Go version failed, and what changed
 
@@ -208,6 +224,12 @@ is why the switching rules are tested without real Wi-Fi.
   every rebuild, which is why the app is signed with the local certificate from
   `make cert`. Removing the certificate or changing the bundle identifier means
   approving Location access again.
+- **Release builds are not notarized yet.** This Mac has no Apple Developer ID
+  certificate, so the DMG/ZIP use the local certificate and the Homebrew cask removes
+  quarantine after installation. To get Gatekeeper-clean downloads like Switchblade,
+  build with a Developer ID Application identity (`SIGN_ID`, `SIGN_FLAGS="--timestamp
+  --options runtime"`), notarize with `NOTARIZE=1 NOTARY_PROFILE=... make package`,
+  and publish the resulting DMG to the same release.
 - **Start at login** uses `SMAppService`. If macOS reports "requires approval", approve
   Whyfy under System Settings → General → Login Items.
 - **The status file can be stale** if the app is killed rather than quit; `--status`
