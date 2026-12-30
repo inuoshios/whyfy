@@ -1,6 +1,6 @@
 namespace whyfy
 
-const VERSION: str = "1.0.4"
+const VERSION: str = "1.0.5"
 
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, whyfy.platform.Sys } {

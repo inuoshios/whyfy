@@ -322,15 +322,41 @@ fn Runtime.clear_history(mut r: Runtime) {
 
 fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.platform.Sys } {
     match whyfy.platform.current_network(with_details) {
-        .Some(c) => {
-            if c.ssid != r.last_ssid {
-                r.log("connected to ${c.ssid} (${c.rssi} dBm)")
-                r.last_ssid = c.ssid.clone()
+        .Some(found) => {
+            let chosen = found
+            if !with_details {
+                // Reuse the cached BSSID/PHY/security for the same network; a new
+                // connection gets one full read so --status stays accurate.
+                let same_network = if r.current is .Some(prev) {
+                    prev.ssid == chosen.ssid && prev.phy != 0i32
+                } else {
+                    false
+                }
+                if same_network {
+                    if r.current is .Some(prev) {
+                        chosen.bssid = prev.bssid.clone()
+                        chosen.phy = prev.phy
+                        chosen.security = prev.security
+                    }
+                } else {
+                    match whyfy.platform.current_network(true) {
+                        .Some(full) => {
+                            if full.ssid == chosen.ssid {
+                                chosen = full
+                            }
+                        }
+                        .None => {}
+                    }
+                }
             }
-            if c.rssi != 0i32 {
-                r.push_history(c.rssi)
+            if chosen.ssid != r.last_ssid {
+                r.log("connected to ${chosen.ssid} (${chosen.rssi} dBm)")
+                r.last_ssid = chosen.ssid.clone()
             }
-            r.current = .Some(c)
+            if chosen.rssi != 0i32 {
+                r.push_history(chosen.rssi)
+            }
+            r.current = .Some(chosen)
         }
         .None => {
             if r.last_ssid.len() > 0u64 {
