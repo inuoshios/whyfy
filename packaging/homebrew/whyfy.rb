@@ -21,9 +21,7 @@ cask "whyfy" do
   # Builds are currently signed with a local certificate and are not notarized.
   # Remove the quarantine flag so the first launch works after a brew install.
   postflight_steps do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Whyfy.app"],
-                   sudo: false
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "/Applications/Whyfy.app"]
   end
 
   uninstall quit: "com.whyfy.menubar"
