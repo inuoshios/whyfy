@@ -57,7 +57,7 @@ For a manual download, right-click `Whyfy.app` and choose **Open** the first tim
 
 ```sh
 make cert       # one-time: creates the "Whyfy Local Dev" signing identity
-make test       # 39 tests, no Wi-Fi needed
+make test       # 44 tests, no Wi-Fi needed
 make install    # builds, installs to ~/Applications, enables start at login, launches
 make package    # builds dist/: DMG, ZIP, checksums and the rendered Homebrew cask
 ```
@@ -119,14 +119,24 @@ observation; the monitor returns either "do nothing" or "join this SSID".
    Cooldown does not delay reconnecting.
 4. **Connected**: upgrade only when all of these hold:
    - the strongest allowed network is a different SSID;
-   - its signal is at least `switch_threshold_dbm` better (a current RSSI of 0 counts
-     as unknown and skips the comparison);
+   - it is at least `switch_threshold_dbm` better than the current network **on the
+     same scan scale**: both values come from the scan, using each network's strongest
+     BSSID. The live interface reading is on a different scale and is never compared
+     with scan values. If the current SSID is missing from the scan (or has only RSSI
+     0), that scan neither switches nor counts as a confirmation and any pending
+     candidate resets;
    - the cooldown after the last successful join has passed;
    - it was the strongest allowed network on `confirm_scans` consecutive scans.
 
 Allowed networks are the **whitelist** when non-empty, otherwise your **saved macOS
 networks**. RSSI 0 entries, empty names and `<redacted>` names are never candidates.
 Duplicate SSIDs collapse to their strongest BSSID.
+
+The connected network's RSSI is shown as one value everywhere: menu bar title, hero
+card, its row in Saved nearby, the sparkline history and `whyfy --status`. It uses the
+current network's strongest reading from the latest scan when that scan contains it,
+and falls back to the live interface reading otherwise. The sparkline history restarts
+when the connected SSID or that source changes, so it never plots mixed scales.
 
 ## Configuration
 
@@ -194,7 +204,7 @@ Written in Blood (`.blood` files) with two small Objective-C files for macOS API
 ├── paths.blood             # file locations under $HOME
 ├── protocol.blood          # JSON scan result (CLI) and popover UI model
 ├── cli.blood               # --status, --scan, login-item helpers
-├── core_tests.blood        # 23 switching and ranking rule tests
+├── core_tests.blood        # 28 switching, RSSI scale and ranking rule tests
 ├── config_tests.blood      # 16 config and duration tests
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi join, logs, login item
 ├── native/whyfy_ui.m       # custom AppKit popover: drawing, hit testing, status item
@@ -241,4 +251,5 @@ is why the switching rules are tested without real Wi-Fi.
   prints what is there until the app runs again.
 - **Tests cover the rules and config, not live Wi-Fi.** Live behavior verified on the
   development Mac: Location permission across rebuilds, real SSID/RSSI scans,
-  automatic reconnect after disconnection, and CLI status/scan against the running app.
+  automatic reconnect after disconnection, automatic switching between two saved
+  networks in both directions, and CLI status/scan against the running app.

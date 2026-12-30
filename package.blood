@@ -1,6 +1,6 @@
 Package {
     name: "whyfy"
-    version: "1.0.5"
+    version: "1.0.6"
     entry: "whyfy.main"
     ffi: Ffi {
         symbols: ["wf_*"]

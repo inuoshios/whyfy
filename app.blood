@@ -59,6 +59,10 @@ pub struct Runtime {
     iface: str,
     current: Option<whyfy.platform.CurrentInfo>,
     last_ssid: str,
+    scan_current_ssid: str,
+    scan_current_rssi: i32,
+    history_ssid: str,
+    history_source: str,
 
     next_scan_ms: u64,
     next_current_ms: u64,
@@ -107,6 +111,10 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         iface: "",
         current: .None,
         last_ssid: "",
+        scan_current_ssid: "",
+        scan_current_rssi: 0i32,
+        history_ssid: "",
+        history_source: "",
         next_scan_ms: 0u64,
         next_current_ms: 0u64,
         next_power_ms: 0u64,
@@ -296,6 +304,7 @@ fn Runtime.update_location(mut r: Runtime, now: u64) needs { whyfy.platform.Sys 
         r.current = .None
         r.last_ssid = ""
         r.monitor.clear_candidate()
+        r.clear_scan_current()
         r.clear_history()
     } else {
         r.monitor.clear_candidate()
@@ -318,6 +327,101 @@ fn Runtime.push_history(mut r: Runtime, rssi: i32) {
 
 fn Runtime.clear_history(mut r: Runtime) {
     r.rssi_history = Vec.new<i64>()
+    r.history_ssid = ""
+    r.history_source = ""
+}
+
+fn Runtime.clear_scan_current(mut r: Runtime) {
+    r.scan_current_ssid = ""
+    r.scan_current_rssi = 0i32
+}
+
+/// "scan" when the latest scan contains the connected SSID with a known RSSI,
+/// "live" when display falls back to the live interface reading, "" when disconnected.
+fn Runtime.display_source(r: Runtime) -> str {
+    if r.current is .Some(c) {
+        if r.scan_current_ssid.len() > 0u64 && r.scan_current_ssid == c.ssid && r.scan_current_rssi != 0i32 {
+            "scan"
+        } else {
+            "live"
+        }
+    } else {
+        ""
+    }
+}
+
+/// One RSSI value for the connected network used everywhere it is shown: the
+/// current network's strongest reading from the latest scan when present, otherwise
+/// the live interface reading. Never mixed within one displayed frame.
+fn Runtime.display_rssi(r: Runtime) -> i32 {
+    if r.current is .Some(c) {
+        if r.scan_current_ssid.len() > 0u64 && r.scan_current_ssid == c.ssid && r.scan_current_rssi != 0i32 {
+            r.scan_current_rssi
+        } else {
+            c.rssi
+        }
+    } else {
+        0i32
+    }
+}
+
+/// Clear the RSSI history whenever the connected SSID or the RSSI scale changes, so
+/// the sparkline never mixes live and scan readings.
+fn Runtime.sync_history_source(mut r: Runtime) {
+    if r.current is .None {
+        r.clear_history()
+        return
+    }
+    let cur = current_ssid(r)
+    let source = r.display_source()
+    if cur != r.history_ssid || source != r.history_source {
+        r.rssi_history = Vec.new<i64>()
+        r.history_ssid = cur
+        r.history_source = source
+    }
+}
+
+fn Runtime.sample_history(mut r: Runtime) {
+    if r.current is .None {
+        r.clear_history()
+        return
+    }
+    r.sync_history_source()
+    let rssi = r.display_rssi()
+    if rssi != 0i32 {
+        r.push_history(rssi)
+    }
+}
+
+/// Adopt the connected network's reading from a new scan for display and history.
+/// When the SSID is absent from the scan (or only RSSI 0 is present), display falls
+/// back to the live reading and the history series restarts at that scale.
+fn Runtime.apply_scan_current(mut r: Runtime, scan: [whyfy.core.Network]) {
+    let old_source = r.display_source()
+    let cur = current_ssid(r)
+    if cur.len() == 0u64 {
+        r.scan_current_ssid = ""
+        r.scan_current_rssi = 0i32
+    } else {
+        match whyfy.core.scan_rssi_for(scan, cur) {
+            .Some(v) => {
+                r.scan_current_ssid = cur.clone()
+                r.scan_current_rssi = v
+            }
+            .None => {
+                r.scan_current_ssid = ""
+                r.scan_current_rssi = 0i32
+            }
+        }
+    }
+    let new_source = r.display_source()
+    r.sync_history_source()
+    if new_source != old_source && r.current is .Some(_) {
+        let rssi = r.display_rssi()
+        if rssi != 0i32 {
+            r.push_history(rssi)
+        }
+    }
 }
 
 fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.platform.Sys } {
@@ -352,11 +456,11 @@ fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.pla
             if chosen.ssid != r.last_ssid {
                 r.log("connected to ${chosen.ssid} (${chosen.rssi} dBm)")
                 r.last_ssid = chosen.ssid.clone()
-            }
-            if chosen.rssi != 0i32 {
-                r.push_history(chosen.rssi)
+                // A new connection starts from the live reading until the next scan.
+                r.clear_scan_current()
             }
             r.current = .Some(chosen)
+            r.sample_history()
         }
         .None => {
             if r.last_ssid.len() > 0u64 {
@@ -364,6 +468,7 @@ fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.pla
                 r.last_ssid = ""
             }
             r.current = .None
+            r.clear_scan_current()
             r.clear_history()
         }
     }
@@ -404,6 +509,7 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
             r.current = .None
             r.last_ssid = ""
             r.monitor.clear_candidate()
+            r.clear_scan_current()
             r.clear_history()
             r.nearby = Vec.new<whyfy.core.Network>()
             return
@@ -424,6 +530,7 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
             r.current = .None
             r.last_ssid = ""
             r.monitor.clear_candidate()
+            r.clear_scan_current()
             r.clear_history()
             r.nearby = Vec.new<whyfy.core.Network>()
             return
@@ -570,6 +677,7 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<w
     }
     let all_nets = core_from_entries(entries)
     r.nearby = whyfy.core.rank_allowed(all_nets, r.allowed, 3u64)
+    r.apply_scan_current(all_nets)
     match purpose {
         .CliScan { token } => {
             r.write_scan_result(token, entries)
@@ -608,8 +716,11 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<w
             }
             // Re-read the connection right before deciding: it may have changed during the scan.
             r.refresh_current(r.ui_open)
+            // The connected network may have changed during the scan; match the
+            // display baseline to the same scan that the decision will use.
+            r.apply_scan_current(all_nets)
             let connected: Option<whyfy.core.Network> = if r.current is .Some(c) {
-                .Some(whyfy.core.Network { ssid: c.ssid.clone(), rssi: c.rssi })
+                .Some(whyfy.core.Network { ssid: c.ssid.clone(), rssi: r.display_rssi() })
             } else {
                 .None
             }
@@ -841,7 +952,7 @@ fn Runtime.build_snapshot(r: Runtime) -> str {
         snap.push("not connected (Wi-Fi is off)\n")
     } else if r.current is .Some(c) {
         snap.push("ssid: ${c.ssid}\n")
-        snap.push("rssi: ${c.rssi} dBm\n")
+        snap.push("rssi: ${r.display_rssi()} dBm\n")
         if c.bssid.len() > 0u64 {
             snap.push("bssid: ${c.bssid}\n")
         }
@@ -896,7 +1007,8 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     let candidate_count = r.monitor.candidate_count()
     let switching_mode = r.auto_on && candidate.len() > 0u64
     let cur_ssid = current_ssid(r)
-    let cur_rssi = current_rssi(r)
+    let cur_rssi = r.display_rssi()
+    let cur_on_scan = r.display_source() == "scan"
     let ssid: str = ""
     let meta: str = ""
     let rssi: str = ""
@@ -919,10 +1031,10 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
         chip_tone = "muted"
     } else if r.current is .Some(c) {
         ssid = c.ssid.clone()
-        meta = "${signal_mood(c.rssi)} · ${whyfy.platform.security_label(c.security)} · ${whyfy.platform.phy_label(c.phy)}"
-        rssi = rssi_display(c.rssi)
+        meta = "${signal_mood(cur_rssi)} · ${whyfy.platform.security_label(c.security)} · ${whyfy.platform.phy_label(c.phy)}"
+        rssi = rssi_display(cur_rssi)
         rssi_unit = "dBm"
-        mood = if c.rssi >= -65i32 { "good" } else { "weak" }
+        mood = if cur_rssi >= -65i32 { "good" } else { "weak" }
         menu_title = "∞ ${rssi}"
         if join_kind == 1i32 {
             chip = "Switching"
@@ -988,11 +1100,15 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
         let n_ssid = r.nearby[idx].ssid.clone()
         let n_rssi = r.nearby[idx].rssi
         let is_current = cur_ssid.len() > 0u64 && cur_ssid == n_ssid
-        let gain: i32 = if cur_rssi != 0i32 { n_rssi - cur_rssi } else { 0i32 }
+        // The current network shows the same value as the hero and menu bar title.
+        let row_rssi: i32 = if is_current { cur_rssi } else { n_rssi }
+        // Only compare scan readings with scan readings; when the current network
+        // is not in the scan, do not print a cross-scale dBm difference.
+        let gain: i32 = if cur_on_scan && cur_rssi != 0i32 { n_rssi - cur_rssi } else { 0i32 }
         let badge: str = ""
         let sub: str = "Saved network"
-        let tone: str = if n_rssi < -70i32 { "weak" } else { "normal" }
-        let bars: i64 = bars_for_rssi(n_rssi)
+        let tone: str = if row_rssi < -70i32 { "weak" } else { "normal" }
+        let bars: i64 = bars_for_rssi(row_rssi)
         let best = false
         let is_joining = joining.len() > 0u64 && joining == n_ssid && !is_current
         let is_candidate = switching_mode && candidate == n_ssid && !is_current
@@ -1027,7 +1143,7 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
             ssid: n_ssid,
             sub: sub,
             badge: badge,
-            rssi: rssi_display(n_rssi),
+            rssi: rssi_display(row_rssi),
             rssi_unit: "dBm",
             bars: bars,
             tone: tone,
@@ -1086,14 +1202,6 @@ priv fn current_ssid(r: Runtime) -> str {
         c.ssid.clone()
     } else {
         ""
-    }
-}
-
-priv fn current_rssi(r: Runtime) -> i32 {
-    if r.current is .Some(c) {
-        c.rssi
-    } else {
-        0i32
     }
 }
 

@@ -99,6 +99,15 @@ test "best allowed collapses duplicate SSIDs to the strongest AP" {
     assert best == .Some(whyfy.core.Network { ssid: "Office", rssi: -45i32 })
 }
 
+test "scan_rssi_for picks the strongest duplicate and ignores unknown or absent names" {
+    let s = scan([("Kitchen", -55i32), ("Kitchen", -28i32), ("Kitchen", 0i32), ("<redacted>", -10i32), ("", -5i32)])
+    assert whyfy.core.scan_rssi_for(s, "Kitchen") == .Some(-28i32)
+    assert whyfy.core.scan_rssi_for(s, "Office") == .None
+    assert whyfy.core.scan_rssi_for(s, "") == .None
+    assert whyfy.core.scan_rssi_for(s, "<redacted>") == .None
+    assert whyfy.core.scan_rssi_for(scan([("Kitchen", 0i32)]), "Kitchen") == .None
+}
+
 test "small gain never switches and never builds a candidate" {
     let m = whyfy.core.Monitor.new()
     let p = policy(3u32)
@@ -108,7 +117,7 @@ test "small gain never switches and never builds a candidate" {
             1000u64 + i * 1000u64,
             p,
             names,
-            look(true, connected("Kitchen", -60i32), scan([("Office", -55i32)])),
+            look(true, connected("Kitchen", -42i32), scan([("Kitchen", -60i32), ("Office", -55i32)])),
         )
         assert is_none(action)
         assert m.candidate_count == 0u32
@@ -119,14 +128,105 @@ test "threshold is inclusive and requires consecutive confirmations" {
     let m = whyfy.core.Monitor.new()
     let p = policy(3u32)
     let names = allowed(["Kitchen", "Office"])
-    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
+    let cur = connected("Kitchen", -42i32)
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Kitchen", -60i32), ("Office", -50i32)])))
     assert is_none(a1)
     assert m.candidate_count == 1u32
-    let a2 = m.decide(2000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
+    let a2 = m.decide(2000u64, p, names, look(true, cur, scan([("Kitchen", -60i32), ("Office", -50i32)])))
     assert is_none(a2)
     assert m.candidate_count == 2u32
-    let a3 = m.decide(3000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
+    let a3 = m.decide(3000u64, p, names, look(true, cur, scan([("Kitchen", -60i32), ("Office", -50i32)])))
     assert join_ssid(a3) == "Office"
+    assert join_reason(a3) == .Some(whyfy.core.JoinReason.Upgrade)
+    assert m.candidate_count == 0u32
+}
+
+test "live reading is never compared with scan readings" {
+    let m = whyfy.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    // Live -42, current scan -23, other scan -20: only 3 dBm better on the scan scale.
+    // Comparing -20 with the live -42 would wrongly look like a 22 dBm gain.
+    for i in 0..6u64 {
+        let action = m.decide(
+            1000u64 + i * 1000u64,
+            p,
+            names,
+            look(true, connected("Kitchen", -42i32), scan([("Kitchen", -23i32), ("Office", -20i32)])),
+        )
+        assert is_none(action)
+        assert m.candidate_count == 0u32
+    }
+}
+
+test "scan improvement of 15 dBm switches after three confirmations" {
+    let m = whyfy.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    let cur = connected("Kitchen", -42i32)
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Kitchen", -40i32), ("Office", -25i32)])))
+    assert is_none(a1)
+    assert m.candidate_count == 1u32
+    let a2 = m.decide(2000u64, p, names, look(true, cur, scan([("Kitchen", -40i32), ("Office", -25i32)])))
+    assert is_none(a2)
+    assert m.candidate_count == 2u32
+    let a3 = m.decide(3000u64, p, names, look(true, cur, scan([("Kitchen", -40i32), ("Office", -25i32)])))
+    assert join_ssid(a3) == "Office"
+    assert join_reason(a3) == .Some(whyfy.core.JoinReason.Upgrade)
+}
+
+test "the current strongest duplicate BSSID is the scan baseline" {
+    let m = whyfy.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    // Current APs read -28 and -41 in the scan; the strongest is -28. Office at -20
+    // is only 8 dBm better, so it must not count. Using -41 would wrongly give 21 dBm.
+    for i in 0..4u64 {
+        let action = m.decide(
+            1000u64 + i * 1000u64,
+            p,
+            names,
+            look(true, connected("Kitchen", -42i32), scan([("Kitchen", -41i32), ("Kitchen", -28i32), ("Office", -20i32)])),
+        )
+        assert is_none(action)
+        assert m.candidate_count == 0u32
+    }
+}
+
+test "missing current SSID in a scan never switches and resets the streak" {
+    let m = whyfy.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    let cur = connected("Kitchen", -70i32)
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Kitchen", -40i32), ("Office", -25i32)])))
+    assert is_none(a1)
+    assert m.candidate_count == 1u32
+    // Kitchen is absent from this scan even though the live reading would look far
+    // weaker than Office; the scan must neither switch nor add a confirmation.
+    let a2 = m.decide(2000u64, p, names, look(true, cur, scan([("Office", -25i32)])))
+    assert is_none(a2)
+    assert m.candidate_count == 0u32
+    let a3 = m.decide(3000u64, p, names, look(true, cur, scan([("Kitchen", -40i32), ("Office", -25i32)])))
+    assert is_none(a3)
+    assert m.candidate_count == 1u32
+    for i in 4..8u64 {
+        let action = m.decide(1000u64 + i * 1000u64, p, names, look(true, cur, scan([("Office", -25i32)])))
+        assert is_none(action)
+        assert m.candidate_count == 0u32
+    }
+}
+
+test "current SSID with unknown scan RSSI does not switch" {
+    let m = whyfy.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Kitchen", "Office"])
+    let action = m.decide(
+        1000u64,
+        p,
+        names,
+        look(true, connected("Kitchen", -70i32), scan([("Kitchen", 0i32), ("Office", -20i32)])),
+    )
+    assert is_none(action)
     assert m.candidate_count == 0u32
 }
 
@@ -135,14 +235,25 @@ test "a changing best resets the confirmation streak" {
     let p = policy(3u32)
     let names = allowed(["Kitchen", "Office", "Garden"])
     let cur = connected("Kitchen", -80i32)
-    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Office", -45i32)])))
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Kitchen", -85i32), ("Office", -45i32)])))
     assert is_none(a1)
-    let a2 = m.decide(2000u64, p, names, look(true, cur, scan([("Office", -45i32), ("Garden", -40i32)])))
+    let a2 = m.decide(
+        2000u64,
+        p,
+        names,
+        look(true, cur, scan([("Kitchen", -85i32), ("Office", -45i32), ("Garden", -40i32)])),
+    )
     assert is_none(a2)
     assert m.candidate_count == 1u32
-    let a3 = m.decide(3000u64, p, names, look(true, cur, scan([("Office", -45i32), ("Garden", -70i32)])))
+    let a3 = m.decide(
+        3000u64,
+        p,
+        names,
+        look(true, cur, scan([("Kitchen", -85i32), ("Office", -45i32), ("Garden", -70i32)])),
+    )
     assert is_none(a3)
     assert m.candidate_count == 1u32
+    assert m.candidate_ssid() == "Office"
 }
 
 test "the current network is never treated as an upgrade target" {
@@ -154,22 +265,14 @@ test "the current network is never treated as an upgrade target" {
     assert m.candidate_count == 0u32
 }
 
-test "unknown current RSSI lets a known allowed network win" {
-    let m = whyfy.core.Monitor.new()
-    let p = policy(1u32)
-    let names = allowed(["Office"])
-    let action = m.decide(1000u64, p, names, look(true, connected("Kitchen", 0i32), scan([("Office", -80i32)])))
-    assert join_ssid(action) == "Office"
-    assert join_reason(action) == .Some(whyfy.core.JoinReason.Upgrade)
-}
-
 test "upgrade threshold applies to a network that is not allowed itself" {
     let m = whyfy.core.Monitor.new()
     let p = policy(1u32)
     let names = allowed(["Office"])
-    let small = m.decide(1000u64, p, names, look(true, connected("Phone", -50i32), scan([("Office", -45i32)])))
+    let cur = connected("Phone", -50i32)
+    let small = m.decide(1000u64, p, names, look(true, cur, scan([("Phone", -50i32), ("Office", -45i32)])))
     assert is_none(small)
-    let big = m.decide(2000u64, p, names, look(true, connected("Phone", -50i32), scan([("Office", -35i32)])))
+    let big = m.decide(2000u64, p, names, look(true, cur, scan([("Phone", -50i32), ("Office", -35i32)])))
     assert join_ssid(big) == "Office"
     assert join_reason(big) == .Some(whyfy.core.JoinReason.Upgrade)
 }
@@ -187,13 +290,14 @@ test "power off blocks reconnect and drops a pending candidate" {
     let m = whyfy.core.Monitor.new()
     let p = policy(3u32)
     let names = allowed(["Office"])
-    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
+    let cur = connected("Kitchen", -70i32)
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Kitchen", -70i32), ("Office", -45i32)])))
     assert is_none(a1)
     assert m.candidate_count == 1u32
-    let a2 = m.decide(2000u64, p, names, look(false, .None, scan([("Office", -45i32)])))
+    let a2 = m.decide(2000u64, p, names, look(false, .None, scan([("Kitchen", -70i32), ("Office", -45i32)])))
     assert is_none(a2)
     assert m.candidate_count == 0u32
-    let a3 = m.decide(3000u64, p, names, look(false, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
+    let a3 = m.decide(3000u64, p, names, look(false, cur, scan([("Kitchen", -70i32), ("Office", -45i32)])))
     assert is_none(a3)
 }
 
@@ -211,11 +315,13 @@ test "cooldown blocks upgrades and resets the candidate" {
     let m = whyfy.core.Monitor.new()
     let p = policy(1u32)
     let names = allowed(["Kitchen", "Office"])
+    let cur = connected("Kitchen", -42i32)
+    let observed = scan([("Kitchen", -70i32), ("Office", -40i32)])
     m.record_join_success(0u64)
-    let blocked = m.decide(60_000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    let blocked = m.decide(60_000u64, p, names, look(true, cur, observed))
     assert is_none(blocked)
     assert m.candidate_count == 0u32
-    let allowed_now = m.decide(300_000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    let allowed_now = m.decide(300_000u64, p, names, look(true, cur, observed))
     assert join_ssid(allowed_now) == "Office"
     assert join_reason(allowed_now) == .Some(whyfy.core.JoinReason.Upgrade)
 }
@@ -244,7 +350,8 @@ test "a failed join drops the candidate too" {
     let m = whyfy.core.Monitor.new()
     let p = policy(3u32)
     let names = allowed(["Kitchen", "Office"])
-    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    let cur = connected("Kitchen", -42i32)
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Kitchen", -70i32), ("Office", -40i32)])))
     assert is_none(a1)
     assert m.candidate_count == 1u32
     m.record_join_failure(2000u64, p)
@@ -269,7 +376,12 @@ test "no switch while the candidate list is empty or scan fails to name networks
     let names = allowed(["Office"])
     let redacted = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("<redacted>", -20i32)])))
     assert is_none(redacted)
-    let unknown = m.decide(2000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", 0i32)])))
+    let unknown = m.decide(
+        2000u64,
+        p,
+        names,
+        look(true, connected("Kitchen", -70i32), scan([("Kitchen", -70i32), ("Office", 0i32)])),
+    )
     assert is_none(unknown)
 }
 
@@ -277,12 +389,14 @@ test "clear_candidate forgets a pending upgrade streak" {
     let m = whyfy.core.Monitor.new()
     let p = policy(3u32)
     let names = allowed(["Kitchen", "Office"])
-    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    let cur = connected("Kitchen", -42i32)
+    let observed = scan([("Kitchen", -70i32), ("Office", -40i32)])
+    let a1 = m.decide(1000u64, p, names, look(true, cur, observed))
     assert is_none(a1)
     assert m.candidate_count == 1u32
     m.clear_candidate()
     assert m.candidate_count == 0u32
-    let a2 = m.decide(2000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    let a2 = m.decide(2000u64, p, names, look(true, cur, observed))
     assert is_none(a2)
     assert m.candidate_count == 1u32
 }
@@ -319,7 +433,7 @@ test "candidate getter exposes the pending upgrade target" {
     let m = whyfy.core.Monitor.new()
     let p = policy(3u32)
     let names = allowed(["Kitchen", "Office"])
-    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
+    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -42i32), scan([("Kitchen", -70i32), ("Office", -45i32)])))
     assert is_none(a1)
     assert m.candidate_ssid() == "Office"
     assert m.candidate_count() == 1u32
