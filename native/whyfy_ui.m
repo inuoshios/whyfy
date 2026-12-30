@@ -875,7 +875,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
         self.notch.wantsLayer = YES;
         self.notch.layer.cornerRadius = 4.0;
         self.notch.layer.masksToBounds = YES;
-        self.notch.layer.borderWidth = 1.0;
+        self.notch.layer.borderWidth = 0.5;
         [self.root addSubview:self.notch];
 
         self.shadowWrap = [[NSView alloc] initWithFrame:NSMakeRect(WFMargin, WFMargin, WFWidth, 480)];
@@ -883,8 +883,8 @@ static NSImage *WFMakeStatusBarsImage(void) {
         self.shadowWrap.layer.backgroundColor = [NSColor clearColor].CGColor;
         self.shadowWrap.layer.masksToBounds = NO;
         self.shadowWrap.layer.shadowColor = [NSColor blackColor].CGColor;
-        self.shadowWrap.layer.shadowRadius = 28.0;
-        self.shadowWrap.layer.shadowOffset = NSMakeSize(0, -10);
+        self.shadowWrap.layer.shadowRadius = 14.0;
+        self.shadowWrap.layer.shadowOffset = NSMakeSize(0, -5);
         [self.root addSubview:self.shadowWrap];
 
         self.glass = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, 480)];
@@ -894,7 +894,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
         self.glass.wantsLayer = YES;
         self.glass.layer.cornerRadius = WFRadius;
         self.glass.layer.masksToBounds = YES;
-        self.glass.layer.borderWidth = 1.0;
+        self.glass.layer.borderWidth = 0.5;
         [self.shadowWrap addSubview:self.glass];
 
         self.content = [[WFContentView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, 480)];
@@ -942,7 +942,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     self.dark = dark;
     self.glass.layer.borderColor = [WFCardBorder(dark) CGColor];
     self.notch.layer.borderColor = [WFCardBorder(dark) CGColor];
-    self.shadowWrap.layer.shadowOpacity = dark ? 0.50 : 0.28;
+    self.shadowWrap.layer.shadowOpacity = dark ? 0.32 : 0.14;
 }
 
 - (void)layoutContent {

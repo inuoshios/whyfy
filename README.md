@@ -5,8 +5,8 @@ It lives in the menu bar, watches your current Wi-Fi connection, and switches to
 stronger saved network when reception gets weak. It reconnects automatically when
 the connection drops.
 
-Whyfy 1.0 is a full rewrite of the Go version. It is one menu bar app that can
-start at login; there is no separate daemon to run or keep out of the way.
+Whyfy is one menu bar app that can start at login; there is no separate daemon to
+run or keep out of the way.
 
 ## Requirements
 
@@ -21,8 +21,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## Install
 
-With Homebrew (the same tap-style install as Switchblade). Homebrew 7 asks you to
-trust a third-party tap once:
+With Homebrew. Recent Homebrew versions ask you to trust a third-party tap once:
 
 ```sh
 brew trust inuoshios/tap
@@ -112,7 +111,7 @@ Duplicate SSIDs collapse to their strongest BSSID.
 
 ## Configuration
 
-Optional file: `~/.whyfy.json` (the keys match the Go version; the path is Whyfy's own).
+Optional file: `~/.whyfy.json`.
 Missing keys use the defaults below. Unknown keys are ignored. Invalid values are
 rejected: Whyfy logs the reason, shows "Config error: using defaults" in the menu
 for 30 seconds, and runs with defaults.
@@ -161,21 +160,6 @@ removes on Quit.
 
 `--enable-login` and `--disable-login` are used by `make install`/`uninstall`; run
 them through `~/Applications/Whyfy.app/Contents/MacOS/whyfy`.
-
-## Why the Go version failed, and what changed
-
-| Go version | Blood version |
-|---|---|
-| Never got Location permission, so macOS hid SSIDs; it could not match scanned signal strengths to saved networks | Requests Location access at launch with a usage description and shows a clear denied state with a Settings shortcut |
-| With redacted names, a zero-signal fallback list could pick a network that was not nearby; a fallback parser also expected different indentation | Trusts CoreWLAN names only with permission; ignores `<redacted>`, empty and RSSI 0 entries |
-| Joined saved WPA networks via passwordless CoreWLAN (`-3900`) and `networksetup -setairportnetwork` (also `-3900` on macOS 27) | Joins saved personal networks through the private CoreWiFi path the system Wi-Fi UI uses (`airportd` supplies the stored password); feature-checked, with `networksetup` fallback for older macOS |
-| Turned Wi-Fi off and back on after a failed join; could re-enable Wi-Fi the user turned off | Never changes Wi-Fi power; reconnects on its own; backs off on failure |
-| Blocking scan and join ran on the UI thread, including a join that could wait over a minute in the click handler | CoreWLAN scans and joins run in native background jobs polled by the Blood main loop; AppKit stays responsive |
-| Turning Auto switch off did not stop an in-flight attempt; retries could overlap | One job at a time; disabling Auto switch cancels pending decisions; jobs are queued or replaced deliberately |
-| No confirmation, failures could retry every scan | Threshold + cooldown + `confirm_scans`; exponential failure backoff |
-| Config errors exited a background process; `0` threshold silently became 10 | Invalid values rejected with a message; app falls back to defaults with a visible note; strict validation ranges |
-| Menu bar app and daemon could run together and fight over Wi-Fi | Single app with a single-instance guard |
-| Hard-coded `/tmp` logs and one legacy config path | Logs in `~/Library/Logs/Whyfy/`, state in `~/Library/Application Support/Whyfy/`, config at `~/.whyfy.json` |
 
 ## Architecture
 
@@ -228,10 +212,10 @@ is why the switching rules are tested without real Wi-Fi.
   approving Location access again.
 - **Release builds are not notarized yet.** This Mac has no Apple Developer ID
   certificate, so the DMG/ZIP use the local certificate and the Homebrew cask removes
-  quarantine after installation. To get Gatekeeper-clean downloads like Switchblade,
-  build with a Developer ID Application identity (`SIGN_ID`, `SIGN_FLAGS="--timestamp
-  --options runtime"`), notarize with `NOTARIZE=1 NOTARY_PROFILE=... make package`,
-  and publish the resulting DMG to the same release.
+  quarantine after installation. To get Gatekeeper-clean downloads, build with a
+  Developer ID Application identity (`SIGN_ID`, `SIGN_FLAGS="--timestamp --options
+  runtime"`), notarize with `NOTARIZE=1 NOTARY_PROFILE=... make package`, and publish
+  the resulting DMG to the same release.
 - **Start at login** uses `SMAppService`. If macOS reports "requires approval", approve
   Whyfy under System Settings → General → Login Items.
 - **The status file can be stale** if the app is killed rather than quit; `--status`

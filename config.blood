@@ -1,4 +1,4 @@
-/// JSON config for Whyfy. The keys match the original Go version; the file lives at `~/.whyfy.json`.
+/// JSON config for Whyfy, stored at `~/.whyfy.json`.
 ///
 /// Accepted keys:
 /// - `scan_interval`: Go-style duration string ("5s", "1m30s") or seconds as a number.
