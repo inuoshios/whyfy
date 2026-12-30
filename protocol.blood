@@ -1,0 +1,19 @@
+/// JSON exchanged between the app and `ouroboros --scan` through
+/// `scan.request` (a plain token line) and `scan.result.json`.
+namespace ouroboros.protocol
+
+@derive(std.Json)
+pub struct ScanNet {
+    pub ssid: str,
+    pub bssid: str,
+    pub rssi: i64,
+    pub security: i64,
+}
+
+@derive(std.Json)
+pub struct ScanResult {
+    pub token: str,
+    pub ok: bool,
+    pub error: str,
+    pub networks: Vec<ScanNet>,
+}

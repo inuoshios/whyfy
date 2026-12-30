@@ -101,11 +101,11 @@ pub fn best_allowed(scan: [Network], allowed: [str]) -> Option<Network> {
 
 /// Monitor-owned state between ticks. Built by `Monitor.new`; mutated by this module.
 pub struct Monitor {
-    last_switch_ms: Option<u64>,
-    candidate_ssid: str,
-    candidate_count: u32,
-    failures: u64,
-    backoff_until_ms: u64,
+    priv last_switch_ms: Option<u64>,
+    priv candidate_ssid: str,
+    priv candidate_count: u32,
+    priv failures: u64,
+    priv backoff_until_ms: u64,
 }
 
 pub fn Monitor.new() -> Monitor {
@@ -118,9 +118,7 @@ pub fn Monitor.new() -> Monitor {
     }
 }
 
-pub fn Monitor.last_switch_ms(m: Monitor) -> Option<u64> { m.last_switch_ms }
-pub fn Monitor.candidate_count(m: Monitor) -> u32 { m.candidate_count }
-pub fn Monitor.failures(m: Monitor) -> u64 { m.failures }
+/// When the last successful join happened, for cooldown calculations.
 pub fn Monitor.backoff_until_ms(m: Monitor) -> u64 { m.backoff_until_ms }
 
 /// True while a normal switch is still barred by the cooldown after the last
@@ -135,6 +133,12 @@ pub fn Monitor.in_cooldown(m: Monitor, now_ms: u64, policy: Policy) -> bool {
 /// True while a previous failed join is still in backoff.
 pub fn Monitor.in_backoff(m: Monitor, now_ms: u64) -> bool {
     now_ms < m.backoff_until_ms
+}
+
+/// Drop any half-built upgrade candidate (manual action, permission loss, power off)
+/// so the next upgrade has to confirm from scratch.
+pub fn Monitor.clear_candidate(mut m: Monitor) {
+    m.reset_candidate()
 }
 
 fn Monitor.reset_candidate(mut m: Monitor) {

@@ -1,0 +1,914 @@
+/// Ouroboros menu bar app runtime.
+///
+/// Everything in this file runs on the main thread. Blocking macOS work (CoreWLAN
+/// scans, networksetup joins) happens in native background jobs that the loop polls,
+/// so the menu stays responsive and at most one scan or join is ever in flight.
+namespace ouroboros.app
+
+priv const PHASE_WAITING: i32 = 0i32
+priv const PHASE_AUTHORIZED: i32 = 1i32
+priv const PHASE_DENIED: i32 = 2i32
+priv const NOTE_SHORT_MS: u64 = 8_000u64
+priv const NOTE_LONG_MS: u64 = 12_000u64
+
+@derive(Copy, Eq)
+enum ManualRequest {
+    None,
+    Scan,
+    Reconnect,
+}
+
+@derive(Copy, Eq)
+enum JoinPurpose {
+    AutoUpgrade,
+    AutoReconnect,
+    Manual,
+}
+
+enum ScanPurpose {
+    Auto,
+    ManualScan,
+    ManualReconnect,
+    CliScan { token: str },
+}
+
+enum Job {
+    Idle,
+    Scanning { handle: u64, purpose: ScanPurpose },
+    Joining { handle: u64, ssid: str, purpose: JoinPurpose },
+}
+
+/// Whole app state. Lives only on the main thread.
+pub struct Runtime {
+    cfg: ouroboros.config.Config,
+    policy: ouroboros.core.Policy,
+    monitor: ouroboros.core.Monitor,
+    saved: Vec<str>,
+    allowed: Vec<str>,
+    job: Job,
+    auto_on: bool,
+    pending_manual: ManualRequest,
+    pending_cli_token: str,
+    note_text: str,
+    note_until_ms: u64,
+
+    loc: i32,
+    loc_phase: i32,
+    power_known: bool,
+    power_on: bool,
+    iface: str,
+    current: Option<ouroboros.platform.CurrentInfo>,
+    last_ssid: str,
+
+    next_scan_ms: u64,
+    next_current_ms: u64,
+    next_saved_ms: u64,
+    next_login_ms: u64,
+    login_status: i32,
+    running: bool,
+    paths: ouroboros.paths.Paths,
+
+    // Last values pushed to AppKit / status.txt, to avoid useless updates.
+    ui_ready: bool,
+    ui_title: str,
+    ui_status: str,
+    ui_signal: str,
+    ui_auto_text: str,
+    ui_auto_checked: bool,
+    ui_login_checked: bool,
+    ui_loc_visible: bool,
+    snapshot_text: str,
+}
+
+pub fn Runtime.new(move cfg: ouroboros.config.Config, move p: ouroboros.paths.Paths) -> Runtime {
+    let defaults = ouroboros.core.Policy.defaults()
+    let pol = ouroboros.core.Policy {
+        threshold_dbm: cfg.switch_threshold_dbm,
+        cooldown_ms: cfg.cooldown_ms,
+        confirm_scans: cfg.confirm_scans,
+        retry_base_ms: defaults.retry_base_ms,
+        retry_max_ms: defaults.retry_max_ms,
+    }
+    Runtime {
+        cfg: cfg,
+        policy: pol,
+        monitor: ouroboros.core.Monitor.new(),
+        saved: Vec.new<str>(),
+        allowed: Vec.new<str>(),
+        job: Job.Idle,
+        auto_on: true,
+        pending_manual: ManualRequest.None,
+        pending_cli_token: "",
+        note_text: "",
+        note_until_ms: 0u64,
+        loc: ouroboros.platform.LOCATION_UNKNOWN,
+        loc_phase: PHASE_WAITING,
+        power_known: false,
+        power_on: false,
+        iface: "",
+        current: .None,
+        last_ssid: "",
+        next_scan_ms: 0u64,
+        next_current_ms: 0u64,
+        next_saved_ms: 0u64,
+        next_login_ms: 0u64,
+        login_status: -2i32,
+        running: true,
+        paths: p,
+        ui_ready: false,
+        ui_title: "",
+        ui_status: "",
+        ui_signal: "",
+        ui_auto_text: "",
+        ui_auto_checked: true,
+        ui_login_checked: false,
+        ui_loc_visible: false,
+        snapshot_text: "",
+    }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
+}
+
+priv fn signal_mood(rssi: i32) -> str {
+    if rssi == 0i32 {
+        "mysterious"
+    } else if rssi >= -50i32 {
+        "sparkly"
+    } else if rssi >= -65i32 {
+        "cozy"
+    } else if rssi >= -75i32 {
+        "wobbly"
+    } else {
+        "far away"
+    }
+}
+
+priv fn display_ssid(ssid: str) -> str {
+    if ssid.len() == 0u64 || ssid == "<redacted>" {
+        "WiFi"
+    } else {
+        ssid.clone()
+    }
+}
+
+priv fn permission_label(st: i32) -> str {
+    if st == ouroboros.platform.LOCATION_ALWAYS || st == ouroboros.platform.LOCATION_WHEN_IN_USE {
+        "authorized"
+    } else if st == ouroboros.platform.LOCATION_DENIED {
+        "denied"
+    } else if st == ouroboros.platform.LOCATION_RESTRICTED {
+        "restricted"
+    } else if st == ouroboros.platform.LOCATION_NOT_DETERMINED {
+        "not determined"
+    } else {
+        "unknown"
+    }
+}
+
+priv fn location_phase(st: i32) -> i32 {
+    if st == ouroboros.platform.LOCATION_ALWAYS || st == ouroboros.platform.LOCATION_WHEN_IN_USE {
+        PHASE_AUTHORIZED
+    } else if st == ouroboros.platform.LOCATION_DENIED || st == ouroboros.platform.LOCATION_RESTRICTED {
+        PHASE_DENIED
+    } else {
+        PHASE_WAITING
+    }
+}
+
+priv fn join_error_label(code: i32) -> str {
+    if code == -1i32 {
+        "no usable Wi-Fi interface"
+    } else if code == -2i32 {
+        "Wi-Fi is off"
+    } else if code == -12i32 {
+        "the network is not in the scan results"
+    } else if code == -14i32 {
+        "the join was accepted but the Mac did not connect"
+    } else if code == -23i32 {
+        "the system rejected the join"
+    } else if code == -24i32 {
+        "the network did not connect"
+    } else if code == -100i32 {
+        "internal join error"
+    } else {
+        "unknown error"
+    }
+}
+
+fn Runtime.log(mut r: Runtime, line: str) needs { ouroboros.platform.Sys } {
+    ouroboros.platform.log_append(r.paths.log_path, line)
+}
+
+fn Runtime.is_authorized(r: Runtime) -> bool {
+    r.loc == ouroboros.platform.LOCATION_ALWAYS || r.loc == ouroboros.platform.LOCATION_WHEN_IN_USE
+}
+
+fn Runtime.set_note(mut r: Runtime, text: str, now: u64, ttl_ms: u64) {
+    r.note_text = text.clone()
+    r.note_until_ms = now + ttl_ms
+}
+
+fn Runtime.expire_note(mut r: Runtime, now: u64) {
+    if r.note_text.len() > 0u64 && now >= r.note_until_ms {
+        r.note_text = ""
+    }
+}
+
+fn Runtime.rebuild_allowed(mut r: Runtime) {
+    let next: Vec<str> = Vec.new<str>()
+    if r.cfg.whitelist.len() > 0u64 {
+        for n in r.cfg.whitelist {
+            next.push(n.clone())
+        }
+    } else {
+        for n in r.saved {
+            next.push(n.clone())
+        }
+    }
+    r.allowed = next
+}
+
+fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+    let res = ouroboros.platform.preferred_networks()
+    if res.ok {
+        let count = res.names.len()
+        r.saved = res.names
+        r.log("loaded ${count} saved networks from macOS")
+    } else {
+        r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
+    }
+    r.rebuild_allowed()
+    r.next_saved_ms = now + 60_000u64
+}
+
+fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+    r.iface = ouroboros.platform.iface_name()
+    if r.iface.len() > 0u64 {
+        r.log("watching Wi-Fi on ${r.iface}")
+    } else {
+        r.log("no Wi-Fi interface found")
+    }
+    if r.cfg.whitelist.len() == 0u64 {
+        r.refresh_saved(now)
+    } else {
+        r.rebuild_allowed()
+        r.log("using whitelist with ${r.cfg.whitelist.len()} networks")
+        r.next_saved_ms = now + 60_000u64
+    }
+    r.next_scan_ms = now
+    r.next_current_ms = 0u64
+    r.next_login_ms = now
+}
+
+fn Runtime.update_location(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+    let st = ouroboros.platform.location_status()
+    let phase = location_phase(st)
+    r.loc = st
+    if phase == r.loc_phase {
+        return
+    }
+    r.loc_phase = phase
+    if phase == PHASE_AUTHORIZED {
+        r.log("location access granted")
+        r.on_authorized(now)
+    } else if phase == PHASE_DENIED {
+        r.log("location access is denied or restricted (status ${st}); allow Ouroboros in System Settings > Privacy & Security > Location Services")
+        r.current = .None
+        r.last_ssid = ""
+        r.monitor.clear_candidate()
+    } else {
+        r.monitor.clear_candidate()
+    }
+}
+
+fn Runtime.refresh_current(mut r: Runtime) needs { ouroboros.platform.Sys } {
+    match ouroboros.platform.current_network() {
+        .Some(c) => {
+            if c.ssid != r.last_ssid {
+                r.log("connected to ${c.ssid} (${c.rssi} dBm)")
+                r.last_ssid = c.ssid.clone()
+            }
+            r.current = .Some(c)
+        }
+        .None => {
+            if r.last_ssid.len() > 0u64 {
+                r.log("disconnected")
+                r.last_ssid = ""
+            }
+            r.current = .None
+        }
+    }
+}
+
+fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+    if !r.is_authorized() {
+        return
+    }
+    if r.iface.len() == 0u64 {
+        r.iface = ouroboros.platform.iface_name()
+    }
+    let pw = ouroboros.platform.power()
+    if pw < 0i32 {
+        if !r.power_known {
+            r.log("no Wi-Fi interface found")
+        }
+        r.power_known = true
+        r.power_on = false
+        r.current = .None
+        r.last_ssid = ""
+        r.monitor.clear_candidate()
+        return
+    }
+    let on = pw == 1i32
+    if !r.power_known || on != r.power_on {
+        r.power_known = true
+        r.power_on = on
+        if on {
+            r.log("Wi-Fi is on")
+            r.next_scan_ms = now
+            r.next_current_ms = 0u64
+        } else {
+            r.log("Wi-Fi is off; leaving it off")
+        }
+    }
+    if !on {
+        r.current = .None
+        r.last_ssid = ""
+        r.monitor.clear_candidate()
+        return
+    }
+    if now >= r.next_current_ms {
+        r.next_current_ms = now + 1_000u64
+        r.refresh_current()
+    }
+}
+
+fn Runtime.update_login(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+    if now < r.next_login_ms {
+        return
+    }
+    r.next_login_ms = now + 2_000u64
+    r.login_status = ouroboros.platform.login_item_status()
+}
+
+fn Runtime.poll_scan_request(mut r: Runtime) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return
+    }
+    let raw: str = try { std.sys.Fs.read_text(r.paths.scan_request)? } catch {
+        std.sys.IoError { .. } => { r.log("could not read scan request file"); return },
+        std.Malformed { .. } => { r.log("scan request file is not valid UTF-8"); return },
+    }
+    let removed = try { std.sys.Fs.remove(r.paths.scan_request)? }
+    match removed {
+        .Ok(_) => {}
+        .Err(e) => { r.log("could not remove scan request: ${e}") }
+    }
+    let token = "${std.text.trim(raw)}"
+    if token.len() == 0u64 && raw.len() == 0u64 {
+        return
+    }
+    if !r.is_authorized() {
+        r.write_scan_error(token, "location permission is not granted")
+        r.log("CLI scan request refused: location permission is not granted")
+        return
+    }
+    r.pending_cli_token = token
+    r.log("CLI scan requested")
+}
+
+fn core_from_entries(entries: [ouroboros.platform.ScanEntry]) -> Vec<ouroboros.core.Network> {
+    let out: Vec<ouroboros.core.Network> = Vec.new<ouroboros.core.Network>()
+    for e in entries {
+        out.push(ouroboros.core.Network { ssid: e.ssid.clone(), rssi: e.rssi })
+    }
+    out
+}
+
+fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [ouroboros.platform.ScanEntry]) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    let nets: Vec<ouroboros.protocol.ScanNet> = Vec.new<ouroboros.protocol.ScanNet>()
+    for e in entries {
+        nets.push(ouroboros.protocol.ScanNet {
+            ssid: e.ssid.clone(),
+            bssid: e.bssid.clone(),
+            rssi: e.rssi.to_i64(),
+            security: e.security.to_i64(),
+        })
+    }
+    let result = ouroboros.protocol.ScanResult { token: token.clone(), ok: true, error: "", networks: nets }
+    let text = std.json.encode(result)
+    let written = try { std.sys.Fs.write_atomic(r.paths.scan_result, text)? }
+    match written {
+        .Ok(_) => {}
+        .Err(e) => { r.log("could not write scan result: ${e}") }
+    }
+}
+
+fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    let result = ouroboros.protocol.ScanResult {
+        token: token.clone(),
+        ok: false,
+        error: message.clone(),
+        networks: Vec.new<ouroboros.protocol.ScanNet>(),
+    }
+    let text = std.json.encode(result)
+    let written = try { std.sys.Fs.write_atomic(r.paths.scan_result, text)? }
+    match written {
+        .Ok(_) => {}
+        .Err(e) => { r.log("could not write scan result: ${e}") }
+    }
+}
+
+fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    let handle = ouroboros.platform.scan_start()
+    if handle == 0u64 {
+        r.log("could not start a scan")
+        r.next_scan_ms = now + r.cfg.scan_interval_ms
+        match purpose {
+            .ManualScan => r.set_note("Couldn't start scan", now, NOTE_SHORT_MS),
+            .ManualReconnect => r.set_note("Couldn't start reconnect scan", now, NOTE_SHORT_MS),
+            .CliScan { token } => r.write_scan_error(token, "could not start scan"),
+            .Auto => {}
+        }
+        return
+    }
+    r.job = Job.Scanning { handle: handle, purpose: purpose }
+}
+
+fn Runtime.start_join(mut r: Runtime, ssid: str, purpose: JoinPurpose, now: u64) needs { ouroboros.platform.Sys } {
+    let handle = ouroboros.platform.join_start(ssid)
+    if handle == 0u64 {
+        r.log("could not start joining ${ssid}")
+        r.monitor.record_join_failure(now, r.policy)
+        r.set_note("Couldn't start joining ${ssid}", now, NOTE_SHORT_MS)
+        return
+    }
+    r.job = Job.Joining { handle: handle, ssid: ssid.clone(), purpose: purpose }
+}
+
+fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    r.next_scan_ms = now + r.cfg.scan_interval_ms
+    r.log("scan failed (code ${code})")
+    if r.pending_cli_token.len() > 0u64 {
+        let pending = std.mem.replace(mut r.pending_cli_token, move "")
+        r.write_scan_error(pending, "scan failed (code ${code})")
+    }
+    match purpose {
+        .Auto => {}
+        .ManualScan => r.set_note("Scan failed (code ${code})", now, NOTE_SHORT_MS),
+        .ManualReconnect => r.set_note("Reconnect scan failed (code ${code})", now, NOTE_SHORT_MS),
+        .CliScan { token } => r.write_scan_error(token, "scan failed (code ${code})"),
+    }
+}
+
+fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<ouroboros.platform.ScanEntry>, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    // A CLI waiter can be satisfied by whichever scan finished first.
+    if r.pending_cli_token.len() > 0u64 {
+        let pending = std.mem.replace(mut r.pending_cli_token, move "")
+        r.write_scan_result(pending, entries)
+    }
+    match purpose {
+        .CliScan { token } => {
+            r.write_scan_result(token, entries)
+            r.next_scan_ms = now + r.cfg.scan_interval_ms
+        }
+        .ManualScan => {
+            r.next_scan_ms = now + r.cfg.scan_interval_ms
+            if !r.power_on {
+                r.set_note("Wi-Fi is off", now, NOTE_SHORT_MS)
+                return
+            }
+            let nets = core_from_entries(entries)
+            match ouroboros.core.best_allowed(nets, r.allowed) {
+                .Some(b) => r.set_note("Scan: ${b.ssid} ${b.rssi} dBm", now, NOTE_LONG_MS),
+                .None => r.set_note("No known networks nearby", now, NOTE_LONG_MS),
+            }
+        }
+        .ManualReconnect => {
+            r.next_scan_ms = now + r.cfg.scan_interval_ms
+            if !r.power_on {
+                r.set_note("Wi-Fi is off", now, NOTE_SHORT_MS)
+                return
+            }
+            let nets = core_from_entries(entries)
+            match ouroboros.core.best_allowed(nets, r.allowed) {
+                .Some(b) => {
+                    r.log("manual reconnect: joining ${b.ssid}")
+                    r.set_note("Connecting to ${b.ssid}…", now, NOTE_LONG_MS)
+                    r.start_join(b.ssid, JoinPurpose.Manual, now)
+                }
+                .None => r.set_note("No known network to reconnect", now, NOTE_LONG_MS),
+            }
+        }
+        .Auto => {
+            r.next_scan_ms = now + r.cfg.scan_interval_ms
+            if !r.is_authorized() || !r.auto_on || !r.power_on {
+                return
+            }
+            // Re-read the connection right before deciding: it may have changed during the scan.
+            r.refresh_current()
+            let nets = core_from_entries(entries)
+            let connected: Option<ouroboros.core.Network> = if r.current is .Some(c) {
+                .Some(ouroboros.core.Network { ssid: c.ssid.clone(), rssi: c.rssi })
+            } else {
+                .None
+            }
+            let obs = ouroboros.core.Observation { power_on: true, connected: connected, scan: nets }
+            let action = r.monitor.decide(now, r.policy, r.allowed, obs)
+            match action {
+                .None => {}
+                .Join { ssid, reason } => {
+                    if reason == ouroboros.core.JoinReason.Upgrade {
+                        r.log("switching to ${ssid}: stronger signal passed threshold and ${r.cfg.confirm_scans} confirmations")
+                        r.start_join(ssid, JoinPurpose.AutoUpgrade, now)
+                    } else {
+                        r.log("reconnecting to ${ssid}: not connected")
+                        r.start_join(ssid, JoinPurpose.AutoReconnect, now)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, code: i32, detail: i32, now: u64) needs { ouroboros.platform.Sys } {
+    r.next_current_ms = 0u64
+    if code == 1i32 {
+        r.monitor.record_join_success(now)
+        match purpose {
+            .AutoUpgrade => r.log("switched to ${ssid}"),
+            .AutoReconnect => r.log("reconnected to ${ssid}"),
+            .Manual => r.log("manual reconnect joined ${ssid}"),
+        }
+        r.set_note("Connected to ${ssid}", now, NOTE_SHORT_MS)
+        r.next_scan_ms = now + r.cfg.scan_interval_ms
+        r.refresh_current()
+        // A successful join can change macOS's saved-network list.
+        if r.cfg.whitelist.len() == 0u64 {
+            r.refresh_saved(now)
+        }
+    } else {
+        r.monitor.record_join_failure(now, r.policy)
+        let why = join_error_label(code)
+        r.log("failed to join ${ssid}: ${why} (code ${code}, detail ${detail}); retrying in ${(r.monitor.backoff_until_ms() - now) / 1000u64}s")
+        r.set_note("Failed to join ${ssid}: ${why}", now, NOTE_LONG_MS)
+        r.refresh_current()
+        r.next_scan_ms = now + r.cfg.scan_interval_ms
+    }
+}
+
+fn Runtime.poll_job(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    let job = std.mem.replace(mut r.job, move Job.Idle)
+    match job {
+        .Idle => {}
+        .Scanning { handle, purpose } => {
+            let st = ouroboros.platform.scan_poll(handle)
+            if st == 0i32 {
+                r.job = Job.Scanning { handle: handle, purpose: purpose }
+                return
+            }
+            if st == 1i32 {
+                let entries = ouroboros.platform.scan_results(handle)
+                ouroboros.platform.scan_release(handle)
+                r.handle_scan_done(purpose, entries, now)
+            } else {
+                ouroboros.platform.scan_release(handle)
+                r.handle_scan_failed(purpose, st, now)
+            }
+        }
+        .Joining { handle, ssid, purpose } => {
+            let st = ouroboros.platform.join_poll(handle)
+            if st == 0i32 {
+                r.job = Job.Joining { handle: handle, ssid: ssid, purpose: purpose }
+                return
+            }
+            let detail = ouroboros.platform.join_detail(handle)
+            ouroboros.platform.join_release(handle)
+            r.handle_join_done(ssid, purpose, st, detail, now)
+        }
+    }
+}
+
+fn Runtime.schedule(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    if !r.is_authorized() {
+        return
+    }
+    if !(r.job is .Idle) {
+        return
+    }
+    if r.pending_manual != ManualRequest.None {
+        let req = std.mem.replace(mut r.pending_manual, move ManualRequest.None)
+        if !r.power_on {
+            r.set_note("Wi-Fi is off", now, NOTE_SHORT_MS)
+            return
+        }
+        if req == ManualRequest.Scan {
+            r.start_scan(move ScanPurpose.ManualScan, now)
+        } else {
+            r.start_scan(move ScanPurpose.ManualReconnect, now)
+        }
+        return
+    }
+    if r.pending_cli_token.len() > 0u64 {
+        let token = std.mem.replace(mut r.pending_cli_token, move "")
+        if !r.power_on {
+            r.write_scan_error(token, "wi-fi is off")
+            return
+        }
+        r.start_scan(move ScanPurpose.CliScan { token: token }, now)
+        return
+    }
+    if !r.auto_on || !r.power_on {
+        return
+    }
+    if r.monitor.in_backoff(now) {
+        return
+    }
+    if now < r.next_scan_ms {
+        return
+    }
+    r.start_scan(move ScanPurpose.Auto, now)
+}
+
+fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys } {
+    let st = ouroboros.platform.login_item_status()
+    r.login_status = st
+    if st == ouroboros.platform.LOGIN_ENABLED {
+        let rc = ouroboros.platform.login_item_set(false)
+        if rc != 0i32 {
+            r.log("could not turn off start at login (code ${rc})")
+            r.set_note("Couldn't turn off start at login (code ${rc})", now, NOTE_SHORT_MS)
+        } else {
+            r.log("start at login turned off")
+            r.set_note("Start at login: off", now, NOTE_SHORT_MS)
+        }
+    } else if st == ouroboros.platform.LOGIN_NOT_REGISTERED || st == ouroboros.platform.LOGIN_NOT_FOUND {
+        let rc = ouroboros.platform.login_item_set(true)
+        if rc != 0i32 {
+            r.log("could not turn on start at login (code ${rc}); install the app to ~/Applications or /Applications")
+            r.set_note("Couldn't enable start at login (code ${rc})", now, NOTE_LONG_MS)
+        } else {
+            r.log("start at login turned on")
+            let after = ouroboros.platform.login_item_status()
+            if after == ouroboros.platform.LOGIN_REQUIRES_APPROVAL {
+                r.set_note("Approve Ouroboros in System Settings → Login Items", now, NOTE_LONG_MS)
+            } else {
+                r.set_note("Start at login: on", now, NOTE_SHORT_MS)
+            }
+        }
+    } else if st == ouroboros.platform.LOGIN_REQUIRES_APPROVAL {
+        r.set_note("Approve Ouroboros in System Settings → Login Items", now, NOTE_LONG_MS)
+    } else {
+        r.log("start at login is not available (status ${st})")
+        r.set_note("Start at login isn't available here", now, NOTE_SHORT_MS)
+    }
+    r.login_status = ouroboros.platform.login_item_status()
+    r.next_login_ms = now + 2_000u64
+}
+
+fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { ouroboros.platform.Sys } {
+    if (clicks & ouroboros.platform.CLICK_AUTO) != 0u32 {
+        r.auto_on = !r.auto_on
+        r.monitor.clear_candidate()
+        if r.auto_on {
+            r.next_scan_ms = now
+            r.log("auto switch turned on")
+        } else {
+            r.log("auto switch turned off")
+        }
+    }
+    if (clicks & ouroboros.platform.CLICK_SCAN) != 0u32 {
+        if r.is_authorized() {
+            if !r.power_on {
+                r.set_note("Wi-Fi is off; scan skipped", now, NOTE_SHORT_MS)
+            } else {
+                r.pending_manual = ManualRequest.Scan
+                r.set_note("Scanning…", now, NOTE_LONG_MS)
+                r.log("manual scan requested")
+            }
+        }
+    }
+    if (clicks & ouroboros.platform.CLICK_RECONNECT) != 0u32 {
+        if r.is_authorized() {
+            if !r.power_on {
+                r.set_note("Wi-Fi is off; reconnect skipped", now, NOTE_SHORT_MS)
+            } else {
+                r.pending_manual = ManualRequest.Reconnect
+                r.set_note("Finding the best known network…", now, NOTE_LONG_MS)
+                r.log("manual reconnect requested")
+            }
+        }
+    }
+    if (clicks & ouroboros.platform.CLICK_LOGIN) != 0u32 {
+        r.toggle_login(now)
+    }
+    if (clicks & ouroboros.platform.CLICK_LOGS) != 0u32 {
+        let rc = ouroboros.platform.open_logs(r.paths.log_path)
+        if rc != 0i32 {
+            r.set_note("Couldn't open the log file", now, NOTE_SHORT_MS)
+        }
+    }
+    if (clicks & ouroboros.platform.CLICK_LOCATION_SETTINGS) != 0u32 {
+        let rc = ouroboros.platform.open_location_settings()
+        if rc != 0i32 {
+            r.set_note("Couldn't open System Settings", now, NOTE_SHORT_MS)
+        }
+    }
+    if (clicks & ouroboros.platform.CLICK_QUIT) != 0u32 {
+        r.running = false
+    }
+}
+
+fn Runtime.build_snapshot(r: Runtime) -> str {
+    let snap = "permission: ${permission_label(r.loc)}\n"
+    if r.iface.len() > 0u64 {
+        snap.push("interface: ${r.iface}\n")
+    }
+    let power_text = if r.power_on {
+        "on"
+    } else if r.power_known {
+        "off"
+    } else {
+        "unknown"
+    }
+    snap.push("power: ${power_text}\n")
+    snap.push("auto switch: ${if r.auto_on { "on" } else { "off" }}\n")
+    if !r.is_authorized() {
+        snap.push("not connected (location permission ${permission_label(r.loc)})\n")
+    } else if !r.power_on {
+        snap.push("not connected (Wi-Fi is off)\n")
+    } else if r.current is .Some(c) {
+        snap.push("ssid: ${c.ssid}\n")
+        snap.push("rssi: ${c.rssi} dBm\n")
+        if c.bssid.len() > 0u64 {
+            snap.push("bssid: ${c.bssid}\n")
+        }
+        snap.push("phy mode: ${ouroboros.platform.phy_label(c.phy)}\n")
+        snap.push("security: ${ouroboros.platform.security_label(c.security)}\n")
+    } else {
+        snap.push("not connected\n")
+    }
+    snap
+}
+
+fn Runtime.render(mut r: Runtime, now: u64) needs { ouroboros.platform.Sys, std.sys.Fs } {
+    let title: str = ""
+    let status_line: str = ""
+    let signal_line: str = ""
+    if !r.is_authorized() {
+        title = "∞ ?"
+        if r.loc == ouroboros.platform.LOCATION_DENIED {
+            status_line = "Location access denied"
+        } else if r.loc == ouroboros.platform.LOCATION_RESTRICTED {
+            status_line = "Location access restricted"
+        } else {
+            status_line = "Waiting for Location permission…"
+        }
+        if r.note_text.len() > 0u64 {
+            signal_line = r.note_text.clone()
+        } else if r.loc == ouroboros.platform.LOCATION_DENIED || r.loc == ouroboros.platform.LOCATION_RESTRICTED {
+            signal_line = "Allow Ouroboros in System Settings → Privacy & Security → Location Services"
+        } else {
+            signal_line = "Location access is needed to read Wi-Fi names"
+        }
+    } else {
+        if !r.power_on {
+            title = "∞ off"
+            status_line = "Wi-Fi is off"
+        } else if r.current is .Some(c) {
+            title = "∞ ${c.rssi}"
+            status_line = "${display_ssid(c.ssid)}  ${c.rssi} dBm"
+        } else {
+            title = "∞ ?"
+            status_line = "Not connected"
+        }
+        if r.note_text.len() > 0u64 {
+            signal_line = r.note_text.clone()
+        } else if !r.power_on {
+            signal_line = "Wi-Fi is off; Ouroboros won't turn it on"
+        } else if r.current is .Some(c) {
+            signal_line = "Signal mood: ${signal_mood(c.rssi)}"
+        } else if r.auto_on {
+            if r.monitor.in_backoff(now) {
+                signal_line = "Waiting before retrying"
+            } else {
+                signal_line = "Searching for a known network"
+            }
+        } else {
+            signal_line = "Auto switch is off"
+        }
+    }
+    let auto_text = if r.auto_on { "Auto switch: on" } else { "Auto switch: off" }
+    let loc_visible = r.loc == ouroboros.platform.LOCATION_DENIED || r.loc == ouroboros.platform.LOCATION_RESTRICTED
+    let login_checked = r.login_status == ouroboros.platform.LOGIN_ENABLED || r.login_status == ouroboros.platform.LOGIN_REQUIRES_APPROVAL
+
+    if !r.ui_ready || title != r.ui_title {
+        ouroboros.platform.menu_set_title(title)
+        r.ui_title = title
+    }
+    if !r.ui_ready || status_line != r.ui_status {
+        ouroboros.platform.menu_set_status(status_line)
+        r.ui_status = status_line
+    }
+    if !r.ui_ready || signal_line != r.ui_signal {
+        ouroboros.platform.menu_set_signal(signal_line)
+        r.ui_signal = signal_line
+    }
+    if !r.ui_ready || auto_text != r.ui_auto_text || r.auto_on != r.ui_auto_checked {
+        ouroboros.platform.menu_set_auto(auto_text, r.auto_on)
+        r.ui_auto_text = auto_text
+        r.ui_auto_checked = r.auto_on
+    }
+    if !r.ui_ready || login_checked != r.ui_login_checked {
+        ouroboros.platform.menu_set_login(login_checked)
+        r.ui_login_checked = login_checked
+    }
+    if !r.ui_ready || loc_visible != r.ui_loc_visible {
+        ouroboros.platform.menu_set_loc_visible(loc_visible)
+        r.ui_loc_visible = loc_visible
+    }
+    r.ui_ready = true
+
+    let snap = r.build_snapshot()
+    if snap != r.snapshot_text {
+        let written = try { std.sys.Fs.write_atomic(r.paths.status_path, snap)? }
+        match written {
+            .Ok(_) => {}
+            .Err(e) => { r.log("could not write status file: ${e}") }
+        }
+        r.snapshot_text = snap
+    }
+}
+
+/// Run the menu bar app until Quit. Returns the process exit code.
+pub fn run() -> u8 needs { ouroboros.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    ouroboros.platform.app_init()
+    if !ouroboros.platform.single_instance() {
+        return 0u8
+    }
+    let home = ouroboros.paths.home_dir()
+    let p = ouroboros.paths.Paths.for_home(home)
+
+    match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
+        .Ok(_) => {}
+        .Err(e) => { ouroboros.platform.log_append(p.log_path, "could not create support directory: ${e}") }
+    }
+
+    let cfg: ouroboros.config.Config = ouroboros.config.Config.defaults()
+    let startup_note: str = ""
+    match ouroboros.config.load(p.config) {
+        .Ok(c) => { cfg = c }
+        .Err(e) => {
+            cfg = ouroboros.config.Config.defaults()
+            startup_note = "Config error: using defaults. ${e.message}"
+        }
+    }
+
+    ouroboros.platform.menu_create()
+    let r = Runtime.new(move cfg, move p)
+    r.log("ouroboros starting")
+    if r.cfg.apple_provider {
+        r.log("note: apple_provider is ignored; CoreWLAN and networksetup are always used together")
+    }
+    if startup_note.len() > 0u64 {
+        r.log(startup_note)
+        let note_now = now_ms()
+        r.set_note(startup_note, note_now, 30_000u64)
+    }
+
+    ouroboros.platform.location_init()
+    ouroboros.platform.location_request()
+
+    while r.running {
+        ouroboros.platform.menu_pump(0.1)
+        let clicks = ouroboros.platform.menu_take_clicks()
+        if clicks != 0u32 {
+            let click_now = now_ms()
+            r.handle_clicks(clicks, click_now)
+            if !r.running {
+                break
+            }
+        }
+        let now = now_ms()
+        r.update_location(now)
+        r.poll_scan_request()
+        r.sync_wifi(now)
+        r.poll_job(now)
+        r.update_login(now)
+        r.schedule(now_ms())
+        r.expire_note(now_ms())
+        r.render(now_ms())
+    }
+
+    r.log("ouroboros stopped")
+    match try { std.sys.Fs.remove(r.paths.status_path)? } {
+        .Ok(_) => {}
+        .Err(e) => { r.log("could not remove status file: ${e}") }
+    }
+    0u8
+}

@@ -111,7 +111,7 @@ test "small gain never switches and never builds a candidate" {
             look(true, connected("Kitchen", -60i32), scan([("Office", -55i32)])),
         )
         assert is_none(action)
-        assert m.candidate_count() == 0u32
+        assert m.candidate_count == 0u32
     }
 }
 
@@ -121,13 +121,13 @@ test "threshold is inclusive and requires consecutive confirmations" {
     let names = allowed(["Kitchen", "Office"])
     let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
     assert is_none(a1)
-    assert m.candidate_count() == 1u32
+    assert m.candidate_count == 1u32
     let a2 = m.decide(2000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
     assert is_none(a2)
-    assert m.candidate_count() == 2u32
+    assert m.candidate_count == 2u32
     let a3 = m.decide(3000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
     assert join_ssid(a3) == "Office"
-    assert m.candidate_count() == 0u32
+    assert m.candidate_count == 0u32
 }
 
 test "a changing best resets the confirmation streak" {
@@ -139,10 +139,10 @@ test "a changing best resets the confirmation streak" {
     assert is_none(a1)
     let a2 = m.decide(2000u64, p, names, look(true, cur, scan([("Office", -45i32), ("Garden", -40i32)])))
     assert is_none(a2)
-    assert m.candidate_count() == 1u32
+    assert m.candidate_count == 1u32
     let a3 = m.decide(3000u64, p, names, look(true, cur, scan([("Office", -45i32), ("Garden", -70i32)])))
     assert is_none(a3)
-    assert m.candidate_count() == 1u32
+    assert m.candidate_count == 1u32
 }
 
 test "the current network is never treated as an upgrade target" {
@@ -151,7 +151,7 @@ test "the current network is never treated as an upgrade target" {
     let names = allowed(["Office"])
     let action = m.decide(1000u64, p, names, look(true, connected("Office", -80i32), scan([("Office", -30i32)])))
     assert is_none(action)
-    assert m.candidate_count() == 0u32
+    assert m.candidate_count == 0u32
 }
 
 test "unknown current RSSI lets a known allowed network win" {
@@ -189,10 +189,10 @@ test "power off blocks reconnect and drops a pending candidate" {
     let names = allowed(["Office"])
     let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
     assert is_none(a1)
-    assert m.candidate_count() == 1u32
+    assert m.candidate_count == 1u32
     let a2 = m.decide(2000u64, p, names, look(false, .None, scan([("Office", -45i32)])))
     assert is_none(a2)
-    assert m.candidate_count() == 0u32
+    assert m.candidate_count == 0u32
     let a3 = m.decide(3000u64, p, names, look(false, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
     assert is_none(a3)
 }
@@ -214,7 +214,7 @@ test "cooldown blocks upgrades and resets the candidate" {
     m.record_join_success(0u64)
     let blocked = m.decide(60_000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
     assert is_none(blocked)
-    assert m.candidate_count() == 0u32
+    assert m.candidate_count == 0u32
     let allowed_now = m.decide(300_000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
     assert join_ssid(allowed_now) == "Office"
     assert join_reason(allowed_now) == .Some(ouroboros.core.JoinReason.Upgrade)
@@ -225,14 +225,14 @@ test "a failed join backs off, doubles, and caps" {
     let p = policy(1u32)
     let names = allowed(["Home"])
     m.record_join_failure(1000u64, p)
-    assert m.failures() == 1u64
+    assert m.failures == 1u64
     assert m.backoff_until_ms() == 31_000u64
     let blocked = m.decide(30_999u64, p, names, look(true, .None, scan([("Home", -40i32)])))
     assert is_none(blocked)
     let retry = m.decide(31_000u64, p, names, look(true, .None, scan([("Home", -40i32)])))
     assert join_ssid(retry) == "Home"
     m.record_join_failure(31_000u64, p)
-    assert m.failures() == 2u64
+    assert m.failures == 2u64
     assert m.backoff_until_ms() == 91_000u64
     for i in 0..20u64 {
         m.record_join_failure(0u64, p)
@@ -246,9 +246,9 @@ test "a failed join drops the candidate too" {
     let names = allowed(["Kitchen", "Office"])
     let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
     assert is_none(a1)
-    assert m.candidate_count() == 1u32
+    assert m.candidate_count == 1u32
     m.record_join_failure(2000u64, p)
-    assert m.candidate_count() == 0u32
+    assert m.candidate_count == 0u32
 }
 
 test "a successful join clears failures and starts cooldown" {
@@ -256,9 +256,9 @@ test "a successful join clears failures and starts cooldown" {
     let p = policy(1u32)
     m.record_join_failure(0u64, p)
     m.record_join_success(10_000u64)
-    assert m.failures() == 0u64
+    assert m.failures == 0u64
     assert m.backoff_until_ms() == 0u64
-    assert m.last_switch_ms() == .Some(10_000u64)
+    assert m.last_switch_ms == .Some(10_000u64)
     assert m.in_cooldown(10_000u64, p)
     assert !m.in_cooldown(310_000u64, p)
 }
@@ -271,4 +271,18 @@ test "no switch while the candidate list is empty or scan fails to name networks
     assert is_none(redacted)
     let unknown = m.decide(2000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", 0i32)])))
     assert is_none(unknown)
+}
+
+test "clear_candidate forgets a pending upgrade streak" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    assert is_none(a1)
+    assert m.candidate_count == 1u32
+    m.clear_candidate()
+    assert m.candidate_count == 0u32
+    let a2 = m.decide(2000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    assert is_none(a2)
+    assert m.candidate_count == 1u32
 }

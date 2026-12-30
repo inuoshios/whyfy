@@ -1,0 +1,161 @@
+/// Command-line modes. They never touch Wi-Fi directly:
+/// `--status` prints the running app's status file, and `--scan` asks the running
+/// app to scan through `scan.request` / `scan.result.json`.
+namespace ouroboros.cli
+
+const USAGE: str = "usage: ouroboros [--status | --scan | --help | --version]\n\nOuroboros is a macOS Wi-Fi switcher. Run it with no arguments (or from Ouroboros.app)\nto show the menu bar app. --status and --scan talk to the running app.\n"
+
+pub fn usage_text() -> str {
+    USAGE
+}
+
+fn pad_right(s: str, width: u64) -> str {
+    let out = "${s}"
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+pub fn status(p: ouroboros.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let exists = try { std.sys.Fs.exists(p.status_path)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        std.sys.Stdio.write_out("Ouroboros is not running (no status file). Start Ouroboros.app first.\n")?
+        return 1u8
+    }
+    let text: str = try { std.sys.Fs.read_text(p.status_path)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.write_out("Ouroboros status file could not be read.\n")?
+            return 1u8
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.write_out("Ouroboros status file is not valid UTF-8.\n")?
+            return 1u8
+        },
+    }
+    std.sys.Stdio.write_out(text)?
+    if !text.ends_with("\n") {
+        std.sys.Stdio.write_out("\n")?
+    }
+    0u8
+}
+
+priv fn sleep_ms(ms: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+priv fn read_result(path: str) -> Option<ouroboros.protocol.ScanResult> needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return .None
+    }
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    if text.len() == 0u64 {
+        return .None
+    }
+    match try { std.json.decode<ouroboros.protocol.ScanResult>(text)? } {
+        .Ok(result) => .Some(result),
+        .Err(_) => .None,
+    }
+}
+
+fn print_result(result: ouroboros.protocol.ScanResult) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !result.ok {
+        std.sys.Stdio.write_out("Scan failed: ${result.error}\n")?
+        return 1u8
+    }
+    let out = "SSID                              RSSI       BSSID             SECURITY\n"
+    out.push("-----------------------------------------------------------------------------\n")
+    for net in result.networks {
+        let rssi_text = "${net.rssi} dBm"
+        let security = ouroboros.platform.security_label(net.security.to_i32())
+        let line = "${pad_right(net.ssid, 32u64)} ${pad_right(rssi_text, 10u64)} ${pad_right(net.bssid, 17u64)} ${security}\n"
+        out.push(line)
+    }
+    std.sys.Stdio.write_out(out)?
+    0u8
+}
+
+pub fn scan(p: ouroboros.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, ouroboros.platform.Sys } fails { std.sys.IoError } {
+    // Make sure the directory exists so a request can be queued before the first app launch.
+    match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            std.sys.Stdio.write_out("Could not create ${p.support_dir}: ${e}\n")?
+            return 1u8
+        }
+    }
+    let token = "${ouroboros.platform.process_id()}-${now_ns()}"
+    let wrote = try { std.sys.Fs.write_atomic(p.scan_request, token)? }
+    match wrote {
+        .Ok(_) => {}
+        .Err(e) => {
+            std.sys.Stdio.write_out("Could not write scan request: ${e}\n")?
+            return 1u8
+        }
+    }
+
+    // Wait up to 20 seconds: an in-flight join can hold the app for several seconds
+    // before it gets to our scan.
+    let attempts: u64 = 0u64
+    while attempts < 200u64 {
+        match read_result(p.scan_result) {
+            .Some(result) => {
+                if result.token == token {
+                    return print_result(result)?
+                }
+            }
+            .None => {}
+        }
+        sleep_ms(100i64)
+        attempts += 1u64
+    }
+
+    // Timed out: withdraw the request if the app has not picked it up yet.
+    let pending: Option<str> = try { .Some(std.sys.Fs.read_text(p.scan_request)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    match pending {
+        .Some(raw) => {
+            if "${std.text.trim(raw)}" == token {
+                match try { std.sys.Fs.remove(p.scan_request)? } {
+                    .Ok(_) => {}
+                    .Err(_) => {}
+                }
+            }
+        }
+        .None => {}
+    }
+    std.sys.Stdio.write_out("Ouroboros did not answer within 20 seconds. Is the app running?\n")?
+    1u8
+}
+
+pub fn set_login(on: bool) -> u8 needs { ouroboros.platform.Sys, std.sys.Stdio } fails { std.sys.IoError } {
+    let rc = ouroboros.platform.login_item_set(on)
+    let verb = if on { "enable" } else { "disable" }
+    if rc != 0i32 {
+        std.sys.Stdio.write_out("Could not ${verb} start at login (code ${rc}). Run this from the installed Ouroboros.app.\n")?
+        return 1u8
+    }
+    let st = ouroboros.platform.login_item_status()
+    if st == ouroboros.platform.LOGIN_REQUIRES_APPROVAL {
+        std.sys.Stdio.write_out("Start at login registered; approve Ouroboros in System Settings > General > Login Items.\n")?
+    } else if on {
+        std.sys.Stdio.write_out("Start at login enabled.\n")?
+    } else {
+        std.sys.Stdio.write_out("Start at login disabled.\n")?
+    }
+    0u8
+}

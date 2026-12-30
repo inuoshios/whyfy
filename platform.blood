@@ -1,0 +1,322 @@
+/// Blood side of the macOS bridge in `native/ouroboros.m`.
+///
+/// `Sys` is the only extern service. The wrappers below hide fixed output buffers
+/// and byte counts from the app: they return owned Blood values and never block
+/// the main loop for scanning or joining (those are polled handles).
+namespace ouroboros.platform
+
+// Keep these in sync with the OB_CLICK_* enum in native/ouroboros.m.
+pub const CLICK_AUTO: u32 = 1u32
+pub const CLICK_SCAN: u32 = 2u32
+pub const CLICK_RECONNECT: u32 = 4u32
+pub const CLICK_LOGS: u32 = 8u32
+pub const CLICK_LOCATION_SETTINGS: u32 = 16u32
+pub const CLICK_QUIT: u32 = 32u32
+pub const CLICK_LOGIN: u32 = 64u32
+
+/// `CLLocationManager.authorizationStatus` values.
+pub const LOCATION_NOT_DETERMINED: i32 = 0i32
+pub const LOCATION_RESTRICTED: i32 = 1i32
+pub const LOCATION_DENIED: i32 = 2i32
+pub const LOCATION_ALWAYS: i32 = 3i32
+pub const LOCATION_WHEN_IN_USE: i32 = 4i32
+/// Status has not arrived from CoreLocation yet.
+pub const LOCATION_UNKNOWN: i32 = -1i32
+
+/// `SMAppService.status` values on macOS 13+.
+pub const LOGIN_NOT_REGISTERED: i32 = 0i32
+pub const LOGIN_ENABLED: i32 = 1i32
+pub const LOGIN_REQUIRES_APPROVAL: i32 = 2i32
+pub const LOGIN_NOT_FOUND: i32 = 3i32
+
+priv const SSID_CAP: u64 = 64u64
+priv const BSSID_CAP: u64 = 32u64
+priv const NAME_CAP: u64 = 64u64
+
+pub extern service Sys {
+    fn app_init() = "ob_app_init"
+    fn menu_create() = "ob_menu_create"
+    fn menu_pump(seconds: f64) = "ob_menu_pump"
+    fn menu_take_clicks() -> u32 = "ob_menu_take_clicks"
+    fn menu_set_title(text: [u8]) = "ob_menu_set_title"
+    fn menu_set_status(text: [u8]) = "ob_menu_set_status"
+    fn menu_set_signal(text: [u8]) = "ob_menu_set_signal"
+    fn menu_set_auto(text: [u8], checked: i32) = "ob_menu_set_auto"
+    fn menu_set_login(checked: i32) = "ob_menu_set_login"
+    fn menu_set_loc_visible(visible: i32) = "ob_menu_set_loc_visible"
+
+    fn location_init() = "ob_location_init"
+    fn location_request() = "ob_location_request"
+    fn location_status() -> i32 = "ob_location_status"
+
+    fn wifi_power() -> i32 = "ob_wifi_power"
+    fn wifi_iface(mut out: [u8]) -> i32 = "ob_wifi_iface"
+    fn wifi_current(
+        mut ssid: [u8],
+        mut ssid_len: u64,
+        mut bssid: [u8],
+        mut bssid_len: u64,
+        mut rssi: i32,
+        mut phy: i32,
+        mut security: i32,
+    ) -> i32 = "ob_wifi_current"
+
+    fn scan_start() -> u64 = "ob_scan_start"
+    fn scan_poll(handle: u64) -> i32 = "ob_scan_poll"
+    fn scan_count(handle: u64) -> i32 = "ob_scan_count"
+    fn scan_at(
+        handle: u64,
+        idx: i32,
+        mut ssid: [u8],
+        mut ssid_len: u64,
+        mut bssid: [u8],
+        mut bssid_len: u64,
+        mut rssi: i32,
+        mut phy: i32,
+        mut security: i32,
+    ) -> i32 = "ob_scan_at"
+    fn scan_release(handle: u64) = "ob_scan_release"
+
+    fn join_start(ssid: [u8]) -> u64 = "ob_join_start"
+    fn join_poll(handle: u64) -> i32 = "ob_join_poll"
+    fn join_detail(handle: u64) -> i32 = "ob_join_detail"
+    fn join_release(handle: u64) = "ob_join_release"
+
+    fn preferred_refresh() -> i32 = "ob_preferred_refresh"
+    fn preferred_count() -> i32 = "ob_preferred_count"
+    fn preferred_at(idx: i32, mut out: [u8], mut out_len: u64) -> i32 = "ob_preferred_at"
+
+    fn log_append(path: [u8], line: [u8]) = "ob_log_append"
+    fn open_logs(path: [u8]) -> i32 = "ob_open_logs"
+    fn open_location_settings() -> i32 = "ob_open_location_settings"
+
+    fn login_item_status() -> i32 = "ob_login_item_status"
+    fn login_item_set(on: i32) -> i32 = "ob_login_item_set"
+
+    fn single_instance() -> i32 = "ob_single_instance"
+    fn process_id() -> i32 = "ob_process_id"
+}
+
+/// The current connection as reported by CoreWLAN.
+pub struct CurrentInfo {
+    pub ssid: str,
+    pub bssid: str,
+    pub rssi: i32,
+    pub phy: i32,
+    pub security: i32,
+}
+
+/// One nearby network from a CoreWLAN scan. SSID and BSSID are never empty.
+pub struct ScanEntry {
+    pub ssid: str,
+    pub bssid: str,
+    pub rssi: i32,
+    pub phy: i32,
+    pub security: i32,
+}
+
+pub struct PreferredResult {
+    pub ok: bool,
+    pub names: Vec<str>,
+}
+
+pub fn security_label(code: i32) -> str {
+    if code == 1i32 {
+        "WEP"
+    } else if code == 2i32 || code == 3i32 {
+        "WPA"
+    } else if code == 4i32 || code == 5i32 {
+        "WPA2"
+    } else if code == 7i32 || code == 8i32 {
+        "WPA Enterprise"
+    } else if code == 9i32 || code == 10i32 {
+        "WPA2 Enterprise"
+    } else if code == 11i32 || code == 13i32 {
+        "WPA3"
+    } else if code == 12i32 {
+        "WPA3 Enterprise"
+    } else if code == 14i32 || code == 15i32 {
+        "OWE"
+    } else if code == 0i32 {
+        "Open"
+    } else if code < 0i32 {
+        "Unknown"
+    } else {
+        "Other"
+    }
+}
+
+pub fn phy_label(code: i32) -> str {
+    if code == 1i32 {
+        "802.11a"
+    } else if code == 2i32 {
+        "802.11b"
+    } else if code == 3i32 {
+        "802.11g"
+    } else if code == 4i32 {
+        "802.11n"
+    } else if code == 5i32 {
+        "802.11ac"
+    } else if code == 6i32 {
+        "802.11ax"
+    } else {
+        "unknown"
+    }
+}
+
+// MARK: - Tiny bridge calls
+
+pub fn app_init() needs { Sys } { Sys.app_init() }
+pub fn menu_create() needs { Sys } { Sys.menu_create() }
+pub fn menu_pump(seconds: f64) needs { Sys } { Sys.menu_pump(seconds) }
+pub fn menu_take_clicks() -> u32 needs { Sys } { Sys.menu_take_clicks() }
+pub fn menu_set_title(text: str) needs { Sys } { Sys.menu_set_title(text) }
+pub fn menu_set_status(text: str) needs { Sys } { Sys.menu_set_status(text) }
+pub fn menu_set_signal(text: str) needs { Sys } { Sys.menu_set_signal(text) }
+pub fn menu_set_auto(text: str, checked: bool) needs { Sys } {
+    Sys.menu_set_auto(text, if checked { 1i32 } else { 0i32 })
+}
+pub fn menu_set_login(checked: bool) needs { Sys } {
+    Sys.menu_set_login(if checked { 1i32 } else { 0i32 })
+}
+pub fn menu_set_loc_visible(visible: bool) needs { Sys } {
+    Sys.menu_set_loc_visible(if visible { 1i32 } else { 0i32 })
+}
+
+pub fn location_init() needs { Sys } { Sys.location_init() }
+pub fn location_request() needs { Sys } { Sys.location_request() }
+pub fn location_status() -> i32 needs { Sys } { Sys.location_status() }
+
+pub fn power() -> i32 needs { Sys } { Sys.wifi_power() }
+pub fn join_poll(handle: u64) -> i32 needs { Sys } { Sys.join_poll(handle) }
+pub fn join_detail(handle: u64) -> i32 needs { Sys } { Sys.join_detail(handle) }
+pub fn join_release(handle: u64) needs { Sys } { Sys.join_release(handle) }
+pub fn log_append(path: str, line: str) needs { Sys } { Sys.log_append(path, line) }
+pub fn open_location_settings() -> i32 needs { Sys } { Sys.open_location_settings() }
+pub fn login_item_status() -> i32 needs { Sys } { Sys.login_item_status() }
+pub fn login_item_set(on: bool) -> i32 needs { Sys } {
+    Sys.login_item_set(if on { 1i32 } else { 0i32 })
+}
+pub fn single_instance() -> bool needs { Sys } { Sys.single_instance() != 0i32 }
+pub fn process_id() -> i32 needs { Sys } { Sys.process_id() }
+
+pub fn open_logs(path: str) -> i32 needs { Sys } { Sys.open_logs(path) }
+
+// MARK: - Value-returning wrappers
+
+pub fn iface_name() -> str needs { Sys } {
+    provide { std.mem.Arena } {
+        let buf: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
+        let n = Sys.wifi_iface(mut buf)
+        if n <= 0i32 || n.to_u64() > SSID_CAP {
+            return ""
+        }
+        std.text.from_utf8_lossy(buf[0..n.to_u64()])
+    }
+}
+
+/// Current connection, or None when not associated / no permission. No error detail
+/// is needed by the app: Wi-Fi power, permission and SSID answer every UI state.
+pub fn current_network() -> Option<CurrentInfo> needs { Sys } {
+    provide { std.mem.Arena } {
+        let ssid: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
+        let bssid: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
+        let ssid_len: u64 = 0u64
+        let bssid_len: u64 = 0u64
+        let rssi: i32 = 0i32
+        let phy: i32 = 0i32
+        let security: i32 = 0i32
+        let rc = Sys.wifi_current(
+            mut ssid,
+            mut ssid_len,
+            mut bssid,
+            mut bssid_len,
+            mut rssi,
+            mut phy,
+            mut security,
+        )
+        if rc != 1i32 || ssid_len == 0u64 || ssid_len > SSID_CAP {
+            return .None
+        }
+        let name = std.text.from_utf8_lossy(ssid[0..ssid_len])
+        if name == "<redacted>" {
+            return .None
+        }
+        let bssid_text = if bssid_len > 0u64 && bssid_len <= BSSID_CAP {
+            std.text.from_utf8_lossy(bssid[0..bssid_len])
+        } else {
+            ""
+        }
+        .Some(CurrentInfo {
+            ssid: name,
+            bssid: bssid_text,
+            rssi,
+            phy,
+            security,
+        })
+    }
+}
+
+pub fn scan_start() -> u64 needs { Sys } { Sys.scan_start() }
+pub fn scan_poll(handle: u64) -> i32 needs { Sys } { Sys.scan_poll(handle) }
+pub fn scan_release(handle: u64) needs { Sys } { Sys.scan_release(handle) }
+
+/// Collect a finished scan into owned records. Call only after scan_poll returned 1.
+pub fn scan_results(handle: u64) -> Vec<ScanEntry> needs { Sys } {
+    let out: Vec<ScanEntry> = Vec.new<ScanEntry>()
+    let count = Sys.scan_count(handle)
+    if count <= 0i32 {
+        return out
+    }
+    provide { std.mem.Arena } {
+        let sb: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
+        let bb: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
+        let i: i32 = 0i32
+        while i < count {
+            let sl: u64 = 0u64
+            let bl: u64 = 0u64
+            let rr: i32 = 0i32
+            let ph: i32 = 0i32
+            let se: i32 = 0i32
+            let rc = Sys.scan_at(handle, i, mut sb, mut sl, mut bb, mut bl, mut rr, mut ph, mut se)
+            if rc == 0i32 && sl > 0u64 && sl <= SSID_CAP {
+                let name = std.text.from_utf8_lossy(sb[0..sl])
+                if name != "<redacted>" {
+                    let bssid_text = if bl > 0u64 && bl <= BSSID_CAP {
+                        std.text.from_utf8_lossy(bb[0..bl])
+                    } else {
+                        ""
+                    }
+                    out.push(ScanEntry { ssid: name, bssid: bssid_text, rssi: rr, phy: ph, security: se })
+                }
+            }
+            i += 1i32
+        }
+    }
+    out
+}
+
+pub fn join_start(ssid: str) -> u64 needs { Sys } { Sys.join_start(ssid) }
+
+/// Saved networks from macOS (`networksetup -listpreferredwirelessnetworks`).
+pub fn preferred_networks() -> PreferredResult needs { Sys } {
+    let names: Vec<str> = Vec.new<str>()
+    let refreshed = Sys.preferred_refresh()
+    if refreshed < 0i32 {
+        return PreferredResult { ok: false, names }
+    }
+    provide { std.mem.Arena } {
+        let count = Sys.preferred_count()
+        let buf: [u8] = std.slice.new<u8>(NAME_CAP, 0u8)
+        let i: i32 = 0i32
+        while i < count {
+            let len: u64 = 0u64
+            let rc = Sys.preferred_at(i, mut buf, mut len)
+            if rc == 0i32 && len > 0u64 && len <= NAME_CAP {
+                names.push(std.text.from_utf8_lossy(buf[0..len]))
+            }
+            i += 1i32
+        }
+    }
+    PreferredResult { ok: true, names }
+}

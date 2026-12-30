@@ -1,0 +1,37 @@
+namespace ouroboros
+
+const VERSION: str = "1.0.0"
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ouroboros.platform.Sys } {
+        let args = std.os.args()
+        let mode = if args.len() > 0u64 { "${args[0]}" } else { "" }
+        if mode.len() == 0u64 || mode == "--menu" {
+            return ouroboros.app.run()
+        }
+        let p = ouroboros.paths.Paths.for_home(ouroboros.paths.home_dir())
+        if mode == "--status" {
+            return ouroboros.cli.status(p)?
+        }
+        if mode == "--scan" {
+            return ouroboros.cli.scan(p)?
+        }
+        if mode == "--enable-login" {
+            return ouroboros.cli.set_login(true)?
+        }
+        if mode == "--disable-login" {
+            return ouroboros.cli.set_login(false)?
+        }
+        if mode == "--help" || mode == "-h" {
+            std.sys.Stdio.write_out(ouroboros.cli.usage_text())?
+            return 0u8
+        }
+        if mode == "--version" {
+            std.sys.Stdio.write_out("ouroboros ${VERSION} (Blood)\n")?
+            return 0u8
+        }
+        std.sys.Stdio.write_out("Unknown option: ${mode}\n\n")?
+        std.sys.Stdio.write_out(ouroboros.cli.usage_text())?
+        2u8
+    }
+}
