@@ -808,6 +808,12 @@ static NSImage *WFMakeStatusBarsImage(void) {
 @implementation WFPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return NO; }
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    // Keep the transparent shadow margin free to extend under the menu bar so the
+    // body and notch stay anchored directly beneath the status item.
+    (void)screen;
+    return frameRect;
+}
 @end
 
 @interface WFUIController : NSObject <WFContentViewDelegate>
@@ -1060,7 +1066,29 @@ void wf_ui_pump(double seconds) {
             return;
         }
         NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:seconds];
-        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:limit];
+        while (true) {
+            // Deliver events through NSApplication: the status item button sends its
+            // click action here, and while waiting the run loop services timers and
+            // CoreLocation callbacks.
+            NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                untilDate:limit
+                                                   inMode:NSDefaultRunLoopMode
+                                                  dequeue:YES];
+            if (event == nil) {
+                break;
+            }
+            [NSApp sendEvent:event];
+            if ([limit timeIntervalSinceNow] <= 0.0) {
+                NSEvent *extra = nil;
+                while ((extra = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                   untilDate:[NSDate distantPast]
+                                                      inMode:NSDefaultRunLoopMode
+                                                     dequeue:YES]) != nil) {
+                    [NSApp sendEvent:extra];
+                }
+                break;
+            }
+        }
     }
 }
 
