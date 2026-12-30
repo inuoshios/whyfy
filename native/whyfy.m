@@ -135,7 +135,7 @@ int32_t wf_wifi_iface(uint8_t *out, uint64_t cap) {
 // Returns 1 connected (all outputs filled), 0 no usable SSID, negative on error.
 int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
                         uint8_t *bssid, uint64_t bssid_cap, uint64_t *bssid_len,
-                        int32_t *rssi, int32_t *phy, int32_t *security) {
+                        int32_t *rssi, int32_t *phy, int32_t *security, int32_t with_details) {
     @autoreleasepool {
         *ssid_len = 0;
         *bssid_len = 0;
@@ -159,7 +159,14 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
         }
         memcpy(ssid, sd.bytes, sd.length);
         *ssid_len = sd.length;
+        *rssi = (int32_t)iface.rssiValue;
 
+        // While the popover is closed, SSID and RSSI are all the UI needs. Reading
+        // the BSSID, active PHY mode and security property is noticeably more
+        // expensive, so skip them until the popover is open.
+        if (with_details == 0) {
+            return 1;
+        }
         NSString *bssid_s = iface.bssid;
         if (bssid_s.length > 0) {
             NSData *bd = [bssid_s dataUsingEncoding:NSUTF8StringEncoding];
@@ -168,7 +175,6 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
                 *bssid_len = bd.length;
             }
         }
-        *rssi = (int32_t)iface.rssiValue;
         *phy = (int32_t)iface.activePHYMode;
         *security = (int32_t)iface.security;
         return 1;

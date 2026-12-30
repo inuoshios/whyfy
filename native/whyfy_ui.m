@@ -829,6 +829,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
 @property(nonatomic, strong) id globalMonitor;
 @property(nonatomic, assign) uint32_t clicks;
 @property(nonatomic, assign) BOOL dark;
+@property(nonatomic, copy) NSString *lastTitle;
 @end
 
 @implementation WFUIController
@@ -930,11 +931,16 @@ static NSImage *WFMakeStatusBarsImage(void) {
 }
 
 - (void)setStatusTitle:(NSString *)title {
+    NSString *text = title.length > 0 ? title : @"∞";
+    if (self.lastTitle != nil && [self.lastTitle isEqualToString:text]) {
+        return;
+    }
+    self.lastTitle = text;
     NSDictionary *attrs = @{
         NSFontAttributeName : WFNumberFont(12.5, NSFontWeightSemibold),
         NSForegroundColorAttributeName : [NSColor labelColor],
     };
-    self.statusItem.button.attributedTitle = [[NSAttributedString alloc] initWithString:title ?: @"∞" attributes:attrs];
+    self.statusItem.button.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:attrs];
 }
 
 - (void)updateThemeChrome {
@@ -986,7 +992,13 @@ static NSImage *WFMakeStatusBarsImage(void) {
         [self hidePanel];
         return;
     }
+    // While the popover is hidden, model updates only touch the status-bar title;
+    // build the content now from the latest stored model.
+    if (self.model != nil) {
+        [self.content setModelDictionary:self.model];
+    }
     [self layoutContent];
+    [self updateThemeChrome];
     [self positionPanel];
     [NSApp activateIgnoringOtherApps:YES];
     [self.panel makeKeyAndOrderFront:nil];
@@ -1008,12 +1020,11 @@ static NSImage *WFMakeStatusBarsImage(void) {
     self.model = model;
     NSString *title = WFStr(model[@"menu_title"]);
     [self setStatusTitle:title.length > 0 ? title : @"∞"];
-    [self.content setModelDictionary:model];
-    [self layoutContent];
-    [self updateThemeChrome];
     if (self.panel.isVisible) {
+        [self.content setModelDictionary:model];
+        [self layoutContent];
+        [self updateThemeChrome];
         [self positionPanel];
-        [self.content setNeedsDisplay:YES];
     }
 }
 
@@ -1078,6 +1089,15 @@ void wf_ui_pump(double seconds) {
                 break;
             }
             [NSApp sendEvent:event];
+            // Return promptly after clicks and key presses so Blood can process
+            // recorded controls and visibility changes without waiting for the timeout.
+            NSEventType type = event.type;
+            if (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp ||
+                type == NSEventTypeRightMouseDown || type == NSEventTypeRightMouseUp ||
+                type == NSEventTypeOtherMouseDown || type == NSEventTypeOtherMouseUp ||
+                type == NSEventTypeKeyDown) {
+                break;
+            }
             if ([limit timeIntervalSinceNow] <= 0.0) {
                 NSEvent *extra = nil;
                 while ((extra = [NSApp nextEventMatchingMask:NSEventMaskAny
@@ -1113,6 +1133,10 @@ uint32_t wf_ui_take_clicks(void) {
     uint32_t clicks = g_ui.clicks;
     g_ui.clicks = 0u;
     return clicks;
+}
+
+int32_t wf_ui_is_open(void) {
+    return (g_ui != nil && g_ui.panel.isVisible) ? 1 : 0;
 }
 
 #ifdef WF_UI_DEBUG_SNAPSHOT

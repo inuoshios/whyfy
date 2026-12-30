@@ -39,6 +39,7 @@ pub extern service Sys {
     fn ui_pump(seconds: f64) = "wf_ui_pump"
     fn ui_update(json: [u8]) = "wf_ui_update"
     fn ui_take_clicks() -> u32 = "wf_ui_take_clicks"
+    fn ui_is_open() -> i32 = "wf_ui_is_open"
 
     fn location_init() = "wf_location_init"
     fn location_request() = "wf_location_request"
@@ -54,6 +55,7 @@ pub extern service Sys {
         mut rssi: i32,
         mut phy: i32,
         mut security: i32,
+        with_details: i32,
     ) -> i32 = "wf_wifi_current"
 
     fn scan_start() -> u64 = "wf_scan_start"
@@ -166,6 +168,7 @@ pub fn ui_init() needs { Sys } { Sys.ui_init() }
 pub fn ui_pump(seconds: f64) needs { Sys } { Sys.ui_pump(seconds) }
 pub fn ui_update(json: str) needs { Sys } { Sys.ui_update(json) }
 pub fn ui_take_clicks() -> u32 needs { Sys } { Sys.ui_take_clicks() }
+pub fn ui_is_open() -> bool needs { Sys } { Sys.ui_is_open() != 0i32 }
 
 pub fn location_init() needs { Sys } { Sys.location_init() }
 pub fn location_request() needs { Sys } { Sys.location_request() }
@@ -201,7 +204,7 @@ pub fn iface_name() -> str needs { Sys } {
 
 /// Current connection, or None when not associated / no permission. No error detail
 /// is needed by the app: Wi-Fi power, permission and SSID answer every UI state.
-pub fn current_network() -> Option<CurrentInfo> needs { Sys } {
+pub fn current_network(with_details: bool) -> Option<CurrentInfo> needs { Sys } {
     provide { std.mem.Arena } {
         let ssid: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
         let bssid: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
@@ -218,6 +221,7 @@ pub fn current_network() -> Option<CurrentInfo> needs { Sys } {
             mut rssi,
             mut phy,
             mut security,
+            if with_details { 1i32 } else { 0i32 },
         )
         if rc != 1i32 || ssid_len == 0u64 || ssid_len > SSID_CAP {
             return .None

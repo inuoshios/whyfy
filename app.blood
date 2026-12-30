@@ -62,10 +62,12 @@ pub struct Runtime {
 
     next_scan_ms: u64,
     next_current_ms: u64,
+    next_power_ms: u64,
     next_saved_ms: u64,
     next_login_ms: u64,
     login_status: i32,
     running: bool,
+    ui_open: bool,
     paths: whyfy.paths.Paths,
     joining_ssid: str,
     joining_upgrade: bool,
@@ -107,10 +109,12 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         last_ssid: "",
         next_scan_ms: 0u64,
         next_current_ms: 0u64,
+        next_power_ms: 0u64,
         next_saved_ms: 0u64,
         next_login_ms: 0u64,
         login_status: -2i32,
         running: true,
+        ui_open: false,
         paths: p,
         joining_ssid: "",
         joining_upgrade: false,
@@ -316,8 +320,8 @@ fn Runtime.clear_history(mut r: Runtime) {
     r.rssi_history = Vec.new<i64>()
 }
 
-fn Runtime.refresh_current(mut r: Runtime) needs { whyfy.platform.Sys } {
-    match whyfy.platform.current_network() {
+fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.platform.Sys } {
+    match whyfy.platform.current_network(with_details) {
         .Some(c) => {
             if c.ssid != r.last_ssid {
                 r.log("connected to ${c.ssid} (${c.rssi} dBm)")
@@ -339,6 +343,20 @@ fn Runtime.refresh_current(mut r: Runtime) needs { whyfy.platform.Sys } {
     }
 }
 
+fn Runtime.update_ui_open(mut r: Runtime) needs { whyfy.platform.Sys } {
+    let now_open = whyfy.platform.ui_is_open()
+    if now_open == r.ui_open {
+        return
+    }
+    r.ui_open = now_open
+    if now_open {
+        // Refresh state the moment the popover opens; while it is closed the app
+        // only keeps the status-bar title and switching rules up to date.
+        r.next_current_ms = 0u64
+        r.next_login_ms = 0u64
+    }
+}
+
 fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     if !r.is_authorized() {
         return
@@ -346,43 +364,52 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     if r.iface.len() == 0u64 {
         r.iface = whyfy.platform.iface_name()
     }
-    let pw = whyfy.platform.power()
-    if pw < 0i32 {
-        if !r.power_known {
-            r.log("no Wi-Fi interface found")
+    // Power changes are user actions; checking once a second is plenty and much
+    // cheaper than asking CoreWLAN on every loop pass.
+    if now >= r.next_power_ms {
+        r.next_power_ms = now + 1_000u64
+        let pw = whyfy.platform.power()
+        if pw < 0i32 {
+            if !r.power_known {
+                r.log("no Wi-Fi interface found")
+            }
+            r.power_known = true
+            r.power_on = false
+            r.current = .None
+            r.last_ssid = ""
+            r.monitor.clear_candidate()
+            r.clear_history()
+            r.nearby = Vec.new<whyfy.core.Network>()
+            return
         }
-        r.power_known = true
-        r.power_on = false
-        r.current = .None
-        r.last_ssid = ""
-        r.monitor.clear_candidate()
-        r.clear_history()
-        r.nearby = Vec.new<whyfy.core.Network>()
-        return
-    }
-    let on = pw == 1i32
-    if !r.power_known || on != r.power_on {
-        r.power_known = true
-        r.power_on = on
-        if on {
-            r.log("Wi-Fi is on")
-            r.next_scan_ms = now
-            r.next_current_ms = 0u64
-        } else {
-            r.log("Wi-Fi is off; leaving it off")
+        let on = pw == 1i32
+        if !r.power_known || on != r.power_on {
+            r.power_known = true
+            r.power_on = on
+            if on {
+                r.log("Wi-Fi is on")
+                r.next_scan_ms = now
+                r.next_current_ms = 0u64
+            } else {
+                r.log("Wi-Fi is off; leaving it off")
+            }
+        }
+        if !on {
+            r.current = .None
+            r.last_ssid = ""
+            r.monitor.clear_candidate()
+            r.clear_history()
+            r.nearby = Vec.new<whyfy.core.Network>()
+            return
         }
     }
-    if !on {
-        r.current = .None
-        r.last_ssid = ""
-        r.monitor.clear_candidate()
-        r.clear_history()
-        r.nearby = Vec.new<whyfy.core.Network>()
+    if !r.power_on {
         return
     }
     if now >= r.next_current_ms {
         r.next_current_ms = now + 1_000u64
-        r.refresh_current()
+        // Full details (BSSID, PHY, security) are only needed while the popover is open.
+        r.refresh_current(r.ui_open)
     }
 }
 
@@ -390,7 +417,7 @@ fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     if now < r.next_login_ms {
         return
     }
-    r.next_login_ms = now + 2_000u64
+    r.next_login_ms = now + 15_000u64
     r.login_status = whyfy.platform.login_item_status()
 }
 
@@ -554,7 +581,7 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<w
                 return
             }
             // Re-read the connection right before deciding: it may have changed during the scan.
-            r.refresh_current()
+            r.refresh_current(r.ui_open)
             let connected: Option<whyfy.core.Network> = if r.current is .Some(c) {
                 .Some(whyfy.core.Network { ssid: c.ssid.clone(), rssi: c.rssi })
             } else {
@@ -591,7 +618,7 @@ fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, cod
         }
         r.set_note("Connected to ${ssid}", now, NOTE_SHORT_MS)
         r.next_scan_ms = now + r.cfg.scan_interval_ms
-        r.refresh_current()
+        r.refresh_current(r.ui_open)
         // A successful join can change macOS's saved-network list.
         if r.cfg.whitelist.len() == 0u64 {
             r.refresh_saved(now)
@@ -601,7 +628,7 @@ fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, cod
         let why = join_error_label(code)
         r.log("failed to join ${ssid}: ${why} (code ${code}, detail ${detail}); retrying in ${(r.monitor.backoff_until_ms() - now) / 1000u64}s")
         r.set_note("Failed to join ${ssid}: ${why}", now, NOTE_LONG_MS)
-        r.refresh_current()
+        r.refresh_current(r.ui_open)
         r.next_scan_ms = now + r.cfg.scan_interval_ms
     }
 }
@@ -712,7 +739,7 @@ fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
         r.set_note("Start at login isn't available here", now, NOTE_SHORT_MS)
     }
     r.login_status = whyfy.platform.login_item_status()
-    r.next_login_ms = now + 2_000u64
+    r.next_login_ms = now + 15_000u64
 }
 
 fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.platform.Sys } {
@@ -1104,7 +1131,11 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
     whyfy.platform.location_request()
 
     while r.running {
-        whyfy.platform.ui_pump(0.1)
+        // Wake often only while the popover is open or a scan/join is running.
+        // Native mouse events also return the pump early, so clicks stay immediate.
+        let busy = !(r.job is .Idle)
+        let pump_seconds: f64 = if r.ui_open || busy { 0.1 } else { 0.5 }
+        whyfy.platform.ui_pump(pump_seconds)
         let clicks = whyfy.platform.ui_take_clicks()
         if clicks != 0u32 {
             let click_now = now_ms()
@@ -1116,6 +1147,7 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
         let now = now_ms()
         r.update_location(now)
         r.poll_scan_request()
+        r.update_ui_open()
         r.sync_wifi(now)
         r.poll_job(now)
         r.update_login(now)
