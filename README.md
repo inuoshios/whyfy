@@ -21,9 +21,11 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## Install
 
-With Homebrew (the same tap-style install as Switchblade):
+With Homebrew (the same tap-style install as Switchblade). Homebrew 7 asks you to
+trust a third-party tap once:
 
 ```sh
+brew trust inuoshios/tap
 brew install --cask inuoshios/tap/whyfy
 ```
 

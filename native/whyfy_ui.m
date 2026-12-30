@@ -1088,6 +1088,24 @@ uint32_t wf_ui_take_clicks(void) {
 }
 
 #ifdef WF_UI_DEBUG_SNAPSHOT
+// Open and close the real popover once (used by the development smoke test).
+int wf_ui_debug_open(const char *json) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            return 2;
+        }
+        wf_ui_init();
+        [g_ui applyModel:(NSDictionary *)obj];
+        [g_ui onStatusItem:nil];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+        BOOL visible = g_ui.panel.isVisible;
+        [g_ui hidePanel];
+        return visible ? 0 : 1;
+    }
+}
+
 // Offscreen render used only by the development preview tool.
 int wf_ui_debug_snapshot(const char *json, const char *path, int dark) {
     @autoreleasepool {
