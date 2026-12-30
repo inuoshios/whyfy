@@ -28,11 +28,23 @@ brew trust inuoshios/tap
 brew install --cask inuoshios/tap/whyfy
 ```
 
+Or install with curl. This downloads the latest GitHub release, verifies its
+SHA-256 checksum, installs `Whyfy.app` to `/Applications` (or `~/Applications` if
+that is not writable), clears the quarantine flag, links the `whyfy` CLI and opens
+the app:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/inuoshios/whyfy/main/scripts/install.sh | sh
+```
+
+The installer also accepts `WHYFY_VERSION=1.0.3` to pin a release and
+`WHYFY_NO_OPEN=1` to skip opening the app.
+
 Or download the DMG or ZIP from
 [GitHub Releases](https://github.com/inuoshios/whyfy/releases) and drag `Whyfy.app`
 to Applications. Builds are currently signed with a local certificate rather than
-notarized; the Homebrew cask clears the quarantine flag for you. For a direct
-download, right-click `Whyfy.app` and choose **Open** the first time.
+notarized; the Homebrew cask and curl installer clear the quarantine flag for you.
+For a manual download, right-click `Whyfy.app` and choose **Open** the first time.
 
 ## Build from source
 
