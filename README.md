@@ -8,6 +8,13 @@ the connection drops.
 Whyfy is one menu bar app that can start at login; there is no separate daemon to
 run or keep out of the way.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/popover-dark.png">
+    <img src="docs/popover-light.png" width="436" alt="The Whyfy popover, showing the current network and its signal, the Auto switch toggle and saved networks nearby">
+  </picture>
+</p>
+
 ## Requirements
 
 - macOS 15 or newer on Apple Silicon (developed and tested on macOS 27.2)
