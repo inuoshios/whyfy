@@ -1,0 +1,274 @@
+namespace ouroboros.ouroboros.core.tests
+
+priv fn policy(confirm: u32) -> ouroboros.core.Policy {
+    let p = ouroboros.core.Policy.defaults()
+    ouroboros.core.Policy {
+        threshold_dbm: p.threshold_dbm,
+        cooldown_ms: p.cooldown_ms,
+        confirm_scans: confirm,
+        retry_base_ms: p.retry_base_ms,
+        retry_max_ms: p.retry_max_ms,
+    }
+}
+
+priv fn allowed(names: [str]) -> Vec<str> {
+    let v: Vec<str> = Vec.new<str>()
+    for n in names {
+        v.push(n.clone())
+    }
+    v
+}
+
+priv fn scan(pairs: [(str, i32)]) -> Vec<ouroboros.core.Network> {
+    let v: Vec<ouroboros.core.Network> = Vec.new<ouroboros.core.Network>()
+    for p in pairs {
+        v.push(ouroboros.core.Network { ssid: p.0.clone(), rssi: p.1 })
+    }
+    v
+}
+
+priv fn connected(ssid: str, rssi: i32) -> Option<ouroboros.core.Network> {
+    .Some(ouroboros.core.Network { ssid: ssid.clone(), rssi: rssi })
+}
+
+priv fn look(power: bool, cur: Option<ouroboros.core.Network>, nets: [ouroboros.core.Network]) -> ouroboros.core.Observation {
+    let owned: Vec<ouroboros.core.Network> = Vec.new<ouroboros.core.Network>()
+    for n in nets {
+        owned.push(ouroboros.core.Network { ssid: n.ssid.clone(), rssi: n.rssi })
+    }
+    ouroboros.core.Observation { power_on: power, connected: cur.clone(), scan: owned }
+}
+
+priv fn join_ssid(action: ouroboros.core.Action) -> str {
+    match action {
+        ouroboros.core.Action.Join { ssid, .. } => ssid.clone(),
+        ouroboros.core.Action.None => "",
+    }
+}
+
+priv fn join_reason(action: ouroboros.core.Action) -> Option<ouroboros.core.JoinReason> {
+    match action {
+        ouroboros.core.Action.Join { reason, .. } => .Some(reason),
+        ouroboros.core.Action.None => .None,
+    }
+}
+
+priv fn is_none(action: ouroboros.core.Action) -> bool {
+    match action {
+        ouroboros.core.Action.None => true,
+        ouroboros.core.Action.Join { .. } => false,
+    }
+}
+
+test "best allowed needs an allowed name" {
+    let best = ouroboros.core.best_allowed(scan([("Coffee", -45i32)]), allowed([]))
+    assert best == .None
+}
+
+test "best allowed picks strongest negative RSSI" {
+    let best = ouroboros.core.best_allowed(
+        scan([("Kitchen", -70i32), ("Office", -45i32)]),
+        allowed(["Kitchen", "Office"]),
+    )
+    assert best == .Some(ouroboros.core.Network { ssid: "Office", rssi: -45i32 })
+}
+
+test "best allowed treats zero RSSI as unknown" {
+    let best = ouroboros.core.best_allowed(
+        scan([("Unknown", 0i32), ("Weak", -75i32)]),
+        allowed(["Unknown", "Weak"]),
+    )
+    assert best == .Some(ouroboros.core.Network { ssid: "Weak", rssi: -75i32 })
+    let only_unknown = ouroboros.core.best_allowed(scan([("Unknown", 0i32)]), allowed(["Unknown"]))
+    assert only_unknown == .None
+}
+
+test "best allowed filters disallowed, redacted and empty names" {
+    let best = ouroboros.core.best_allowed(
+        scan([("", -20i32), ("<redacted>", -25i32), ("Stranger", -30i32), ("Home", -60i32)]),
+        allowed(["Home"]),
+    )
+    assert best == .Some(ouroboros.core.Network { ssid: "Home", rssi: -60i32 })
+}
+
+test "best allowed collapses duplicate SSIDs to the strongest AP" {
+    let best = ouroboros.core.best_allowed(
+        scan([("Office", -60i32), ("Kitchen", -50i32), ("Office", -45i32)]),
+        allowed(["Office", "Kitchen"]),
+    )
+    assert best == .Some(ouroboros.core.Network { ssid: "Office", rssi: -45i32 })
+}
+
+test "small gain never switches and never builds a candidate" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    for i in 0..5u64 {
+        let action = m.decide(
+            1000u64 + i * 1000u64,
+            p,
+            names,
+            look(true, connected("Kitchen", -60i32), scan([("Office", -55i32)])),
+        )
+        assert is_none(action)
+        assert m.candidate_count() == 0u32
+    }
+}
+
+test "threshold is inclusive and requires consecutive confirmations" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
+    assert is_none(a1)
+    assert m.candidate_count() == 1u32
+    let a2 = m.decide(2000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
+    assert is_none(a2)
+    assert m.candidate_count() == 2u32
+    let a3 = m.decide(3000u64, p, names, look(true, connected("Kitchen", -60i32), scan([("Office", -50i32)])))
+    assert join_ssid(a3) == "Office"
+    assert m.candidate_count() == 0u32
+}
+
+test "a changing best resets the confirmation streak" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office", "Garden"])
+    let cur = connected("Kitchen", -80i32)
+    let a1 = m.decide(1000u64, p, names, look(true, cur, scan([("Office", -45i32)])))
+    assert is_none(a1)
+    let a2 = m.decide(2000u64, p, names, look(true, cur, scan([("Office", -45i32), ("Garden", -40i32)])))
+    assert is_none(a2)
+    assert m.candidate_count() == 1u32
+    let a3 = m.decide(3000u64, p, names, look(true, cur, scan([("Office", -45i32), ("Garden", -70i32)])))
+    assert is_none(a3)
+    assert m.candidate_count() == 1u32
+}
+
+test "the current network is never treated as an upgrade target" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Office"])
+    let action = m.decide(1000u64, p, names, look(true, connected("Office", -80i32), scan([("Office", -30i32)])))
+    assert is_none(action)
+    assert m.candidate_count() == 0u32
+}
+
+test "unknown current RSSI lets a known allowed network win" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Office"])
+    let action = m.decide(1000u64, p, names, look(true, connected("Kitchen", 0i32), scan([("Office", -80i32)])))
+    assert join_ssid(action) == "Office"
+    assert join_reason(action) == .Some(ouroboros.core.JoinReason.Upgrade)
+}
+
+test "upgrade threshold applies to a network that is not allowed itself" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Office"])
+    let small = m.decide(1000u64, p, names, look(true, connected("Phone", -50i32), scan([("Office", -45i32)])))
+    assert is_none(small)
+    let big = m.decide(2000u64, p, names, look(true, connected("Phone", -50i32), scan([("Office", -35i32)])))
+    assert join_ssid(big) == "Office"
+    assert join_reason(big) == .Some(ouroboros.core.JoinReason.Upgrade)
+}
+
+test "no allowed names means no join, even when disconnected" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let action = m.decide(1000u64, p, allowed([]), look(false, .None, scan([("Office", -40i32)])))
+    assert is_none(action)
+    let action2 = m.decide(2000u64, p, allowed([]), look(true, .None, scan([("Office", -40i32)])))
+    assert is_none(action2)
+}
+
+test "power off blocks reconnect and drops a pending candidate" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Office"])
+    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
+    assert is_none(a1)
+    assert m.candidate_count() == 1u32
+    let a2 = m.decide(2000u64, p, names, look(false, .None, scan([("Office", -45i32)])))
+    assert is_none(a2)
+    assert m.candidate_count() == 0u32
+    let a3 = m.decide(3000u64, p, names, look(false, connected("Kitchen", -70i32), scan([("Office", -45i32)])))
+    assert is_none(a3)
+}
+
+test "disconnected reconnect ignores cooldown and confirmations" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(5u32)
+    let names = allowed(["Home"])
+    m.record_join_success(1000u64)
+    let action = m.decide(2000u64, p, names, look(true, .None, scan([("Home", -70i32)])))
+    assert join_ssid(action) == "Home"
+    assert join_reason(action) == .Some(ouroboros.core.JoinReason.Reconnect)
+}
+
+test "cooldown blocks upgrades and resets the candidate" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Kitchen", "Office"])
+    m.record_join_success(0u64)
+    let blocked = m.decide(60_000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    assert is_none(blocked)
+    assert m.candidate_count() == 0u32
+    let allowed_now = m.decide(300_000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    assert join_ssid(allowed_now) == "Office"
+    assert join_reason(allowed_now) == .Some(ouroboros.core.JoinReason.Upgrade)
+}
+
+test "a failed join backs off, doubles, and caps" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Home"])
+    m.record_join_failure(1000u64, p)
+    assert m.failures() == 1u64
+    assert m.backoff_until_ms() == 31_000u64
+    let blocked = m.decide(30_999u64, p, names, look(true, .None, scan([("Home", -40i32)])))
+    assert is_none(blocked)
+    let retry = m.decide(31_000u64, p, names, look(true, .None, scan([("Home", -40i32)])))
+    assert join_ssid(retry) == "Home"
+    m.record_join_failure(31_000u64, p)
+    assert m.failures() == 2u64
+    assert m.backoff_until_ms() == 91_000u64
+    for i in 0..20u64 {
+        m.record_join_failure(0u64, p)
+    }
+    assert m.backoff_until_ms() == 300_000u64
+}
+
+test "a failed join drops the candidate too" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(3u32)
+    let names = allowed(["Kitchen", "Office"])
+    let a1 = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", -40i32)])))
+    assert is_none(a1)
+    assert m.candidate_count() == 1u32
+    m.record_join_failure(2000u64, p)
+    assert m.candidate_count() == 0u32
+}
+
+test "a successful join clears failures and starts cooldown" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    m.record_join_failure(0u64, p)
+    m.record_join_success(10_000u64)
+    assert m.failures() == 0u64
+    assert m.backoff_until_ms() == 0u64
+    assert m.last_switch_ms() == .Some(10_000u64)
+    assert m.in_cooldown(10_000u64, p)
+    assert !m.in_cooldown(310_000u64, p)
+}
+
+test "no switch while the candidate list is empty or scan fails to name networks" {
+    let m = ouroboros.core.Monitor.new()
+    let p = policy(1u32)
+    let names = allowed(["Office"])
+    let redacted = m.decide(1000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("<redacted>", -20i32)])))
+    assert is_none(redacted)
+    let unknown = m.decide(2000u64, p, names, look(true, connected("Kitchen", -70i32), scan([("Office", 0i32)])))
+    assert is_none(unknown)
+}

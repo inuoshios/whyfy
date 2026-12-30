@@ -1,0 +1,227 @@
+/// Pure switching policy for Ouroboros.
+///
+/// Nothing in this file touches the network, a clock, or the operating system:
+/// callers observe Wi-Fi (power, current network, scan) and hand it to
+/// `Monitor.decide`, then report the join result with `record_join_success` or
+/// `record_join_failure`. That keeps every rule testable without real Wi-Fi.
+namespace ouroboros.core
+
+/// Why the monitor wants to join a network.
+@derive(Copy, Eq, Show)
+pub enum JoinReason {
+    /// No usable connection right now: reconnect immediately.
+    Reconnect,
+    /// Connected, but a stronger allowed network passed threshold and confirmations.
+    Upgrade,
+}
+
+/// What the monitor asks the runtime to do after an observation.
+@derive(Eq, Show)
+pub enum Action {
+    None,
+    Join { ssid: str, reason: JoinReason },
+}
+
+/// The only per-network data switching decisions use. RSSI 0 means "unknown".
+@derive(Eq, Show)
+pub struct Network {
+    pub ssid: str,
+    pub rssi: i32,
+}
+
+/// Tunables. The runtime builds this from config; tests build it directly.
+@derive(Copy)
+pub struct Policy {
+    pub threshold_dbm: i32,
+    pub cooldown_ms: u64,
+    pub confirm_scans: u32,
+    pub retry_base_ms: u64,
+    pub retry_max_ms: u64,
+}
+
+pub const DEFAULT_CONFIRM_SCANS: u32 = 3u32
+pub const DEFAULT_RETRY_BASE_MS: u64 = 30_000u64
+pub const DEFAULT_RETRY_MAX_MS: u64 = 300_000u64
+
+pub fn Policy.defaults() -> Policy {
+    Policy {
+        threshold_dbm: 10i32,
+        cooldown_ms: 300_000u64,
+        confirm_scans: DEFAULT_CONFIRM_SCANS,
+        retry_base_ms: DEFAULT_RETRY_BASE_MS,
+        retry_max_ms: DEFAULT_RETRY_MAX_MS,
+    }
+}
+
+/// One observation of the Wi-Fi state. `scan` holds only successful scan results.
+pub struct Observation {
+    pub power_on: bool,
+    pub connected: Option<Network>,
+    pub scan: Vec<Network>,
+}
+
+/// Is `ssid` in the allowed list (whitelist, or saved networks when whitelist is empty)?
+pub fn ssid_allowed(allowed: [str], ssid: str) -> bool {
+    for a in allowed {
+        if a == ssid {
+            return true
+        }
+    }
+    false
+}
+
+/// Strongest allowed network with a known signal; duplicate SSIDs collapse to their
+/// strongest BSSID, and empty or macOS-redacted names are never candidates.
+pub fn best_allowed(scan: [Network], allowed: [str]) -> Option<Network> {
+    let found: bool = false
+    let best_rssi: i32 = 0i32
+    let best_ssid: str = ""
+    for n in scan {
+        if n.rssi == 0i32 {
+            continue
+        }
+        if n.ssid.len() == 0u64 || n.ssid == "<redacted>" {
+            continue
+        }
+        if !ssid_allowed(allowed, n.ssid) {
+            continue
+        }
+        if !found || n.rssi > best_rssi {
+            found = true
+            best_rssi = n.rssi
+            best_ssid = n.ssid.clone()
+        }
+    }
+    if found {
+        .Some(Network { ssid: best_ssid, rssi: best_rssi })
+    } else {
+        .None
+    }
+}
+
+/// Monitor-owned state between ticks. Built by `Monitor.new`; mutated by this module.
+pub struct Monitor {
+    last_switch_ms: Option<u64>,
+    candidate_ssid: str,
+    candidate_count: u32,
+    failures: u64,
+    backoff_until_ms: u64,
+}
+
+pub fn Monitor.new() -> Monitor {
+    Monitor {
+        last_switch_ms: .None,
+        candidate_ssid: "",
+        candidate_count: 0u32,
+        failures: 0u64,
+        backoff_until_ms: 0u64,
+    }
+}
+
+pub fn Monitor.last_switch_ms(m: Monitor) -> Option<u64> { m.last_switch_ms }
+pub fn Monitor.candidate_count(m: Monitor) -> u32 { m.candidate_count }
+pub fn Monitor.failures(m: Monitor) -> u64 { m.failures }
+pub fn Monitor.backoff_until_ms(m: Monitor) -> u64 { m.backoff_until_ms }
+
+/// True while a normal switch is still barred by the cooldown after the last
+/// successful join. A clock that reads earlier than the last switch counts as cooling down.
+pub fn Monitor.in_cooldown(m: Monitor, now_ms: u64, policy: Policy) -> bool {
+    match m.last_switch_ms {
+        .Some(t) => if now_ms < t { true } else { now_ms - t < policy.cooldown_ms },
+        .None => false,
+    }
+}
+
+/// True while a previous failed join is still in backoff.
+pub fn Monitor.in_backoff(m: Monitor, now_ms: u64) -> bool {
+    now_ms < m.backoff_until_ms
+}
+
+fn Monitor.reset_candidate(mut m: Monitor) {
+    m.candidate_ssid = ""
+    m.candidate_count = 0u32
+}
+
+/// Record a successful join (auto or manual). Starts the cooldown and clears failures
+/// and any half-built candidate.
+pub fn Monitor.record_join_success(mut m: Monitor, now_ms: u64) {
+    m.last_switch_ms = .Some(now_ms)
+    m.failures = 0u64
+    m.backoff_until_ms = 0u64
+    m.reset_candidate()
+}
+
+/// Record a failed join. Doubles the wait each time, from `retry_base_ms` up to
+/// `retry_max_ms`, and drops any pending candidate so it has to confirm again.
+pub fn Monitor.record_join_failure(mut m: Monitor, now_ms: u64, policy: Policy) {
+    m.failures += 1u64
+    let shift: u64 = if m.failures > 16u64 { 16u64 } else { m.failures - 1u64 }
+    let raw: u64 = policy.retry_base_ms * (1u64 << shift)
+    let delay: u64 = if raw > policy.retry_max_ms { policy.retry_max_ms } else { raw }
+    m.backoff_until_ms = now_ms + delay
+    m.reset_candidate()
+}
+
+/// Decide what to do for one observation.
+///
+/// Rules, in order:
+/// 1. Wi-Fi powered off: never join, drop any candidate. (Ouroboros never turns Wi-Fi on.)
+/// 2. A failed join in backoff: do nothing, including not counting confirmations.
+/// 3. Disconnected: join the strongest allowed network now; cooldown does not apply.
+/// 4. Connected: only upgrade to a different allowed network whose signal is at least
+///    `threshold_dbm` better (unknown current RSSI 0 counts as no baseline), not while
+///    cooling down, and only after `confirm_scans` consecutive scans agree on it.
+pub fn Monitor.decide(
+    mut m: Monitor,
+    now_ms: u64,
+    policy: Policy,
+    allowed: [str],
+    obs: Observation,
+) -> Action {
+    if !obs.power_on {
+        m.reset_candidate()
+        return Action.None
+    }
+    if m.in_backoff(now_ms) {
+        return Action.None
+    }
+    let best: Option<Network> = best_allowed(obs.scan, allowed)
+    match obs.connected {
+        .None => {
+            m.reset_candidate()
+            match best {
+                .None => Action.None,
+                .Some(b) => Action.Join { ssid: b.ssid, reason: JoinReason.Reconnect },
+            }
+        }
+        .Some(cur) => {
+            let .Some(b) = best else {
+                m.reset_candidate()
+                return Action.None
+            }
+            if b.ssid == cur.ssid {
+                m.reset_candidate()
+                return Action.None
+            }
+            if cur.rssi != 0i32 && b.rssi - cur.rssi < policy.threshold_dbm {
+                m.reset_candidate()
+                return Action.None
+            }
+            if m.in_cooldown(now_ms, policy) {
+                m.reset_candidate()
+                return Action.None
+            }
+            if m.candidate_ssid == b.ssid {
+                m.candidate_count += 1u32
+            } else {
+                m.candidate_ssid = b.ssid.clone()
+                m.candidate_count = 1u32
+            }
+            if m.candidate_count < policy.confirm_scans {
+                return Action.None
+            }
+            m.reset_candidate()
+            Action.Join { ssid: b.ssid, reason: JoinReason.Upgrade }
+        }
+    }
+}
