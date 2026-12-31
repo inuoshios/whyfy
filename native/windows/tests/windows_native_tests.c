@@ -2893,6 +2893,54 @@ static void test_real_logs_and_settings(void) {
     delete_tree(dir);
 }
 
+static int real_wlan_ops_matches(const WfWlanOps *t) {
+    return t != NULL &&
+           t->open_handle == WlanOpenHandle &&
+           t->close_handle == WlanCloseHandle &&
+           t->free_memory == WlanFreeMemory &&
+           t->enum_interfaces == WlanEnumInterfaces &&
+           t->query_interface == WlanQueryInterface &&
+           t->scan == WlanScan &&
+           t->get_network_bss_list == WlanGetNetworkBssList &&
+           t->register_notification == WlanRegisterNotification &&
+           t->get_profile_list == WlanGetProfileList &&
+           t->get_profile == WlanGetProfile &&
+           t->connect == WlanConnect;
+}
+
+static void test_real_wlan_ops_table(void) {
+    const WfWlanOps *ops = wf_wifi_test_real_ops();
+    CHECK(ops != NULL);
+    if (ops == NULL) {
+        return;
+    }
+    CHECK(ops->open_handle == WlanOpenHandle, "real WLAN ops open_handle is WlanOpenHandle");
+    CHECK(ops->close_handle == WlanCloseHandle, "real WLAN ops close_handle is WlanCloseHandle");
+    CHECK(ops->free_memory == WlanFreeMemory, "real WLAN ops free_memory is WlanFreeMemory");
+    CHECK(ops->enum_interfaces == WlanEnumInterfaces,
+          "real WLAN ops enum_interfaces is WlanEnumInterfaces");
+    CHECK(ops->query_interface == WlanQueryInterface,
+          "real WLAN ops query_interface is WlanQueryInterface");
+    CHECK(ops->scan == WlanScan, "real WLAN ops scan is WlanScan");
+    CHECK(ops->get_network_bss_list == WlanGetNetworkBssList,
+          "real WLAN ops get_network_bss_list is WlanGetNetworkBssList");
+    CHECK(ops->register_notification == WlanRegisterNotification,
+          "real WLAN ops register_notification is WlanRegisterNotification");
+    CHECK(ops->get_profile_list == WlanGetProfileList,
+          "real WLAN ops get_profile_list is WlanGetProfileList");
+    CHECK(ops->get_profile == WlanGetProfile, "real WLAN ops get_profile is WlanGetProfile");
+    CHECK(ops->connect == WlanConnect, "real WLAN ops connect is WlanConnect");
+    CHECK(real_wlan_ops_matches(ops), "the real WlanApi function table matches every WlanApi entry");
+
+    WfWlanOps swapped = *ops;
+    char saved[sizeof(swapped.open_handle)];
+    memcpy(saved, &swapped.open_handle, sizeof(saved));
+    memcpy(&swapped.open_handle, &swapped.close_handle, sizeof(swapped.open_handle));
+    memcpy(&swapped.close_handle, saved, sizeof(swapped.close_handle));
+    CHECK(!real_wlan_ops_matches(&swapped),
+          "swapping two real WlanApi table entries fails the table check");
+}
+
 static void test_real_wlan_api_no_adapter(void) {
     /* The CI runner has no Wi-Fi: every real query reports unavailable or
        "no adapter/service" cleanly, never a crash or a permanent wait. */
@@ -3013,6 +3061,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_real_process_and_mutex);
     RUN_TEST(test_real_login_item);
     RUN_TEST(test_real_logs_and_settings);
+    RUN_TEST(test_real_wlan_ops_table);
     RUN_TEST(test_real_wlan_api_no_adapter);
 
     printf("windows native tests: %d checks, %d failures\n", g_checks, g_failures);

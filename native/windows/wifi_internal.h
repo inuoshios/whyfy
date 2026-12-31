@@ -54,6 +54,7 @@ void wf_wifi_test_set_timeouts(uint32_t scan_timeout_ms, uint32_t join_timeout_m
                                uint32_t join_poll_ms, uint32_t location_recheck_ms);
 void wf_wifi_test_reset_state(void);
 void wf_wifi_test_fail_probe_thread(int fail_next);
+const WfWlanOps *wf_wifi_test_real_ops(void);
 #endif
 
 /* Called by wf_open_location_settings so the location probe runs sooner. */

@@ -99,6 +99,10 @@ static const WfWlanOps *current_ops(void) {
 }
 
 #ifdef WF_WIFI_TEST
+const WfWlanOps *wf_wifi_test_real_ops(void) {
+    return &g_real_ops;
+}
+
 void wf_wifi_test_set_ops(const WfWlanOps *ops) {
     g_ops_override = ops;
 }
