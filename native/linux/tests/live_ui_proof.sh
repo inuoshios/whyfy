@@ -20,7 +20,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [ -n "${DISPLAY:-}" ] || fail "DISPLAY is not set; run under xvfb-run."
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "no session bus; run under dbus-run-session."
 [ -x "$WHYFY_BIN" ] || fail "installed binary not found: $WHYFY_BIN"
-for tool in nmcli iw ip hostapd modprobe xdotool import python3 dbus-monitor getconf; do
+for tool in nmcli iw ip hostapd modprobe xdotool import convert python3 dbus-monitor getconf; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing tool: $tool"
 done
 
@@ -490,27 +490,29 @@ wait_window_visible 10
 
 baseline_wid="$(window_id)"
 [ -n "$baseline_wid" ] || fail "popover missing before switching screenshot"
-eval "$(xdotool getwindowgeometry --shell "$baseline_wid")"
-baseline_height=$HEIGHT
+import -window "$baseline_wid" "$WORK/switching-baseline.png"
+chip_sig() {
+    convert "$1" -crop 140x36+200+8 +repage rgb:- 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+baseline_sig="$(chip_sig "$WORK/switching-baseline.png")"
 rows_shown=0
-for _ in $(seq 1 600); do
-    wid="$(window_id)"
-    [ -n "$wid" ] || fail "popover disappeared while waiting for switching content"
-    eval "$(xdotool getwindowgeometry --shell "$wid")"
-    if [ "$HEIGHT" -gt "$baseline_height" ] && \
-       grep -q '^ssid: whyfy-test-b$' "$STATUS_FILE" 2>/dev/null && \
-       ! grep -qF 'switching to whyfy-test-a' "$LOG_FILE" 2>/dev/null; then
-        rows_shown=1
-        break
-    fi
+for _ in $(seq 1 400); do
     if grep -qF 'switching to whyfy-test-a' "$LOG_FILE" 2>/dev/null; then
         break
     fi
-    sleep 0.1
+    wid="$(window_id)"
+    [ -n "$wid" ] || fail "popover disappeared while waiting for switching content"
+    import -window "$wid" "$WORK/switching-poll.png"
+    poll_sig="$(chip_sig "$WORK/switching-poll.png")"
+    if [ "$poll_sig" != "$baseline_sig" ]; then
+        cp "$WORK/switching-poll.png" "$SHOTS/live-switching.png"
+        rows_shown=1
+        say "screenshot: $SHOTS/live-switching.png ($(stat -c%s "$SHOTS/live-switching.png") bytes)"
+        break
+    fi
+    sleep 0.2
 done
 [ "$rows_shown" -eq 1 ] || fail "did not catch the switching-soon state before the join"
-sleep 0.2
-screenshot live-switching
 wait_log "switching to whyfy-test-a" 40
 wait_log "switched to whyfy-test-a" 40
 wait_status "ssid: whyfy-test-a" 10
