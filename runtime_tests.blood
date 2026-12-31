@@ -1,0 +1,751 @@
+namespace whyfy.app.runtime_tests
+
+struct FakeState {
+    loc: i32,
+    power: i32,
+    iface: str,
+    has_current: bool,
+    current_ssid: str,
+    current_rssi: i32,
+    pref_ok: bool,
+    pref_names: Vec<str>,
+    pref_calls: u64,
+    pref_switch_at: u64,
+    pref_next_ok: bool,
+    pref_next_names: Vec<str>,
+    scan_handle_seq: u64,
+    scan_status: i32,
+    scan_done_on_poll: u64,
+    scan_poll_calls: u64,
+    scan_entries: Vec<whyfy.platform.ScanEntry>,
+    scan_starts: u64,
+    scan_releases: u64,
+    join_handle_seq: u64,
+    join_starts: u64,
+    join_ssid: str,
+    login_status: i32,
+    logs: Vec<str>,
+    ui_json: str,
+    ui_updates: u64,
+    ui_open: bool,
+    clicks: Vec<u32>,
+    click_pos: u64,
+    pump_advance_ms: i64,
+}
+
+priv fn fake_state_new() -> FakeState {
+    FakeState {
+        loc: whyfy.platform.LOCATION_UNKNOWN,
+        power: 1i32,
+        iface: "wlan0",
+        has_current: false,
+        current_ssid: "",
+        current_rssi: 0i32,
+        pref_ok: true,
+        pref_names: Vec.new<str>(),
+        pref_calls: 0u64,
+        pref_switch_at: 0u64,
+        pref_next_ok: true,
+        pref_next_names: Vec.new<str>(),
+        scan_handle_seq: 0u64,
+        scan_status: 1i32,
+        scan_done_on_poll: 0u64,
+        scan_poll_calls: 0u64,
+        scan_entries: Vec.new<whyfy.platform.ScanEntry>(),
+        scan_starts: 0u64,
+        scan_releases: 0u64,
+        join_handle_seq: 0u64,
+        join_starts: 0u64,
+        join_ssid: "",
+        login_status: -1i32,
+        logs: Vec.new<str>(),
+        ui_json: "",
+        ui_updates: 0u64,
+        ui_open: false,
+        clicks: Vec.new<u32>(),
+        click_pos: 0u64,
+        pump_advance_ms: 0i64,
+    }
+}
+
+pub shareable service FakePlatformControl {
+    fn set_location(st: i32);
+    fn set_power(v: i32);
+    fn set_iface(name: str);
+    fn set_current(ssid: str, rssi: i32);
+    fn set_preferred(ok: bool, names: Vec<str>);
+    fn switch_preferred_after(call: u64, ok: bool, names: Vec<str>);
+    fn set_scan(status: i32, done_on_poll: u64, entries: Vec<whyfy.platform.ScanEntry>);
+    fn set_ui_open(open: bool);
+    fn set_clicks(clicks: Vec<u32>);
+    fn set_pump_advance_ms(ms: i64);
+    fn set_login_status(st: i32);
+    fn preferred_calls() -> u64;
+    fn scan_starts() -> u64;
+    fn scan_releases() -> u64;
+    fn scan_poll_calls() -> u64;
+    fn join_starts() -> u64;
+    fn join_ssid() -> str;
+    fn log_count() -> u64;
+    fn log_line(idx: u64) -> str;
+    fn log_contains(needle: str) -> bool;
+    fn ui_updates() -> u64;
+    fn last_ui_json() -> str;
+}
+
+pub layer FakePlatform: whyfy.platform.Platform, FakePlatformControl needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> =
+        std.sync.Shared.new_mutex<FakeState>(fake_state_new())
+
+    fn app_init() {}
+    fn ui_init() {}
+    fn ui_pump(_seconds: f64) {
+        let advance = std.sync.Shared.with_mutex(state, |mut st: FakeState| -> i64 {
+            st.pump_advance_ms
+        })
+        if advance > 0i64 {
+            std.sys.Clock.sleep(std.time.millis(advance))
+        }
+    }
+    fn ui_update(json: str) {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            st.ui_json = json.clone()
+            st.ui_updates += 1u64
+        })
+    }
+    fn ui_take_clicks() -> u32 {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> u32 {
+            if st.click_pos < st.clicks.len() {
+                let c = st.clicks[st.click_pos]
+                st.click_pos += 1u64
+                c
+            } else {
+                0u32
+            }
+        })
+    }
+    fn ui_is_open() -> bool {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> bool { st.ui_open })
+    }
+    fn location_init() {}
+    fn location_request() {}
+    fn location_status() -> i32 {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> i32 { st.loc })
+    }
+    fn power() -> i32 {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> i32 { st.power })
+    }
+    fn current_network(_with_details: bool) -> Option<whyfy.platform.CurrentInfo> {
+        let present = std.sync.Shared.with_mutex(state, |mut st: FakeState| -> bool { st.has_current })
+        if !present {
+            return .None
+        }
+        let ssid = ""
+        let rssi = 0i32
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            ssid = st.current_ssid.clone()
+            rssi = st.current_rssi
+        })
+        .Some(whyfy.platform.CurrentInfo {
+            ssid: ssid,
+            bssid: "",
+            rssi: rssi,
+            phy: 5i32,
+            security: 4i32,
+        })
+    }
+    fn iface_name() -> str {
+        let name = ""
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            name = st.iface.clone()
+        })
+        name
+    }
+    fn scan_start() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> u64 {
+            st.scan_starts += 1u64
+            st.scan_handle_seq += 1u64
+            st.scan_poll_calls = 0u64
+            st.scan_handle_seq
+        })
+    }
+    fn scan_poll(_handle: u64) -> i32 {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> i32 {
+            st.scan_poll_calls += 1u64
+            if st.scan_done_on_poll > 0u64 && st.scan_poll_calls < st.scan_done_on_poll {
+                0i32
+            } else {
+                st.scan_status
+            }
+        })
+    }
+    fn scan_results(_handle: u64) -> Vec<whyfy.platform.ScanEntry> {
+        let out: Vec<whyfy.platform.ScanEntry> = Vec.new<whyfy.platform.ScanEntry>()
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            for e in st.scan_entries {
+                out.push(whyfy.platform.ScanEntry {
+                    ssid: e.ssid.clone(),
+                    bssid: e.bssid.clone(),
+                    rssi: e.rssi,
+                    phy: e.phy,
+                    security: e.security,
+                })
+            }
+        })
+        out
+    }
+    fn scan_release(_handle: u64) {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            st.scan_releases += 1u64
+        })
+    }
+    fn join_start(ssid: str) -> u64 {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| -> u64 {
+            st.join_starts += 1u64
+            st.join_ssid = ssid.clone()
+            st.join_handle_seq += 1u64
+            st.join_handle_seq
+        })
+    }
+    fn join_poll(_handle: u64) -> i32 { 1i32 }
+    fn join_detail(_handle: u64) -> i32 { 0i32 }
+    fn join_release(_handle: u64) {}
+    fn preferred_networks() -> whyfy.platform.PreferredResult {
+        let result = whyfy.platform.PreferredResult { ok: false, names: Vec.new<str>() }
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            st.pref_calls += 1u64
+            if st.pref_switch_at > 0u64 && st.pref_calls >= st.pref_switch_at {
+                st.pref_ok = st.pref_next_ok
+                st.pref_names = Vec.new<str>()
+                for n in st.pref_next_names {
+                    st.pref_names.push(n.clone())
+                }
+                st.pref_switch_at = 0u64
+            }
+            result.ok = st.pref_ok
+            if st.pref_ok {
+                for n in st.pref_names {
+                    result.names.push(n.clone())
+                }
+            }
+        })
+        result
+    }
+    fn log_append(_path: str, line: str) {
+        std.sync.Shared.with_mutex(state, |mut st: FakeState| {
+            st.logs.push(line.clone())
+        })
+    }
+    fn open_logs(_path: str) -> i32 { 0i32 }
+    fn open_location_settings() -> i32 { 0i32 }
+    fn login_item_status() -> i32 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> i32 { s.login_status })
+    }
+    fn login_item_set(_on: bool) -> i32 { 0i32 }
+    fn single_instance() -> bool { true }
+    fn process_id() -> i32 { 42i32 }
+
+    fn set_location(st: i32) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.loc = st
+        })
+    }
+    fn set_power(v: i32) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.power = v
+        })
+    }
+    fn set_iface(name: str) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.iface = name.clone()
+        })
+    }
+    fn set_current(ssid: str, rssi: i32) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.has_current = ssid.len() > 0u64
+            s.current_ssid = ssid.clone()
+            s.current_rssi = rssi
+        })
+    }
+    fn set_preferred(ok: bool, names: Vec<str>) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.pref_ok = ok
+            s.pref_names = Vec.new<str>()
+            for n in names {
+                s.pref_names.push(n.clone())
+            }
+            s.pref_switch_at = 0u64
+        })
+    }
+    fn switch_preferred_after(call: u64, ok: bool, names: Vec<str>) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.pref_switch_at = call
+            s.pref_next_ok = ok
+            s.pref_next_names = Vec.new<str>()
+            for n in names {
+                s.pref_next_names.push(n.clone())
+            }
+        })
+    }
+    fn set_scan(status: i32, done_on_poll: u64, entries: Vec<whyfy.platform.ScanEntry>) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.scan_status = status
+            s.scan_done_on_poll = done_on_poll
+            s.scan_entries = Vec.new<whyfy.platform.ScanEntry>()
+            for e in entries {
+                s.scan_entries.push(whyfy.platform.ScanEntry {
+                    ssid: e.ssid.clone(),
+                    bssid: e.bssid.clone(),
+                    rssi: e.rssi,
+                    phy: e.phy,
+                    security: e.security,
+                })
+            }
+        })
+    }
+    fn set_ui_open(open: bool) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.ui_open = open
+        })
+    }
+    fn set_clicks(clicks: Vec<u32>) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.clicks = Vec.new<u32>()
+            for c in clicks {
+                s.clicks.push(c)
+            }
+            s.click_pos = 0u64
+        })
+    }
+    fn set_pump_advance_ms(ms: i64) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.pump_advance_ms = ms
+        })
+    }
+    fn set_login_status(st: i32) {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            s.login_status = st
+        })
+    }
+    fn preferred_calls() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.pref_calls })
+    }
+    fn scan_starts() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.scan_starts })
+    }
+    fn scan_releases() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.scan_releases })
+    }
+    fn scan_poll_calls() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.scan_poll_calls })
+    }
+    fn join_starts() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.join_starts })
+    }
+    fn join_ssid() -> str {
+        let out = ""
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            out = s.join_ssid.clone()
+        })
+        out
+    }
+    fn log_count() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.logs.len() })
+    }
+    fn log_line(idx: u64) -> str {
+        let out = ""
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            if idx < s.logs.len() {
+                out = s.logs[idx].clone()
+            }
+        })
+        out
+    }
+    fn log_contains(needle: str) -> bool {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> bool {
+            for line in s.logs {
+                if line.contains(needle) {
+                    return true
+                }
+            }
+            false
+        })
+    }
+    fn ui_updates() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> u64 { s.ui_updates })
+    }
+    fn last_ui_json() -> str {
+        let out = ""
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| {
+            out = s.ui_json.clone()
+        })
+        out
+    }
+}
+
+priv fn test_paths() -> whyfy.paths.Paths {
+    whyfy.paths.Paths {
+        config: "/whyfy/config.json",
+        support_dir: "/whyfy",
+        log_dir: "/whyfy/logs",
+        log_path: "/whyfy/whyfy.log",
+        status_path: "/whyfy/status.txt",
+        scan_request: "/whyfy/scan.request",
+        scan_result: "/whyfy/scan.result.json",
+    }
+}
+
+priv fn test_runtime(os: std.os.Os) -> whyfy.app.Runtime {
+    whyfy.app.Runtime.new_for_os(whyfy.config.Config.defaults(), test_paths(), os)
+}
+
+priv fn entry(ssid: str, rssi: i32) -> whyfy.platform.ScanEntry {
+    whyfy.platform.ScanEntry {
+        ssid: ssid.clone(),
+        bssid: "",
+        rssi: rssi,
+        phy: 5i32,
+        security: 4i32,
+    }
+}
+
+priv fn vec_names(names: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for n in names {
+        out.push(n.clone())
+    }
+    out
+}
+
+priv fn vec_entries(entries: [whyfy.platform.ScanEntry]) -> Vec<whyfy.platform.ScanEntry> {
+    let out: Vec<whyfy.platform.ScanEntry> = Vec.new<whyfy.platform.ScanEntry>()
+    for e in entries {
+        out.push(whyfy.platform.ScanEntry {
+            ssid: e.ssid.clone(),
+            bssid: e.bssid.clone(),
+            rssi: e.rssi,
+            phy: e.phy,
+            security: e.security,
+        })
+    }
+    out
+}
+
+priv fn read_result() -> Option<whyfy.protocol.ScanResult> needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists("/whyfy/scan.result.json")? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return .None
+    }
+    let text: str = try { std.sys.Fs.read_text("/whyfy/scan.result.json")? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    if text.len() == 0u64 {
+        return .None
+    }
+    match try { std.json.decode<whyfy.protocol.ScanResult>(text)? } {
+        .Ok(r) => .Some(r),
+        .Err(_) => .None,
+    }
+}
+
+priv fn clicks_wait_quit(quiet: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new<u32>()
+    let i: u64 = 0u64
+    while i < quiet {
+        out.push(0u32)
+        i += 1u64
+    }
+    out.push(whyfy.platform.CLICK_QUIT)
+    out
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn expect_result() -> whyfy.protocol.ScanResult needs { std.sys.Fs } {
+    match read_result() {
+        .Some(r) => r,
+        .None => {
+            assert 1i32 == 2i32
+            whyfy.protocol.ScanResult { token: "", ok: false, error: "", networks: Vec.new<whyfy.protocol.ScanNet>() }
+        },
+    }
+}
+
+test "runtime starting UI and status are used only during Linux/Windows grace" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        let r = test_runtime(.Linux)
+        let snap = r.build_snapshot(5_000u64)
+        assert snap.contains("permission: starting")
+        assert snap.contains("not connected (location permission starting)")
+        let ui = r.build_ui_model(5_000u64)
+        assert ui.mode == "live"
+        assert ui.chip == "Starting"
+        assert ui.ssid == "Starting…"
+        assert ui.rows.len() == 1u64
+        assert ui.rows[0].ssid == "Loading saved networks…"
+        assert !ui.auto_on
+        assert ui.auto_caption == "Paused until startup finishes"
+
+        let rw = test_runtime(.Windows)
+        let snap_w = rw.build_snapshot(5_000u64)
+        assert snap_w.contains("permission: starting")
+        let ui_w = rw.build_ui_model(5_000u64)
+        assert ui_w.mode == "live"
+        assert ui_w.chip == "Starting"
+
+        // Long unknown falls back to today's permission text and view.
+        let late = 100_000u64
+        let snap_late = r.build_snapshot(late)
+        assert snap_late.contains("permission: unknown")
+        assert snap_late.contains("not connected (location permission unknown)")
+        let ui_late = r.build_ui_model(late)
+        assert ui_late.mode == "permission"
+        assert ui_late.permission_title == "Location access is needed"
+
+        // Real denial shows the denial view immediately.
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_DENIED)
+        r.update_location(6_000u64)
+        let ui_denied = r.build_ui_model(6_000u64)
+        assert ui_denied.mode == "permission"
+        assert ui_denied.permission_title == "Location access is off"
+        assert r.build_snapshot(6_000u64).contains("permission: denied")
+
+        // macOS keeps the old unknown text and permission view from the start.
+        let rm = test_runtime(.MacOs)
+        assert rm.build_snapshot(5_000u64).contains("permission: unknown")
+        let ui_mac = rm.build_ui_model(5_000u64)
+        assert ui_mac.mode == "permission"
+        assert ui_mac.permission_title == "Location access is needed"
+    }
+}
+
+test "CLI request during startup waits, leaves the next unread, and holds each refusal" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        let r = test_runtime(.Linux)
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_UNKNOWN)
+        std.sys.write_text("/whyfy/scan.request", "tok-1")?
+        r.poll_scan_request(1_000u64)
+        assert !file_exists("/whyfy/scan.result.json")
+        assert !file_exists("/whyfy/scan.request")
+
+        std.sys.write_text("/whyfy/scan.request", "tok-2")?
+        r.poll_scan_request(2_000u64)
+        assert file_exists("/whyfy/scan.request")
+        assert std.sys.Fs.read_text("/whyfy/scan.request")? == "tok-2"
+        assert !file_exists("/whyfy/scan.result.json")
+
+        r.poll_scan_request(whyfy.app.STARTUP_GRACE_MS)
+        assert !file_exists("/whyfy/scan.result.json")
+        assert file_exists("/whyfy/scan.request")
+        r.update_pending_cli_scan(whyfy.app.STARTUP_GRACE_MS - 1u64)
+        assert !file_exists("/whyfy/scan.result.json")
+        r.update_pending_cli_scan(whyfy.app.STARTUP_GRACE_MS)
+        let first = expect_result()
+        assert first.token == "tok-1"
+        assert !first.ok
+        assert first.error == "location permission is not granted"
+
+        // The next request stays unread until the first answer was held long enough.
+        assert file_exists("/whyfy/scan.request")
+        r.poll_scan_request(whyfy.app.STARTUP_GRACE_MS + 100u64)
+        assert file_exists("/whyfy/scan.request")
+        assert expect_result().token == "tok-1"
+
+        r.poll_scan_request(whyfy.app.STARTUP_GRACE_MS + whyfy.app.CLI_RESULT_HOLD_MS)
+        assert !file_exists("/whyfy/scan.request")
+        let second = expect_result()
+        assert second.token == "tok-2"
+        assert !second.ok
+        assert second.error == "location permission is not granted"
+    }
+}
+
+test "a queued request stays unread while a CLI scan is running" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        let r = test_runtime(.Windows)
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_power(1i32)
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        FakePlatformControl.set_scan(0i32, 0u64, vec_entries([]))
+        r.update_location(1_000u64)
+        r.sync_wifi(1_000u64)
+        std.sys.write_text("/whyfy/scan.request", "tok-a")?
+        r.poll_scan_request(1_000u64)
+        r.schedule(1_000u64)
+        assert FakePlatformControl.scan_starts() == 1u64
+
+        std.sys.write_text("/whyfy/scan.request", "tok-b")?
+        r.poll_scan_request(1_100u64)
+        assert file_exists("/whyfy/scan.request")
+        assert std.sys.Fs.read_text("/whyfy/scan.request")? == "tok-b"
+
+        FakePlatformControl.set_scan(1i32, 0u64, vec_entries([]))
+        r.poll_job(1_200u64)
+        assert FakePlatformControl.scan_releases() == 1u64
+        let done_a = expect_result()
+        assert done_a.token == "tok-a"
+        assert done_a.ok
+
+        r.poll_scan_request(1_300u64)
+        assert file_exists("/whyfy/scan.request")
+        assert expect_result().token == "tok-a"
+        r.poll_scan_request(1_200u64 + whyfy.app.CLI_RESULT_HOLD_MS)
+        assert !file_exists("/whyfy/scan.request")
+        assert expect_result().token == "tok-a"
+    }
+}
+
+test "loop refuses a waiting CLI request after startup grace expires" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_UNKNOWN)
+        FakePlatformControl.set_pump_advance_ms(1_000i64)
+        FakePlatformControl.set_clicks(clicks_wait_quit(10u64))
+        std.sys.Clock.Test.advance(std.time.millis(500_000i64))
+        std.sys.write_text("/whyfy/scan.request", "wait-tok")?
+        let r = test_runtime(.Linux)
+        assert r.loop_until_quit() == 0u8
+        let result = expect_result()
+        assert result.token == "wait-tok"
+        assert !result.ok
+        assert result.error == "location permission is not granted"
+        assert FakePlatformControl.log_contains("CLI scan request refused: location permission is not granted")
+    }
+}
+
+test "loop answers a waiting CLI request when quitting" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_UNKNOWN)
+        FakePlatformControl.set_pump_advance_ms(1_000i64)
+        FakePlatformControl.set_clicks(clicks_wait_quit(1u64))
+        std.sys.Clock.Test.advance(std.time.millis(500_000i64))
+        std.sys.write_text("/whyfy/scan.request", "quit-tok")?
+        let r = test_runtime(.Linux)
+        assert r.loop_until_quit() == 0u8
+        let result = expect_result()
+        assert result.token == "quit-tok"
+        assert !result.ok
+        assert result.error == "Whyfy is quitting"
+        assert !file_exists("/whyfy/scan.request")
+        assert FakePlatformControl.log_contains("CLI scan request cancelled: Whyfy is quitting")
+    }
+}
+
+test "saved refresh failures back off and repeated states do not log again" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        let r = test_runtime(.Linux)
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_power(1i32)
+        FakePlatformControl.set_preferred(false, vec_names([]))
+        r.update_location(1_000u64)
+        assert FakePlatformControl.preferred_calls() == 1u64
+        assert FakePlatformControl.log_contains("could not read saved networks; keeping 0 previously loaded")
+        let logs_after_failure = FakePlatformControl.log_count()
+
+        r.update_saved(2_999u64)
+        assert FakePlatformControl.preferred_calls() == 1u64
+        r.update_saved(3_000u64)
+        assert FakePlatformControl.preferred_calls() == 2u64
+        assert FakePlatformControl.log_count() == logs_after_failure
+        r.update_saved(6_999u64)
+        assert FakePlatformControl.preferred_calls() == 2u64
+        r.update_saved(7_000u64)
+        assert FakePlatformControl.preferred_calls() == 3u64
+        assert FakePlatformControl.log_count() == logs_after_failure
+
+        FakePlatformControl.set_preferred(true, vec_names(["Home"]))
+        r.update_saved(15_000u64)
+        assert FakePlatformControl.preferred_calls() == 4u64
+        assert FakePlatformControl.log_contains("loaded 1 saved networks")
+        let logs_after_recovery = FakePlatformControl.log_count()
+        r.update_saved(74_999u64)
+        assert FakePlatformControl.preferred_calls() == 4u64
+        r.update_saved(75_000u64)
+        assert FakePlatformControl.preferred_calls() == 5u64
+        assert FakePlatformControl.log_count() == logs_after_recovery
+    }
+}
+
+test "loop refreshes due saved networks" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_power(1i32)
+        FakePlatformControl.set_preferred(true, vec_names(["Old"]))
+        FakePlatformControl.switch_preferred_after(2u64, true, vec_names(["New"]))
+        FakePlatformControl.set_pump_advance_ms(60_000i64)
+        FakePlatformControl.set_clicks(clicks_wait_quit(2u64))
+        std.sys.Clock.Test.advance(std.time.millis(500_000i64))
+        let r = test_runtime(.Linux)
+        assert r.loop_until_quit() == 0u8
+        assert FakePlatformControl.preferred_calls() == 2u64
+    }
+}
+
+test "due saved refresh happens before a finished scan is judged" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_power(1i32)
+        FakePlatformControl.set_preferred(true, vec_names(["Old"]))
+        FakePlatformControl.switch_preferred_after(2u64, true, vec_names(["New"]))
+        FakePlatformControl.set_scan(1i32, 0u64, vec_entries([entry("Old", -40i32)]))
+        FakePlatformControl.set_pump_advance_ms(60_000i64)
+        FakePlatformControl.set_clicks(clicks_wait_quit(2u64))
+        std.sys.Clock.Test.advance(std.time.millis(500_000i64))
+        let r = test_runtime(.Linux)
+        assert r.loop_until_quit() == 0u8
+        assert FakePlatformControl.preferred_calls() == 2u64
+        assert FakePlatformControl.scan_starts() >= 1u64
+        assert FakePlatformControl.scan_poll_calls() >= 1u64
+        assert FakePlatformControl.scan_releases() >= 1u64
+        assert FakePlatformControl.join_starts() == 0u64
+    }
+}
+
+test "Linux/Windows startup ignores the Auto click until authorization" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        let r = test_runtime(.Linux)
+        r.handle_clicks(whyfy.platform.CLICK_AUTO, 1_000u64)
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        r.update_location(2_000u64)
+        let ui = r.build_ui_model(2_000u64)
+        assert ui.auto_on
+        r.handle_clicks(whyfy.platform.CLICK_AUTO, 20_000u64)
+        let ui_later = r.build_ui_model(20_000u64)
+        assert !ui_later.auto_on
+    }
+}
+
+test "loop renders and answers a quitting CLI request with a clock start" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        // Keep the UI closed so the idle loop can be driven by the fake clock.
+        FakePlatformControl.set_ui_open(false)
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_UNKNOWN)
+        FakePlatformControl.set_pump_advance_ms(500i64)
+        FakePlatformControl.set_login_status(whyfy.platform.LOGIN_ENABLED)
+        FakePlatformControl.set_clicks(clicks_wait_quit(1u64))
+        std.sys.Clock.Test.advance(std.time.millis(500_000i64))
+        let r = test_runtime(.Windows)
+        assert r.loop_until_quit() == 0u8
+        assert FakePlatformControl.ui_updates() >= 1u64
+        assert FakePlatformControl.last_ui_json().contains(r#""chip":"Starting""#)
+        assert FakePlatformControl.last_ui_json().contains(r#""login_on":true"#)
+        assert FakePlatformControl.log_contains("whyfy stopped")
+    }
+}

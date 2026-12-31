@@ -11,6 +11,7 @@ WORK="$(mktemp -d /tmp/whyfy-real-XXXXXX)"
 NM_PID=""
 HOSTAPD_A_PID=""
 HOSTAPD_B_PID=""
+HOSTAPD_C_PID=""
 
 cleanup() {
     if [ -f "$WORK/hostapd-a.pid" ]; then
@@ -18,6 +19,9 @@ cleanup() {
     fi
     if [ -f "$WORK/hostapd-b.pid" ]; then
         kill "$(cat "$WORK/hostapd-b.pid")" 2>/dev/null || true
+    fi
+    if [ -f "$WORK/hostapd-c.pid" ]; then
+        kill "$(cat "$WORK/hostapd-c.pid")" 2>/dev/null || true
     fi
     if [ -n "$NM_PID" ] && kill -0 "$NM_PID" 2>/dev/null; then
         kill "$NM_PID" 2>/dev/null || true
@@ -74,15 +78,16 @@ mapfile -t WLANS < <(
         fi
     done | sort -V
 )
-if [ "${#WLANS[@]}" -lt 3 ]; then
-    echo "FAIL: expected at least 3 hwsim wlan interfaces, got: ${WLANS[*]:-none}" >&2
+if [ "${#WLANS[@]}" -lt 4 ]; then
+    echo "FAIL: expected at least 4 hwsim wlan interfaces, got: ${WLANS[*]:-none}" >&2
     iw dev >&2 || true
     exit 1
 fi
 AP_A="${WLANS[0]}"
 AP_B="${WLANS[1]}"
-CLIENT="${WLANS[2]}"
-echo "interfaces: AP_A=$AP_A AP_B=$AP_B CLIENT=$CLIENT"
+AP_C="${WLANS[2]}"
+CLIENT="${WLANS[3]}"
+echo "interfaces: AP_A=$AP_A AP_B=$AP_B AP_C=$AP_C CLIENT=$CLIENT"
 
 systemctl stop NetworkManager.service wpa_supplicant.service 2>/dev/null || true
 pkill -x NetworkManager 2>/dev/null || true
@@ -127,10 +132,29 @@ ignore_broadcast_ssid=0
 disassoc_low_ack=0
 skip_inactivity_poll=1
 EOF
-mkdir -p /run/whyfy-hostapd-a /run/whyfy-hostapd-b
+cat > "$WORK/hostapd-c.conf" <<EOF
+interface=${AP_C}
+driver=nl80211
+ctrl_interface=/run/whyfy-hostapd-c
+ssid=whyfy-test-c
+hw_mode=g
+channel=11
+country_code=US
+ieee80211n=0
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=whyfy-test-pass-c
+auth_algs=1
+ignore_broadcast_ssid=0
+disassoc_low_ack=0
+skip_inactivity_poll=1
+EOF
+mkdir -p /run/whyfy-hostapd-a /run/whyfy-hostapd-b /run/whyfy-hostapd-c
 
 hostapd -B -P "$WORK/hostapd-a.pid" "$WORK/hostapd-a.conf" > "$WORK/hostapd-a.log" 2>&1
 hostapd -B -P "$WORK/hostapd-b.pid" "$WORK/hostapd-b.conf" > "$WORK/hostapd-b.log" 2>&1
+hostapd -B -P "$WORK/hostapd-c.pid" "$WORK/hostapd-c.conf" > "$WORK/hostapd-c.log" 2>&1
 sleep 2
 if [ ! -f "$WORK/hostapd-a.pid" ] || ! kill -0 "$(cat "$WORK/hostapd-a.pid")" 2>/dev/null; then
     echo "FAIL: hostapd A did not start" >&2
@@ -142,7 +166,12 @@ if [ ! -f "$WORK/hostapd-b.pid" ] || ! kill -0 "$(cat "$WORK/hostapd-b.pid")" 2>
     cat "$WORK/hostapd-b.log" >&2 || true
     exit 1
 fi
-echo "hostapd A/B started on $AP_A/$AP_B"
+if [ ! -f "$WORK/hostapd-c.pid" ] || ! kill -0 "$(cat "$WORK/hostapd-c.pid")" 2>/dev/null; then
+    echo "FAIL: hostapd C did not start" >&2
+    cat "$WORK/hostapd-c.log" >&2 || true
+    exit 1
+fi
+echo "hostapd A/B/C started on $AP_A/$AP_B/$AP_C"
 
 # Set distinct simulated receive levels per AP radio. mac80211_hwsim reports
 # rx_status.signal = radio rx_rssi + interface txpower.
@@ -151,19 +180,21 @@ if [ ! -d /sys/kernel/debug/ieee80211 ]; then
 fi
 PHY_A="$(basename "$(readlink -f "/sys/class/net/${AP_A}/phy80211")")"
 PHY_B="$(basename "$(readlink -f "/sys/class/net/${AP_B}/phy80211")")"
+PHY_C="$(basename "$(readlink -f "/sys/class/net/${AP_C}/phy80211")")"
 RX_A="/sys/kernel/debug/ieee80211/${PHY_A}/hwsim/rx_rssi"
 RX_B="/sys/kernel/debug/ieee80211/${PHY_B}/hwsim/rx_rssi"
-if [ -w "$RX_A" ] && [ -w "$RX_B" ]; then
+RX_C="/sys/kernel/debug/ieee80211/${PHY_C}/hwsim/rx_rssi"
+if [ -w "$RX_A" ] && [ -w "$RX_B" ] && [ -w "$RX_C" ]; then
     # hwsim's debugfs parser reads an unsigned 64-bit value and casts to int.
-    python3 - "$RX_A" -70 "$RX_B" -95 <<'PY'
+    python3 - "$RX_A" -70 "$RX_B" -95 "$RX_C" -85 <<'PY'
 import sys
 for path, value in zip(sys.argv[1::2], sys.argv[2::2]):
     with open(path, "w", encoding="ascii") as f:
         f.write(str(int(value) % (1 << 64)))
 PY
-    echo "hwsim rx_rssi: A=-70 B=-95 ($RX_A, $RX_B)"
+    echo "hwsim rx_rssi: A=-70 B=-95 C=-85 ($RX_A, $RX_B, $RX_C)"
 else
-    echo "FAIL: hwsim rx_rssi debugfs not writable ($RX_A, $RX_B)" >&2
+    echo "FAIL: hwsim rx_rssi debugfs not writable ($RX_A, $RX_B, $RX_C)" >&2
     ls -l "/sys/kernel/debug/ieee80211/${PHY_A}/hwsim/" >&2 || true
     exit 1
 fi
@@ -175,7 +206,7 @@ plugins=keyfile
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
 [keyfile]
-unmanaged-devices=interface-name:${AP_A};interface-name:${AP_B}
+unmanaged-devices=interface-name:${AP_A};interface-name:${AP_B};interface-name:${AP_C}
 EOF
 mkdir -p /run/NetworkManager /var/lib/NetworkManager
 systemctl unmask NetworkManager.service 2>/dev/null || true
@@ -217,7 +248,7 @@ if [ "$client_ready" -ne 1 ]; then
     exit 1
 fi
 
-for name in "Profile One" "Profile Two" "Profile Missing"; do
+for name in "Profile One" "Profile Two" "Profile Three" "Profile Missing"; do
     nmcli connection delete "$name" >/dev/null 2>&1 || true
 done
 nmcli connection add type wifi ifname "$CLIENT" con-name "Profile One" ssid "whyfy-test-a" \
@@ -228,11 +259,22 @@ nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Two" ssid "why
     wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-b" \
     ipv4.method manual ipv4.addresses 10.43.1.2/24 ipv6.method disabled \
     connection.autoconnect no >/dev/null
+nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Three" ssid "whyfy-test-c" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-c" \
+    ipv4.method manual ipv4.addresses 10.43.3.2/24 ipv6.method disabled \
+    connection.autoconnect no >/dev/null
 nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Missing" ssid "whyfy-test-missing" \
     wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-m" \
     ipv4.method manual ipv4.addresses 10.43.2.2/24 ipv6.method disabled \
     connection.autoconnect no >/dev/null
-echo "saved NetworkManager profiles: Profile One / Profile Two / Profile Missing"
+for i in 1 2 3 4 5 6 7 8; do
+    nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Extra $i" \
+        ssid "whyfy-extra-$i" \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-x" \
+        ipv4.method manual ipv4.addresses "10.44.$i.2/24" ipv6.method disabled \
+        connection.autoconnect no >/dev/null
+done
+echo "saved NetworkManager profiles: 12 (Profiles One/Two/Three/Missing and Extra 1..8)"
 
 sleep 2
 "$PROBE_BIN" snapshot > "$WORK/snap.txt"
@@ -240,10 +282,12 @@ expect_line "$WORK/snap.txt" "location=4"
 expect_line "$WORK/snap.txt" "power=1"
 expect_line "$WORK/snap.txt" "iface.result=${#CLIENT}"
 expect_line "$WORK/snap.txt" "iface=${CLIENT}"
-expect_line "$WORK/snap.txt" "preferred.result=3"
+expect_line "$WORK/snap.txt" "preferred.result=12"
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-a$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-b$'
+expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-c$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-missing$'
+expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-extra-8$'
 grep '^preferred' "$WORK/snap.txt"
 if grep -q 'Profile' "$WORK/snap.txt"; then
     echo "FAIL: saved networks returned connection profile names" >&2
@@ -252,9 +296,10 @@ if grep -q 'Profile' "$WORK/snap.txt"; then
 fi
 expect_line "$WORK/snap.txt" "current.result=0"
 expect_line "$WORK/snap.txt" "scan.result=1"
-expect_line "$WORK/snap.txt" "scan.count=2"
+expect_line "$WORK/snap.txt" "scan.count=3"
 expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.ssid=whyfy-test-a$'
 expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.ssid=whyfy-test-b$'
+expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.ssid=whyfy-test-c$'
 expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.security=4$'
 expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.phy=3$'
 python3 - "$WORK/snap.txt" <<'PY'
@@ -267,17 +312,19 @@ for line in text:
     left, value = line.split("=", 1)
     idx, key = left[5:].split("].", 1)
     entries.setdefault(idx, {})[key] = value
-assert len(entries) == 2, entries
+assert len(entries) == 3, entries
 by_ssid = {e.get("ssid"): e for e in entries.values()}
-assert set(by_ssid) == {"whyfy-test-a", "whyfy-test-b"}, by_ssid
-for ssid in ("whyfy-test-a", "whyfy-test-b"):
+assert set(by_ssid) == {"whyfy-test-a", "whyfy-test-b", "whyfy-test-c"}, by_ssid
+for ssid in ("whyfy-test-a", "whyfy-test-b", "whyfy-test-c"):
     e = by_ssid[ssid]
     assert e["rssi"].startswith("-") and e["rssi"] != "0", e
     assert len(e["bssid"]) == 17 and e["bssid"].count(":") == 5, e
 a_rssi = int(by_ssid["whyfy-test-a"]["rssi"])
 b_rssi = int(by_ssid["whyfy-test-b"]["rssi"])
+c_rssi = int(by_ssid["whyfy-test-c"]["rssi"])
 assert a_rssi - b_rssi >= 10, (a_rssi, b_rssi)
-print("scan dBm: A=%d B=%d" % (a_rssi, b_rssi))
+assert b_rssi < c_rssi < a_rssi, (a_rssi, b_rssi, c_rssi)
+print("scan dBm: A=%d B=%d C=%d" % (a_rssi, b_rssi, c_rssi))
 PY
 
 echo "-- failed join to saved network not in scan (-12)"
@@ -331,6 +378,104 @@ expect_regex "$WORK/current.txt" '^current\.bssid=([0-9a-fA-F]{2}:){5}[0-9a-fA-F
 expect_line "$WORK/current.txt" "current.phy=3"
 expect_line "$WORK/current.txt" "current.security=4"
 
+echo "-- idle connected cost on simulated radios (12 saved profiles, steady 60 s window)"
+rm -f "$WORK/idle.ready"
+"$PROBE_BIN" idle 70 "$WORK/idle.ready" > "$WORK/idle.txt" &
+IDLE_PID=$!
+for _ in $(seq 1 100); do
+    [ -f "$WORK/idle.ready" ] && break
+    sleep 0.05
+done
+test -f "$WORK/idle.ready"
+sleep 5
+dbus-monitor --system "type='method_call',destination='org.freedesktop.NetworkManager'" \
+    > "$WORK/nm_calls.txt" 2> "$WORK/nm_calls.err" &
+MON_PID=$!
+sleep 60
+kill "$MON_PID" 2>/dev/null || true
+wait "$MON_PID" 2>/dev/null || true
+wait "$IDLE_PID"
+cat "$WORK/idle.txt"
+python3 - "$WORK/nm_calls.txt" <<'PY'
+import collections
+import re
+import sys
+lines = [l for l in open(sys.argv[1], encoding="utf-8", errors="replace")
+         if l.startswith("method call ")]
+first = None
+members = collections.Counter()
+sites = collections.Counter()
+times = []
+for line in lines:
+    m = re.search(r"time=([0-9.]+)", line)
+    t = float(m.group(1)) if m else 0.0
+    if first is None:
+        first = t
+    times.append(t - first)
+    mem = re.search(r"member=([^; ]+)", line)
+    members[mem.group(1) if mem else "?"] += 1
+    ifc = re.search(r"interface=([^; ]+)", line)
+    path = re.search(r"path=([^; ]+)", line)
+    sites[(ifc.group(1) if ifc else "?", path.group(1) if path else "?")] += 1
+for k, v in members.most_common():
+    print("radios.idle.member=%s:%d" % (k, v))
+print("radios.idle.call_times_s=" + ",".join("%.1f" % t for t in times))
+for combo, count in sites.most_common():
+    print("radios.idle.call_site=%d %s %s" % (count, combo[0], combo[1]))
+PY
+radios_calls=$(grep -c '^method call ' "$WORK/nm_calls.txt" || true)
+radios_limit=60
+awk -v c="$radios_calls" -v lim="$radios_limit" 'BEGIN { printf "radios.idle.calls=%d\nradios.idle.calls_per_s=%.2f\nradios.idle.limit=%d\n", c, c / 60.0, lim }'
+radios_cpu_ms=$(sed -n 's/^idle\.cpu_ms=//p' "$WORK/idle.txt")
+radios_idle_sec=$(sed -n 's/^idle\.seconds=//p' "$WORK/idle.txt")
+echo "radios.idle.cpu_ms=$radios_cpu_ms"
+awk -v c="$radios_cpu_ms" -v s="$radios_idle_sec" 'BEGIN { if (s > 0) printf "radios.idle.cpu_ms_per_10s=%.1f\n", c * 10.0 / s }'
+if [ "$radios_calls" -lt 10 ]; then
+    echo "FAIL: radios.idle.calls=$radios_calls is below 10; dbus-monitor missed expected state refresh calls" >&2
+    exit 1
+fi
+if [ "$radios_calls" -gt "$radios_limit" ]; then
+    echo "FAIL: radios.idle.calls=$radios_calls exceeds limit $radios_limit over 60 s" >&2
+    exit 1
+fi
+
+echo "-- change detection on simulated radios: current network"
+rm -f "$WORK/trigger-current"
+"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-a 6000 > "$WORK/detect_current.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/detect_current.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-current"
+nmcli connection up "Profile One" >/dev/null
+wait "$DPID"
+cat "$WORK/detect_current.txt"
+expect_line "$WORK/detect_current.txt" "detect.current_ok=1"
+expect_line "$WORK/detect_current.txt" "detect.current_ssid=whyfy-test-a"
+radios_detect_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/detect_current.txt")
+echo "radios.detect.current_ms=$radios_detect_ms"
+test "$radios_detect_ms" -lt 6000
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_b.txt"
+expect_line "$WORK/jback_b.txt" "join.ssid.result=1"
+
+echo "-- change detection on simulated radios: saved connection removed"
+rm -f "$WORK/trigger-saved"
+"$PROBE_BIN" detect-saved "$WORK/trigger-saved" whyfy-extra-8 0 5000 > "$WORK/detect_remove.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.saved_ready=1$' "$WORK/detect_remove.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-saved"
+nmcli connection delete "Profile Extra 8" >/dev/null
+wait "$DPID"
+cat "$WORK/detect_remove.txt"
+expect_line "$WORK/detect_remove.txt" "detect.saved_ok=1"
+radios_saved_ms=$(sed -n 's/^detect\.saved_ms=//p' "$WORK/detect_remove.txt")
+echo "radios.detect.saved_ms=$radios_saved_ms"
+test "$radios_saved_ms" -lt 5000
+
 echo "-- current network across one scan while connected to B"
 "$PROBE_BIN" scan-watch > "$WORK/watch.txt"
 cat "$WORK/watch.txt"
@@ -355,8 +500,60 @@ expect_regex "$WORK/jroll.txt" '^join\.ssid\.result=-(12|14|23|24)$'
 cat "$WORK/current_rollback.txt"
 expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
+
+echo "-- join preempted by user picking whyfy-test-c stops at once and does not roll back"
+# Keep Profile One's wrong password so the join to whyfy-test-a stays pending
+# while the user selects Profile Three (whyfy-test-c).
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jtakeover.txt" &
+JOIN_PID=$!
+seen=0
+for _ in $(seq 1 100); do
+    if nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | grep -q '^Profile One:'; then
+        seen=1
+        break
+    fi
+    if ! kill -0 "$JOIN_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if [ "$seen" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-a did not reach activating state" >&2
+    dump_net_state
+    exit 1
+fi
+echo "takeover.from=whyfy-test-b"
+echo "takeover.join=whyfy-test-a"
+echo "takeover.user=whyfy-test-c"
+taken_ms0=$(date +%s%3N)
+nmcli connection up "Profile Three" >/dev/null
+wait "$JOIN_PID"
+taken_ms=$(( $(date +%s%3N) - taken_ms0 ))
+cat "$WORK/jtakeover.txt"
+echo "takeover.join_ms=$taken_ms"
+expect_line "$WORK/jtakeover.txt" "join.ssid.result=-24"
+test "$taken_ms" -lt 6000
+current_c=0
+for _ in $(seq 1 50); do
+    "$PROBE_BIN" current > "$WORK/current_takeover.txt"
+    if grep -qxF 'current.ssid=whyfy-test-c' "$WORK/current_takeover.txt"; then
+        current_c=1
+        break
+    fi
+    sleep 0.2
+done
+cat "$WORK/current_takeover.txt"
+if [ "$current_c" -ne 1 ]; then
+    echo "FAIL: user's whyfy-test-c connection was overridden" >&2
+    dump_net_state
+    exit 1
+fi
+echo "takeover.kept=whyfy-test-c"
 nmcli connection modify "Profile One" wifi-sec.psk "whyfy-test-pass-a"
 sleep 0.5
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback.txt"
+cat "$WORK/jback.txt"
+expect_line "$WORK/jback.txt" "join.ssid.result=1"
 
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a

@@ -167,151 +167,231 @@ pub fn phy_label(code: i32) -> str {
     }
 }
 
+// MARK: - Mockable platform service
+
+/// High-level platform operations used by the app. Tests provide a fake layer;
+/// production uses `Platform.Live`, which forwards to the native `Sys` bridge.
+pub service Platform {
+    fn app_init();
+    fn ui_init();
+    fn ui_pump(seconds: f64);
+    fn ui_update(json: str);
+    fn ui_take_clicks() -> u32;
+    fn ui_is_open() -> bool;
+
+    fn location_init();
+    fn location_request();
+    fn location_status() -> i32;
+
+    fn power() -> i32;
+    fn current_network(with_details: bool) -> Option<CurrentInfo>;
+    fn iface_name() -> str;
+
+    fn scan_start() -> u64;
+    fn scan_poll(handle: u64) -> i32;
+    fn scan_results(handle: u64) -> Vec<ScanEntry>;
+    fn scan_release(handle: u64);
+
+    fn join_start(ssid: str) -> u64;
+    fn join_poll(handle: u64) -> i32;
+    fn join_detail(handle: u64) -> i32;
+    fn join_release(handle: u64);
+
+    fn preferred_networks() -> PreferredResult;
+
+    fn log_append(path: str, line: str);
+    fn open_logs(path: str) -> i32;
+    fn open_location_settings() -> i32;
+
+    fn login_item_status() -> i32;
+    fn login_item_set(on: bool) -> i32;
+
+    fn single_instance() -> bool;
+    fn process_id() -> i32;
+}
+
+pub layer Platform.Live: Platform needs { Sys } {
+    fn app_init() { Sys.app_init() }
+    fn ui_init() { Sys.ui_init() }
+    fn ui_pump(seconds: f64) { Sys.ui_pump(seconds) }
+    fn ui_update(json: str) { Sys.ui_update(json) }
+    fn ui_take_clicks() -> u32 { Sys.ui_take_clicks() }
+    fn ui_is_open() -> bool { Sys.ui_is_open() != 0i32 }
+
+    fn location_init() { Sys.location_init() }
+    fn location_request() { Sys.location_request() }
+    fn location_status() -> i32 { Sys.location_status() }
+
+    fn power() -> i32 { Sys.wifi_power() }
+    fn join_poll(handle: u64) -> i32 { Sys.join_poll(handle) }
+    fn join_detail(handle: u64) -> i32 { Sys.join_detail(handle) }
+    fn join_release(handle: u64) { Sys.join_release(handle) }
+    fn log_append(path: str, line: str) { Sys.log_append(path, line) }
+    fn open_location_settings() -> i32 { Sys.open_location_settings() }
+    fn login_item_status() -> i32 { Sys.login_item_status() }
+    fn login_item_set(on: bool) -> i32 {
+        Sys.login_item_set(if on { 1i32 } else { 0i32 })
+    }
+    fn single_instance() -> bool { Sys.single_instance() != 0i32 }
+    fn process_id() -> i32 { Sys.process_id() }
+    fn open_logs(path: str) -> i32 { Sys.open_logs(path) }
+
+    fn iface_name() -> str {
+        provide { std.mem.Arena } {
+            let buf: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
+            let n = Sys.wifi_iface(mut buf)
+            if n <= 0i32 || n.to_u64() > SSID_CAP {
+                return ""
+            }
+            std.text.from_utf8_lossy(buf[0..n.to_u64()])
+        }
+    }
+
+    fn current_network(with_details: bool) -> Option<CurrentInfo> {
+        provide { std.mem.Arena } {
+            let ssid: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
+            let bssid: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
+            let ssid_len: u64 = 0u64
+            let bssid_len: u64 = 0u64
+            let rssi: i32 = 0i32
+            let phy: i32 = 0i32
+            let security: i32 = 0i32
+            let rc = Sys.wifi_current(
+                mut ssid,
+                mut ssid_len,
+                mut bssid,
+                mut bssid_len,
+                mut rssi,
+                mut phy,
+                mut security,
+                if with_details { 1i32 } else { 0i32 },
+            )
+            if rc != 1i32 || ssid_len == 0u64 || ssid_len > SSID_CAP {
+                return .None
+            }
+            let name = std.text.from_utf8_lossy(ssid[0..ssid_len])
+            if name == "<redacted>" {
+                return .None
+            }
+            let bssid_text = if bssid_len > 0u64 && bssid_len <= BSSID_CAP {
+                std.text.from_utf8_lossy(bssid[0..bssid_len])
+            } else {
+                ""
+            }
+            .Some(CurrentInfo {
+                ssid: name,
+                bssid: bssid_text,
+                rssi,
+                phy,
+                security,
+            })
+        }
+    }
+
+    fn scan_start() -> u64 { Sys.scan_start() }
+    fn scan_poll(handle: u64) -> i32 { Sys.scan_poll(handle) }
+    fn scan_release(handle: u64) { Sys.scan_release(handle) }
+
+    fn scan_results(handle: u64) -> Vec<ScanEntry> {
+        let out: Vec<ScanEntry> = Vec.new<ScanEntry>()
+        let count = Sys.scan_count(handle)
+        if count <= 0i32 {
+            return out
+        }
+        provide { std.mem.Arena } {
+            let sb: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
+            let bb: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
+            let i: i32 = 0i32
+            while i < count {
+                let sl: u64 = 0u64
+                let bl: u64 = 0u64
+                let rr: i32 = 0i32
+                let ph: i32 = 0i32
+                let se: i32 = 0i32
+                let rc = Sys.scan_at(handle, i, mut sb, mut sl, mut bb, mut bl, mut rr, mut ph, mut se)
+                if rc == 0i32 && sl > 0u64 && sl <= SSID_CAP {
+                    let name = std.text.from_utf8_lossy(sb[0..sl])
+                    if name != "<redacted>" {
+                        let bssid_text = if bl > 0u64 && bl <= BSSID_CAP {
+                            std.text.from_utf8_lossy(bb[0..bl])
+                        } else {
+                            ""
+                        }
+                        out.push(ScanEntry { ssid: name, bssid: bssid_text, rssi: rr, phy: ph, security: se })
+                    }
+                }
+                i += 1i32
+            }
+        }
+        out
+    }
+
+    fn join_start(ssid: str) -> u64 { Sys.join_start(ssid) }
+
+    fn preferred_networks() -> PreferredResult {
+        let names: Vec<str> = Vec.new<str>()
+        let refreshed = Sys.preferred_refresh()
+        if refreshed < 0i32 {
+            return PreferredResult { ok: false, names }
+        }
+        provide { std.mem.Arena } {
+            let count = Sys.preferred_count()
+            let buf: [u8] = std.slice.new<u8>(NAME_CAP, 0u8)
+            let i: i32 = 0i32
+            while i < count {
+                let len: u64 = 0u64
+                let rc = Sys.preferred_at(i, mut buf, mut len)
+                if rc == 0i32 && len > 0u64 && len <= NAME_CAP {
+                    names.push(std.text.from_utf8_lossy(buf[0..len]))
+                }
+                i += 1i32
+            }
+        }
+        PreferredResult { ok: true, names }
+    }
+}
+
 // MARK: - Tiny bridge calls
 
-pub fn app_init() needs { Sys } { Sys.app_init() }
-pub fn ui_init() needs { Sys } { Sys.ui_init() }
-pub fn ui_pump(seconds: f64) needs { Sys } { Sys.ui_pump(seconds) }
-pub fn ui_update(json: str) needs { Sys } { Sys.ui_update(json) }
-pub fn ui_take_clicks() -> u32 needs { Sys } { Sys.ui_take_clicks() }
-pub fn ui_is_open() -> bool needs { Sys } { Sys.ui_is_open() != 0i32 }
+pub fn app_init() needs { Platform } { Platform.app_init() }
+pub fn ui_init() needs { Platform } { Platform.ui_init() }
+pub fn ui_pump(seconds: f64) needs { Platform } { Platform.ui_pump(seconds) }
+pub fn ui_update(json: str) needs { Platform } { Platform.ui_update(json) }
+pub fn ui_take_clicks() -> u32 needs { Platform } { Platform.ui_take_clicks() }
+pub fn ui_is_open() -> bool needs { Platform } { Platform.ui_is_open() }
 
-pub fn location_init() needs { Sys } { Sys.location_init() }
-pub fn location_request() needs { Sys } { Sys.location_request() }
-pub fn location_status() -> i32 needs { Sys } { Sys.location_status() }
+pub fn location_init() needs { Platform } { Platform.location_init() }
+pub fn location_request() needs { Platform } { Platform.location_request() }
+pub fn location_status() -> i32 needs { Platform } { Platform.location_status() }
 
-pub fn power() -> i32 needs { Sys } { Sys.wifi_power() }
-pub fn join_poll(handle: u64) -> i32 needs { Sys } { Sys.join_poll(handle) }
-pub fn join_detail(handle: u64) -> i32 needs { Sys } { Sys.join_detail(handle) }
-pub fn join_release(handle: u64) needs { Sys } { Sys.join_release(handle) }
-pub fn log_append(path: str, line: str) needs { Sys } { Sys.log_append(path, line) }
-pub fn open_location_settings() -> i32 needs { Sys } { Sys.open_location_settings() }
-pub fn login_item_status() -> i32 needs { Sys } { Sys.login_item_status() }
-pub fn login_item_set(on: bool) -> i32 needs { Sys } {
-    Sys.login_item_set(if on { 1i32 } else { 0i32 })
+pub fn power() -> i32 needs { Platform } { Platform.power() }
+pub fn current_network(with_details: bool) -> Option<CurrentInfo> needs { Platform } {
+    Platform.current_network(with_details)
 }
-pub fn single_instance() -> bool needs { Sys } { Sys.single_instance() != 0i32 }
-pub fn process_id() -> i32 needs { Sys } { Sys.process_id() }
+pub fn iface_name() -> str needs { Platform } { Platform.iface_name() }
 
-pub fn open_logs(path: str) -> i32 needs { Sys } { Sys.open_logs(path) }
+pub fn scan_start() -> u64 needs { Platform } { Platform.scan_start() }
+pub fn scan_poll(handle: u64) -> i32 needs { Platform } { Platform.scan_poll(handle) }
+pub fn scan_results(handle: u64) -> Vec<ScanEntry> needs { Platform } {
+    Platform.scan_results(handle)
+}
+pub fn scan_release(handle: u64) needs { Platform } { Platform.scan_release(handle) }
 
-// MARK: - Value-returning wrappers
+pub fn join_start(ssid: str) -> u64 needs { Platform } { Platform.join_start(ssid) }
+pub fn join_poll(handle: u64) -> i32 needs { Platform } { Platform.join_poll(handle) }
+pub fn join_detail(handle: u64) -> i32 needs { Platform } { Platform.join_detail(handle) }
+pub fn join_release(handle: u64) needs { Platform } { Platform.join_release(handle) }
 
-pub fn iface_name() -> str needs { Sys } {
-    provide { std.mem.Arena } {
-        let buf: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
-        let n = Sys.wifi_iface(mut buf)
-        if n <= 0i32 || n.to_u64() > SSID_CAP {
-            return ""
-        }
-        std.text.from_utf8_lossy(buf[0..n.to_u64()])
-    }
+pub fn preferred_networks() -> PreferredResult needs { Platform } {
+    Platform.preferred_networks()
 }
 
-/// Current connection, or None when not associated / no permission. No error detail
-/// is needed by the app: Wi-Fi power, permission and SSID answer every UI state.
-pub fn current_network(with_details: bool) -> Option<CurrentInfo> needs { Sys } {
-    provide { std.mem.Arena } {
-        let ssid: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
-        let bssid: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
-        let ssid_len: u64 = 0u64
-        let bssid_len: u64 = 0u64
-        let rssi: i32 = 0i32
-        let phy: i32 = 0i32
-        let security: i32 = 0i32
-        let rc = Sys.wifi_current(
-            mut ssid,
-            mut ssid_len,
-            mut bssid,
-            mut bssid_len,
-            mut rssi,
-            mut phy,
-            mut security,
-            if with_details { 1i32 } else { 0i32 },
-        )
-        if rc != 1i32 || ssid_len == 0u64 || ssid_len > SSID_CAP {
-            return .None
-        }
-        let name = std.text.from_utf8_lossy(ssid[0..ssid_len])
-        if name == "<redacted>" {
-            return .None
-        }
-        let bssid_text = if bssid_len > 0u64 && bssid_len <= BSSID_CAP {
-            std.text.from_utf8_lossy(bssid[0..bssid_len])
-        } else {
-            ""
-        }
-        .Some(CurrentInfo {
-            ssid: name,
-            bssid: bssid_text,
-            rssi,
-            phy,
-            security,
-        })
-    }
-}
+pub fn log_append(path: str, line: str) needs { Platform } { Platform.log_append(path, line) }
+pub fn open_logs(path: str) -> i32 needs { Platform } { Platform.open_logs(path) }
+pub fn open_location_settings() -> i32 needs { Platform } { Platform.open_location_settings() }
 
-pub fn scan_start() -> u64 needs { Sys } { Sys.scan_start() }
-pub fn scan_poll(handle: u64) -> i32 needs { Sys } { Sys.scan_poll(handle) }
-pub fn scan_release(handle: u64) needs { Sys } { Sys.scan_release(handle) }
+pub fn login_item_status() -> i32 needs { Platform } { Platform.login_item_status() }
+pub fn login_item_set(on: bool) -> i32 needs { Platform } { Platform.login_item_set(on) }
 
-/// Collect a finished scan into owned records. Call only after scan_poll returned 1.
-pub fn scan_results(handle: u64) -> Vec<ScanEntry> needs { Sys } {
-    let out: Vec<ScanEntry> = Vec.new<ScanEntry>()
-    let count = Sys.scan_count(handle)
-    if count <= 0i32 {
-        return out
-    }
-    provide { std.mem.Arena } {
-        let sb: [u8] = std.slice.new<u8>(SSID_CAP, 0u8)
-        let bb: [u8] = std.slice.new<u8>(BSSID_CAP, 0u8)
-        let i: i32 = 0i32
-        while i < count {
-            let sl: u64 = 0u64
-            let bl: u64 = 0u64
-            let rr: i32 = 0i32
-            let ph: i32 = 0i32
-            let se: i32 = 0i32
-            let rc = Sys.scan_at(handle, i, mut sb, mut sl, mut bb, mut bl, mut rr, mut ph, mut se)
-            if rc == 0i32 && sl > 0u64 && sl <= SSID_CAP {
-                let name = std.text.from_utf8_lossy(sb[0..sl])
-                if name != "<redacted>" {
-                    let bssid_text = if bl > 0u64 && bl <= BSSID_CAP {
-                        std.text.from_utf8_lossy(bb[0..bl])
-                    } else {
-                        ""
-                    }
-                    out.push(ScanEntry { ssid: name, bssid: bssid_text, rssi: rr, phy: ph, security: se })
-                }
-            }
-            i += 1i32
-        }
-    }
-    out
-}
-
-pub fn join_start(ssid: str) -> u64 needs { Sys } { Sys.join_start(ssid) }
-
-/// Saved networks from the platform backend (macOS:
-/// `networksetup -listpreferredwirelessnetworks`).
-pub fn preferred_networks() -> PreferredResult needs { Sys } {
-    let names: Vec<str> = Vec.new<str>()
-    let refreshed = Sys.preferred_refresh()
-    if refreshed < 0i32 {
-        return PreferredResult { ok: false, names }
-    }
-    provide { std.mem.Arena } {
-        let count = Sys.preferred_count()
-        let buf: [u8] = std.slice.new<u8>(NAME_CAP, 0u8)
-        let i: i32 = 0i32
-        while i < count {
-            let len: u64 = 0u64
-            let rc = Sys.preferred_at(i, mut buf, mut len)
-            if rc == 0i32 && len > 0u64 && len <= NAME_CAP {
-                names.push(std.text.from_utf8_lossy(buf[0..len]))
-            }
-            i += 1i32
-        }
-    }
-    PreferredResult { ok: true, names }
-}
+pub fn single_instance() -> bool needs { Platform } { Platform.single_instance() }
+pub fn process_id() -> i32 needs { Platform } { Platform.process_id() }

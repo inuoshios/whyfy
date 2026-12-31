@@ -11,11 +11,36 @@ priv const PHASE_DENIED: i32 = 2i32
 priv const NOTE_SHORT_MS: u64 = 8_000u64
 priv const NOTE_LONG_MS: u64 = 12_000u64
 
+/// How long startup waits for a non-macOS location status before falling back
+/// to the permission view. Kept below the CLI --scan timeout so it answers.
+pub const STARTUP_GRACE_MS: u64 = 10_000u64
+pub const SAVED_REFRESH_MS: u64 = 60_000u64
+pub const SAVED_RETRY_BASE_MS: u64 = 2_000u64
+pub const SAVED_RETRY_MAX_MS: u64 = 60_000u64
+/// Keep one CLI scan answer on disk long enough for every --scan poll (100 ms).
+pub const CLI_RESULT_HOLD_MS: u64 = 300u64
+
 @derive(Copy, Eq)
 enum ManualRequest {
     None,
     Scan,
     Reconnect,
+}
+
+/// What a CLI --scan request should do with the current location status.
+@derive(Copy, Eq)
+pub enum ScanGate {
+    Accept,
+    WaitStarting,
+    Refuse,
+}
+
+/// Scheduling and log decision for one saved-network refresh.
+@derive(Copy)
+pub struct SavedPlan {
+    pub failures: u32,
+    pub delay_ms: u64,
+    pub log: bool,
 }
 
 @derive(Copy, Eq)
@@ -49,11 +74,14 @@ pub struct Runtime {
     auto_on: bool,
     pending_manual: ManualRequest,
     pending_cli_token: str,
+    pending_cli_starting: bool,
+    next_cli_result_ms: u64,
     note_text: str,
     note_until_ms: u64,
 
     loc: i32,
     loc_phase: i32,
+    start_ms: u64,
     power_known: bool,
     power_on: bool,
     iface: str,
@@ -68,10 +96,13 @@ pub struct Runtime {
     next_current_ms: u64,
     next_power_ms: u64,
     next_saved_ms: u64,
+    saved_failures: u32,
+    saved_loaded: bool,
     next_login_ms: u64,
     login_status: i32,
     running: bool,
     ui_open: bool,
+    os: std.os.Os,
     paths: whyfy.paths.Paths,
     joining_ssid: str,
     joining_upgrade: bool,
@@ -84,6 +115,14 @@ pub struct Runtime {
 }
 
 pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> Runtime {
+    Runtime.new_for_os(move cfg, move p, std.os.target())
+}
+
+pub fn Runtime.new_for_os(
+    move cfg: whyfy.config.Config,
+    move p: whyfy.paths.Paths,
+    os: std.os.Os,
+) -> Runtime {
     let defaults = whyfy.core.Policy.defaults()
     let pol = whyfy.core.Policy {
         threshold_dbm: cfg.switch_threshold_dbm,
@@ -102,10 +141,13 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         auto_on: true,
         pending_manual: ManualRequest.None,
         pending_cli_token: "",
+        pending_cli_starting: false,
+        next_cli_result_ms: 0u64,
         note_text: "",
         note_until_ms: 0u64,
         loc: whyfy.platform.LOCATION_UNKNOWN,
         loc_phase: PHASE_WAITING,
+        start_ms: 0u64,
         power_known: false,
         power_on: false,
         iface: "",
@@ -119,10 +161,13 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         next_current_ms: 0u64,
         next_power_ms: 0u64,
         next_saved_ms: 0u64,
+        saved_failures: 0u32,
+        saved_loaded: false,
         next_login_ms: 0u64,
         login_status: -2i32,
         running: true,
         ui_open: false,
+        os: os,
         paths: p,
         joining_ssid: "",
         joining_upgrade: false,
@@ -203,7 +248,195 @@ priv fn location_phase(st: i32) -> i32 {
     }
 }
 
-priv fn join_error_label(code: i32) -> str {
+/// True only on Linux and Windows while the location status is still unknown
+/// within the short startup grace. macOS always keeps its existing behaviour.
+pub fn location_starting(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> bool {
+    if loc != whyfy.platform.LOCATION_UNKNOWN {
+        return false
+    }
+    let early = now >= started_ms && now - started_ms < STARTUP_GRACE_MS
+    match os {
+        .Linux => early,
+        .Windows => early,
+        _ => false,
+    }
+}
+
+pub fn status_permission_label(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> str {
+    if location_starting(os, loc, now, started_ms) {
+        "starting"
+    } else {
+        permission_label(loc)
+    }
+}
+
+pub fn scan_gate(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> ScanGate {
+    if loc == whyfy.platform.LOCATION_ALWAYS || loc == whyfy.platform.LOCATION_WHEN_IN_USE {
+        .Accept
+    } else if location_starting(os, loc, now, started_ms) {
+        .WaitStarting
+    } else {
+        .Refuse
+    }
+}
+
+/// Whether a new CLI request file may be consumed now. Linux and Windows keep
+/// one request at a time and hold each answer before replacing scan.result.json.
+pub fn cli_request_ready(
+    os: std.os.Os,
+    pending_len: u64,
+    cli_job_active: bool,
+    now: u64,
+    next_result_ms: u64,
+) -> bool {
+    match os {
+        .Linux => pending_len == 0u64 && !cli_job_active && now >= next_result_ms,
+        .Windows => pending_len == 0u64 && !cli_job_active && now >= next_result_ms,
+        _ => true,
+    }
+}
+
+priv fn job_is_cli_scan(job: Job) -> bool {
+    match job {
+        .Scanning { purpose, .. } => match purpose {
+            .CliScan { .. } => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Backoff for failed saved-network reads on Linux and Windows; macOS keeps the
+/// existing fixed 60 s interval even though it never rereads it.
+priv fn saved_failure_delay(failures: u32) -> u64 {
+    let n = if failures == 0u32 { 1u32 } else { failures }
+    let delay: u64 = SAVED_RETRY_BASE_MS
+    let i: u32 = 1u32
+    while i < n && delay < SAVED_RETRY_MAX_MS {
+        delay = delay * 2u64
+        i += 1u32
+    }
+    if delay > SAVED_RETRY_MAX_MS {
+        SAVED_RETRY_MAX_MS
+    } else {
+        delay
+    }
+}
+
+pub fn plan_saved_ok(
+    os: std.os.Os,
+    count: u64,
+    prev_count: u64,
+    failures: u32,
+    loaded: bool,
+) -> SavedPlan {
+    match os {
+        .Linux => {
+            let changed = !loaded || prev_count != count || failures > 0u32
+            SavedPlan {
+                failures: 0u32,
+                delay_ms: SAVED_REFRESH_MS,
+                log: changed,
+            }
+        },
+        .Windows => {
+            let changed = !loaded || prev_count != count || failures > 0u32
+            SavedPlan {
+                failures: 0u32,
+                delay_ms: SAVED_REFRESH_MS,
+                log: changed,
+            }
+        },
+        _ => SavedPlan {
+            failures: failures,
+            delay_ms: SAVED_REFRESH_MS,
+            log: true,
+        },
+    }
+}
+
+pub fn plan_saved_failed(os: std.os.Os, failures: u32) -> SavedPlan {
+    match os {
+        .Linux => {
+            let next = if failures >= 16u32 { 16u32 } else { failures + 1u32 }
+            SavedPlan {
+                failures: next,
+                delay_ms: saved_failure_delay(next),
+                log: failures == 0u32,
+            }
+        },
+        .Windows => {
+            let next = if failures >= 16u32 { 16u32 } else { failures + 1u32 }
+            SavedPlan {
+                failures: next,
+                delay_ms: saved_failure_delay(next),
+                log: failures == 0u32,
+            }
+        },
+        _ => SavedPlan {
+            failures: failures,
+            delay_ms: SAVED_REFRESH_MS,
+            log: true,
+        },
+    }
+}
+
+pub fn saved_refresh_due(
+    os: std.os.Os,
+    authorized: bool,
+    whitelist_len: u64,
+    now: u64,
+    next_saved_ms: u64,
+) -> bool {
+    match os {
+        .Linux => authorized && whitelist_len == 0u64 && now >= next_saved_ms,
+        .Windows => authorized && whitelist_len == 0u64 && now >= next_saved_ms,
+        _ => false,
+    }
+}
+
+/// Starting card for Linux and Windows, built only from existing UiModel
+/// fields. It uses "live" mode because the permission view always draws the
+/// hardcoded "PERMISSION NEEDED" heading in all three native popovers. The
+/// placeholder row replaces the false empty-list text, and Auto switch shows
+/// paused because clicks are ignored until startup finishes.
+pub fn starting_ui_model(login_on: bool, notice: str) -> whyfy.protocol.UiModel {
+    let rows: Vec<whyfy.protocol.UiRow> = Vec.new<whyfy.protocol.UiRow>()
+    rows.push(whyfy.protocol.UiRow {
+        ssid: "Loading saved networks…",
+        sub: "Starting up",
+        badge: "",
+        rssi: "—",
+        rssi_unit: "",
+        bars: 0i64,
+        tone: "normal",
+        current: false,
+        best: false,
+    })
+    whyfy.protocol.UiModel {
+        mode: "live",
+        menu_title: "∞ ?",
+        chip: "Starting",
+        chip_tone: "muted",
+        ssid: "Starting…",
+        meta: "Checking Wi-Fi access",
+        rssi: "—",
+        rssi_unit: "",
+        mood: "weak",
+        spark: Vec.new<i64>(),
+        auto_on: false,
+        auto_caption: "Paused until startup finishes",
+        nearby_chip: "",
+        rows: rows,
+        login_on: login_on,
+        permission_title: "",
+        permission_body: "",
+        permission_button: "",
+        notice: notice.clone(),
+    }
+}
+
+priv fn join_error_label(os: std.os.Os, code: i32) -> str {
     if code == -1i32 {
         "no usable Wi-Fi interface"
     } else if code == -2i32 {
@@ -211,7 +444,7 @@ priv fn join_error_label(code: i32) -> str {
     } else if code == -12i32 {
         "the network is not in the scan results"
     } else if code == -14i32 {
-        if std.os.target() is .MacOs {
+        if os is .MacOs {
             "the join was accepted but the Mac did not connect"
         } else {
             "the join was accepted but the computer did not connect"
@@ -227,7 +460,7 @@ priv fn join_error_label(code: i32) -> str {
     }
 }
 
-fn Runtime.log(mut r: Runtime, line: str) needs { whyfy.platform.Sys } {
+fn Runtime.log(mut r: Runtime, line: str) needs { whyfy.platform.Platform } {
     whyfy.platform.log_append(r.paths.log_path, line)
 }
 
@@ -260,28 +493,61 @@ fn Runtime.rebuild_allowed(mut r: Runtime) {
     r.allowed = next
 }
 
-fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
     let res = whyfy.platform.preferred_networks()
-    if res.ok {
-        let count = res.names.len()
+    let ok = res.ok
+    let count = res.names.len()
+    let plan = if ok {
+        plan_saved_ok(
+            r.os,
+            count,
+            r.saved.len(),
+            r.saved_failures,
+            r.saved_loaded,
+        )
+    } else {
+        plan_saved_failed(r.os, r.saved_failures)
+    }
+    if ok {
         r.saved = res.names
-        if std.os.target() is .MacOs {
-            r.log("loaded ${count} saved networks from macOS")
-        } else {
-            r.log("loaded ${count} saved networks")
+        if plan.log {
+            if r.os is .MacOs {
+                r.log("loaded ${count} saved networks from macOS")
+            } else {
+                r.log("loaded ${count} saved networks")
+            }
         }
     } else {
-        if std.os.target() is .MacOs {
-            r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
-        } else {
-            r.log("could not read saved networks; keeping ${r.saved.len()} previously loaded")
+        if plan.log {
+            if r.os is .MacOs {
+                r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
+            } else {
+                r.log("could not read saved networks; keeping ${r.saved.len()} previously loaded")
+            }
         }
     }
+    r.saved_failures = plan.failures
+    if ok {
+        r.saved_loaded = true
+    }
     r.rebuild_allowed()
-    r.next_saved_ms = now + 60_000u64
+    r.next_saved_ms = now + plan.delay_ms
 }
 
-fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.update_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
+    if !saved_refresh_due(
+        r.os,
+        r.is_authorized(),
+        r.cfg.whitelist.len(),
+        now,
+        r.next_saved_ms,
+    ) {
+        return
+    }
+    r.refresh_saved(now)
+}
+
+fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
     r.iface = whyfy.platform.iface_name()
     if r.iface.len() > 0u64 {
         r.log("watching Wi-Fi on ${r.iface}")
@@ -300,7 +566,7 @@ fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } 
     r.next_login_ms = now
 }
 
-fn Runtime.update_location(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.update_location(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
     let st = whyfy.platform.location_status()
     let phase = location_phase(st)
     r.loc = st
@@ -312,7 +578,7 @@ fn Runtime.update_location(mut r: Runtime, now: u64) needs { whyfy.platform.Sys 
         r.log("location access granted")
         r.on_authorized(now)
     } else if phase == PHASE_DENIED {
-        if std.os.target() is .MacOs {
+        if r.os is .MacOs {
             r.log("location access is denied or restricted (status ${st}); allow Whyfy in System Settings > Privacy & Security > Location Services")
         } else {
             r.log("location access is denied or restricted (status ${st}); allow Whyfy in system privacy settings")
@@ -440,7 +706,7 @@ fn Runtime.apply_scan_current(mut r: Runtime, scan: [whyfy.core.Network]) {
     }
 }
 
-fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.platform.Sys } {
+fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.platform.Platform } {
     match whyfy.platform.current_network(with_details) {
         .Some(found) => {
             let chosen = found
@@ -490,7 +756,7 @@ fn Runtime.refresh_current(mut r: Runtime, with_details: bool) needs { whyfy.pla
     }
 }
 
-fn Runtime.update_ui_open(mut r: Runtime) needs { whyfy.platform.Sys } {
+fn Runtime.update_ui_open(mut r: Runtime) needs { whyfy.platform.Platform } {
     let now_open = whyfy.platform.ui_is_open()
     if now_open == r.ui_open {
         return
@@ -504,7 +770,7 @@ fn Runtime.update_ui_open(mut r: Runtime) needs { whyfy.platform.Sys } {
     }
 }
 
-fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
     if !r.is_authorized() {
         return
     }
@@ -562,7 +828,7 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     }
 }
 
-fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
     if now < r.next_login_ms {
         return
     }
@@ -570,7 +836,17 @@ fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     r.login_status = whyfy.platform.login_item_status()
 }
 
-fn Runtime.poll_scan_request(mut r: Runtime) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.poll_scan_request(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
+    let cli_job = job_is_cli_scan(r.job)
+    if !cli_request_ready(
+        r.os,
+        r.pending_cli_token.len(),
+        cli_job,
+        now,
+        r.next_cli_result_ms,
+    ) {
+        return
+    }
     let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
         std.sys.IoError { .. } => false,
     }
@@ -590,13 +866,74 @@ fn Runtime.poll_scan_request(mut r: Runtime) needs { whyfy.platform.Sys, std.sys
     if token.len() == 0u64 && raw.len() == 0u64 {
         return
     }
-    if !r.is_authorized() {
-        r.write_scan_error(token, "location permission is not granted")
-        r.log("CLI scan request refused: location permission is not granted")
+    match scan_gate(r.os, r.loc, now, r.start_ms) {
+        .Accept => {
+            r.pending_cli_token = token
+            r.pending_cli_starting = false
+            r.log("CLI scan requested")
+        },
+        .WaitStarting => {
+            r.pending_cli_token = token
+            r.pending_cli_starting = true
+            r.log("CLI scan requested; waiting for location status")
+        },
+        .Refuse => {
+            r.write_scan_error(token, "location permission is not granted", now)
+            r.log("CLI scan request refused: location permission is not granted")
+        },
+    }
+}
+
+fn Runtime.answer_waiting_cli_on_quit(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
+    if r.os is .MacOs {
         return
     }
-    r.pending_cli_token = token
-    r.log("CLI scan requested")
+    if r.pending_cli_token.len() > 0u64 {
+        let token = std.mem.replace(mut r.pending_cli_token, move "")
+        r.pending_cli_starting = false
+        r.write_scan_error(token, "Whyfy is quitting", now)
+        r.log("CLI scan request cancelled: Whyfy is quitting")
+        return
+    }
+    let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return
+    }
+    let raw: str = try { std.sys.Fs.read_text(r.paths.scan_request)? } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    let removed = try { std.sys.Fs.remove(r.paths.scan_request)? }
+    match removed {
+        .Ok(_) => {}
+        .Err(e) => { r.log("could not remove scan request: ${e}") }
+    }
+    let token = "${std.text.trim(raw)}"
+    if token.len() == 0u64 && raw.len() == 0u64 {
+        return
+    }
+    r.write_scan_error(token, "Whyfy is quitting", now)
+    r.log("CLI scan request cancelled: Whyfy is quitting")
+}
+
+fn Runtime.update_pending_cli_scan(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
+    if !r.pending_cli_starting || r.pending_cli_token.len() == 0u64 {
+        return
+    }
+    match scan_gate(r.os, r.loc, now, r.start_ms) {
+        .Accept => {
+            r.pending_cli_starting = false
+        },
+        .WaitStarting => {}
+        .Refuse => {
+            let token = std.mem.replace(mut r.pending_cli_token, move "")
+            r.pending_cli_starting = false
+            r.write_scan_error(token, "location permission is not granted", now)
+            r.log("CLI scan request refused: location permission is not granted")
+        },
+    }
 }
 
 fn core_from_entries(entries: [whyfy.platform.ScanEntry]) -> Vec<whyfy.core.Network> {
@@ -607,7 +944,7 @@ fn core_from_entries(entries: [whyfy.platform.ScanEntry]) -> Vec<whyfy.core.Netw
     out
 }
 
-fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platform.ScanEntry]) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platform.ScanEntry], now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     let nets: Vec<whyfy.protocol.ScanNet> = Vec.new<whyfy.protocol.ScanNet>()
     for e in entries {
         nets.push(whyfy.protocol.ScanNet {
@@ -624,9 +961,10 @@ fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platfor
         .Ok(_) => {}
         .Err(e) => { r.log("could not write scan result: ${e}") }
     }
+    r.next_cli_result_ms = now + CLI_RESULT_HOLD_MS
 }
 
-fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     let result = whyfy.protocol.ScanResult {
         token: token.clone(),
         ok: false,
@@ -639,9 +977,10 @@ fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { wh
         .Ok(_) => {}
         .Err(e) => { r.log("could not write scan result: ${e}") }
     }
+    r.next_cli_result_ms = now + CLI_RESULT_HOLD_MS
 }
 
-fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     let handle = whyfy.platform.scan_start()
     if handle == 0u64 {
         r.log("could not start a scan")
@@ -649,7 +988,7 @@ fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs
         match purpose {
             .ManualScan => r.set_note("Couldn't start scan", now, NOTE_SHORT_MS),
             .ManualReconnect => r.set_note("Couldn't start reconnect scan", now, NOTE_SHORT_MS),
-            .CliScan { token } => r.write_scan_error(token, "could not start scan"),
+            .CliScan { token } => r.write_scan_error(token, "could not start scan", now),
             .Auto => {}
         }
         return
@@ -657,7 +996,7 @@ fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs
     r.job = Job.Scanning { handle: handle, purpose: purpose }
 }
 
-fn Runtime.start_join(mut r: Runtime, ssid: str, purpose: JoinPurpose, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.start_join(mut r: Runtime, ssid: str, purpose: JoinPurpose, now: u64) needs { whyfy.platform.Platform } {
     let handle = whyfy.platform.join_start(ssid)
     if handle == 0u64 {
         r.log("could not start joining ${ssid}")
@@ -670,33 +1009,33 @@ fn Runtime.start_join(mut r: Runtime, ssid: str, purpose: JoinPurpose, now: u64)
     r.job = Job.Joining { handle: handle, ssid: ssid.clone(), purpose: purpose }
 }
 
-fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     r.next_scan_ms = now + r.cfg.scan_interval_ms
     r.log("scan failed (code ${code})")
     if r.pending_cli_token.len() > 0u64 {
         let pending = std.mem.replace(mut r.pending_cli_token, move "")
-        r.write_scan_error(pending, "scan failed (code ${code})")
+        r.write_scan_error(pending, "scan failed (code ${code})", now)
     }
     match purpose {
         .Auto => {}
         .ManualScan => r.set_note("Scan failed (code ${code})", now, NOTE_SHORT_MS),
         .ManualReconnect => r.set_note("Reconnect scan failed (code ${code})", now, NOTE_SHORT_MS),
-        .CliScan { token } => r.write_scan_error(token, "scan failed (code ${code})"),
+        .CliScan { token } => r.write_scan_error(token, "scan failed (code ${code})", now),
     }
 }
 
-fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<whyfy.platform.ScanEntry>, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<whyfy.platform.ScanEntry>, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     // A CLI waiter can be satisfied by whichever scan finished first.
     if r.pending_cli_token.len() > 0u64 {
         let pending = std.mem.replace(mut r.pending_cli_token, move "")
-        r.write_scan_result(pending, entries)
+        r.write_scan_result(pending, entries, now)
     }
     let all_nets = core_from_entries(entries)
     r.nearby = whyfy.core.rank_allowed(all_nets, r.allowed, 3u64)
     r.apply_scan_current(all_nets)
     match purpose {
         .CliScan { token } => {
-            r.write_scan_result(token, entries)
+            r.write_scan_result(token, entries, now)
             r.next_scan_ms = now + r.cfg.scan_interval_ms
         }
         .ManualScan => {
@@ -758,7 +1097,7 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<w
     }
 }
 
-fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, code: i32, detail: i32, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, code: i32, detail: i32, now: u64) needs { whyfy.platform.Platform } {
     r.next_current_ms = 0u64
     r.joining_ssid = ""
     r.joining_upgrade = false
@@ -778,7 +1117,7 @@ fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, cod
         }
     } else {
         r.monitor.record_join_failure(now, r.policy)
-        let why = join_error_label(code)
+        let why = join_error_label(r.os, code)
         r.log("failed to join ${ssid}: ${why} (code ${code}, detail ${detail}); retrying in ${(r.monitor.backoff_until_ms() - now) / 1000u64}s")
         r.set_note("Failed to join ${ssid}: ${why}", now, NOTE_LONG_MS)
         r.refresh_current(r.ui_open)
@@ -786,7 +1125,7 @@ fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, cod
     }
 }
 
-fn Runtime.poll_job(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.poll_job(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     let job = std.mem.replace(mut r.job, move Job.Idle)
     match job {
         .Idle => {}
@@ -818,7 +1157,7 @@ fn Runtime.poll_job(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sy
     }
 }
 
-fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     if !r.is_authorized() {
         return
     }
@@ -840,8 +1179,9 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sy
     }
     if r.pending_cli_token.len() > 0u64 {
         let token = std.mem.replace(mut r.pending_cli_token, move "")
+        r.pending_cli_starting = false
         if !r.power_on {
-            r.write_scan_error(token, "wi-fi is off")
+            r.write_scan_error(token, "wi-fi is off", now)
             return
         }
         r.start_scan(move ScanPurpose.CliScan { token: token }, now)
@@ -859,9 +1199,9 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sy
     r.start_scan(move ScanPurpose.Auto, now)
 }
 
-fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Platform } {
     let st = whyfy.platform.login_item_status()
-    let approval_note = if std.os.target() is .MacOs {
+    let approval_note = if r.os is .MacOs {
         "Approve Whyfy in System Settings → Login Items"
     } else {
         "Approve Whyfy in your login settings"
@@ -879,7 +1219,7 @@ fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     } else if st == whyfy.platform.LOGIN_NOT_REGISTERED || st == whyfy.platform.LOGIN_NOT_FOUND {
         let rc = whyfy.platform.login_item_set(true)
         if rc != 0i32 {
-            if std.os.target() is .MacOs {
+            if r.os is .MacOs {
                 r.log("could not turn on start at login (code ${rc}); install the app to ~/Applications or /Applications")
             } else {
                 r.log("could not turn on start at login (code ${rc})")
@@ -904,15 +1244,17 @@ fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     r.next_login_ms = now + 15_000u64
 }
 
-fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.platform.Sys } {
+fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.platform.Platform } {
     if (clicks & whyfy.platform.CLICK_AUTO) != 0u32 {
-        r.auto_on = !r.auto_on
-        r.monitor.clear_candidate()
-        if r.auto_on {
-            r.next_scan_ms = now
-            r.log("auto switch turned on")
-        } else {
-            r.log("auto switch turned off")
+        if !location_starting(r.os, r.loc, now, r.start_ms) {
+            r.auto_on = !r.auto_on
+            r.monitor.clear_candidate()
+            if r.auto_on {
+                r.next_scan_ms = now
+                r.log("auto switch turned on")
+            } else {
+                r.log("auto switch turned off")
+            }
         }
     }
     if (clicks & whyfy.platform.CLICK_SCAN) != 0u32 {
@@ -949,7 +1291,7 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.pl
     if (clicks & whyfy.platform.CLICK_LOCATION_SETTINGS) != 0u32 {
         let rc = whyfy.platform.open_location_settings()
         if rc != 0i32 {
-            if std.os.target() is .MacOs {
+            if r.os is .MacOs {
                 r.set_note("Couldn't open System Settings", now, NOTE_SHORT_MS)
             } else {
                 r.set_note("Couldn't open location settings", now, NOTE_SHORT_MS)
@@ -961,8 +1303,9 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.pl
     }
 }
 
-fn Runtime.build_snapshot(r: Runtime) -> str {
-    let snap = "permission: ${permission_label(r.loc)}\n"
+fn Runtime.build_snapshot(r: Runtime, now: u64) -> str {
+    let perm_label = status_permission_label(r.os, r.loc, now, r.start_ms)
+    let snap = "permission: ${perm_label}\n"
     if r.iface.len() > 0u64 {
         snap.push("interface: ${r.iface}\n")
     }
@@ -976,7 +1319,7 @@ fn Runtime.build_snapshot(r: Runtime) -> str {
     snap.push("power: ${power_text}\n")
     snap.push("auto switch: ${if r.auto_on { "on" } else { "off" }}\n")
     if !r.is_authorized() {
-        snap.push("not connected (location permission ${permission_label(r.loc)})\n")
+        snap.push("not connected (location permission ${perm_label})\n")
     } else if !r.power_on {
         snap.push("not connected (Wi-Fi is off)\n")
     } else if r.current is .Some(c) {
@@ -996,10 +1339,13 @@ fn Runtime.build_snapshot(r: Runtime) -> str {
 fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     let login_on = r.login_status == whyfy.platform.LOGIN_ENABLED || r.login_status == whyfy.platform.LOGIN_REQUIRES_APPROVAL
     let notice = r.note_text.clone()
+    if location_starting(r.os, r.loc, now, r.start_ms) {
+        return starting_ui_model(login_on, notice)
+    }
     if !r.is_authorized() {
         let denied = r.loc == whyfy.platform.LOCATION_DENIED || r.loc == whyfy.platform.LOCATION_RESTRICTED
         let perm_title = if denied { "Location access is off" } else { "Location access is needed" }
-        let perm_body = if std.os.target() is .MacOs {
+        let perm_body = if r.os is .MacOs {
             if denied {
                 "macOS hides Wi-Fi names without Location access, so Whyfy can’t tell which saved network has the strongest signal."
             } else {
@@ -1240,7 +1586,7 @@ priv fn current_ssid(r: Runtime) -> str {
     }
 }
 
-fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, std.sys.Fs } {
     let model = r.build_ui_model(now)
     let json = std.json.encode(model)
     if json != r.ui_json {
@@ -1248,7 +1594,7 @@ fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.
         r.ui_json = json
     }
 
-    let snap = r.build_snapshot()
+    let snap = r.build_snapshot(now)
     if snap != r.snapshot_text {
         let written = try { std.sys.Fs.write_atomic(r.paths.status_path, snap)? }
         match written {
@@ -1260,7 +1606,7 @@ fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.
 }
 
 /// Run the menu bar app until Quit. Returns the process exit code.
-pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+pub fn run() -> u8 needs { whyfy.platform.Platform, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     whyfy.platform.app_init()
     if !whyfy.platform.single_instance() {
         return 0u8
@@ -1308,7 +1654,12 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
 
     whyfy.platform.location_init()
     whyfy.platform.location_request()
+    r.loop_until_quit()
+}
 
+/// Process the main loop until Quit, then clean up the status file.
+pub fn Runtime.loop_until_quit(mut r: Runtime) -> u8 needs { whyfy.platform.Platform, std.sys.Fs, std.sys.Clock } {
+    r.start_ms = now_ms()
     while r.running {
         // Wake often only while the popover is open or a scan/join is running.
         // Native mouse events also return the pump early, so clicks stay immediate.
@@ -1320,14 +1671,18 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
             let click_now = now_ms()
             r.handle_clicks(clicks, click_now)
             if !r.running {
+                r.answer_waiting_cli_on_quit(click_now)
                 break
             }
         }
         let now = now_ms()
         r.update_location(now)
-        r.poll_scan_request()
+        r.poll_scan_request(now)
+        r.update_pending_cli_scan(now)
         r.update_ui_open()
         r.sync_wifi(now)
+        // Refresh due saved networks before a finished scan can decide a join.
+        r.update_saved(now)
         r.poll_job(now)
         r.update_login(now)
         r.schedule(now_ms())

@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
 
 static void sleep_ms(long ms) {
     struct timespec ts;
@@ -274,6 +276,305 @@ static void scan_watch(void) {
     }
 }
 
+static void idle_check(int seconds, const char *ready_path) {
+    if (seconds <= 0) {
+        seconds = 10;
+    }
+    wf_location_init();
+    wf_location_request();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (int i = 0; i < 3000; i++) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        if (rc == 1 || rc == 0) {
+            break;
+        }
+        sleep_ms(10);
+    }
+    char start_ssid[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(start_ssid) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(start_ssid, ssid, copy);
+    }
+    start_ssid[copy] = '\0';
+
+    struct rusage r0;
+    struct rusage r1;
+    (void)getrusage(RUSAGE_SELF, &r0);
+    uint64_t t0 = mono_us();
+    if (ready_path != NULL && ready_path[0] != '\0') {
+        if (write_text_file(ready_path, "ready\n") != 0) {
+            printf("idle.ready_write_failed=1\n");
+        }
+    }
+    uint64_t target = (uint64_t)seconds * 1000000u;
+    uint64_t elapsed = 0;
+    int ticks = 0;
+    int32_t last_rc = rc;
+    int32_t last_power = 0;
+    for (;;) {
+        sleep_ms(100);
+        elapsed = mono_us() - t0;
+        ticks++;
+        if (ticks % 10 == 0) {
+            /* Mimic the app's once-a-second cached reads from the main loop. */
+            last_power = wf_wifi_power();
+            last_rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                                      bssid, sizeof(bssid), &blen,
+                                      &rssi, &phy, &security, 0);
+        }
+        if (elapsed >= target) {
+            break;
+        }
+    }
+    (void)getrusage(RUSAGE_SELF, &r1);
+    unsigned long long cpu_ms =
+        (unsigned long long)((r1.ru_utime.tv_sec - r0.ru_utime.tv_sec) * 1000 +
+                             (r1.ru_utime.tv_usec - r0.ru_utime.tv_usec) / 1000 +
+                             (r1.ru_stime.tv_sec - r0.ru_stime.tv_sec) * 1000 +
+                             (r1.ru_stime.tv_usec - r0.ru_stime.tv_usec) / 1000);
+    printf("idle.seconds=%d\n", seconds);
+    printf("idle.elapsed_ms=%llu\n", (unsigned long long)(elapsed / 1000u));
+    printf("idle.cpu_ms=%llu\n", cpu_ms);
+    printf("idle.start_rc=%d\n", (int)rc);
+    printf("idle.start_ssid=%s\n", start_ssid);
+    printf("idle.last_rc=%d\n", (int)last_rc);
+    printf("idle.last_power=%d\n", (int)last_power);
+}
+
+static int file_exists(const char *path) {
+    return path != NULL && path[0] != '\0' && access(path, F_OK) == 0;
+}
+
+static int preferred_contains(const char *expected) {
+    int32_t count = wf_preferred_count();
+    for (int32_t i = 0; i < count; i++) {
+        uint8_t name[WF_NAME_CAP];
+        uint64_t len = 0;
+        if (wf_preferred_at(i, name, sizeof(name), &len) != 0) {
+            continue;
+        }
+        if (len == strlen(expected) && memcmp(name, expected, (size_t)len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void wait_current_cmd(uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint64_t t0 = mono_us();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (;;) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 1);
+        uint64_t elapsed = (mono_us() - t0) / 1000u;
+        if (rc == 1 || rc == 0 || elapsed >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("wait.current_ms=%llu\n", (unsigned long long)((mono_us() - t0) / 1000u));
+    printf("wait.current_rc=%d\n", (int)rc);
+    printf("wait.current_ssid=%s\n", text);
+    printf("wait.power=%d\n", (int)wf_wifi_power());
+}
+
+static void wait_preferred_cmd(uint64_t timeout_ms, int32_t min_count) {
+    wf_location_init();
+    wf_location_request();
+    uint64_t t0 = mono_us();
+    int32_t first = wf_preferred_refresh();
+    int32_t count = wf_preferred_count();
+    for (;;) {
+        count = wf_preferred_count();
+        if (count >= min_count) {
+            break;
+        }
+        if ((mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                                 bssid, sizeof(bssid), &blen,
+                                 &rssi, &phy, &security, 0);
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("wait.preferred_first=%d\n", (int)first);
+    printf("wait.preferred_ms=%llu\n", (unsigned long long)((mono_us() - t0) / 1000u));
+    printf("wait.preferred_count=%d\n", (int)count);
+    printf("wait.preferred_current_rc=%d\n", (int)rc);
+    printf("wait.preferred_current_ssid=%s\n", text);
+    printf("wait.preferred_power=%d\n", (int)wf_wifi_power());
+}
+
+static void detect_current_cmd(const char *trigger, const char *expected,
+                               uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (int i = 0; i < 100; i++) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        if (rc == 1) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("detect.ready=1\ndetect.initial_rc=%d\ndetect.initial_ssid=%s\n",
+           (int)rc, text);
+    fflush(stdout);
+    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+        sleep_ms(10);
+    }
+    int want_disconnected = strcmp(expected, "-") == 0;
+    uint64_t t0 = mono_us();
+    int matched = 0;
+    for (;;) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+        if (copy > 0) {
+            memcpy(text, ssid, copy);
+        }
+        text[copy] = '\0';
+        if (want_disconnected) {
+            matched = rc != 1;
+        } else {
+            matched = rc == 1 && strcmp(text, expected) == 0;
+        }
+        if (matched || (mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    printf("detect.current_ms=%llu\ndetect.current_rc=%d\ndetect.current_ssid=%s\n"
+           "detect.current_ok=%d\n",
+           (unsigned long long)((mono_us() - t0) / 1000u), (int)rc, text, matched);
+}
+
+static void detect_saved_cmd(const char *trigger, const char *expected,
+                             int want_present, uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint64_t ready0 = mono_us();
+    (void)wf_preferred_refresh();
+    while (wf_preferred_count() <= 0 && (mono_us() - ready0) / 1000u < 3000u) {
+        sleep_ms(50);
+    }
+    printf("detect.saved_ready=1\ndetect.saved_initial_count=%d\n",
+           (int)wf_preferred_count());
+    fflush(stdout);
+    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+        sleep_ms(10);
+    }
+    uint64_t t0 = mono_us();
+    int found = preferred_contains(expected);
+    int matched = 0;
+    for (;;) {
+        found = preferred_contains(expected);
+        matched = want_present ? found : !found;
+        if (matched || (mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    printf("detect.saved_ms=%llu\ndetect.saved_present=%d\ndetect.saved_ok=%d\n"
+           "detect.saved_count=%d\n",
+           (unsigned long long)((mono_us() - t0) / 1000u), found, matched,
+           (int)wf_preferred_count());
+}
+
+static void stale_cmd(const char *trigger, uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (int i = 0; i < 200; i++) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        if (rc == 1 && wf_wifi_power() == 1) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("stale.ready=1\nstale.ssid=%s\n", text);
+    fflush(stdout);
+    for (int i = 0; i < 1000 && !file_exists(trigger); i++) {
+        sleep_ms(10);
+    }
+    uint64_t t0 = mono_us();
+    for (;;) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        int32_t pw = wf_wifi_power();
+        if (rc != 1 || pw != 1) {
+            break;
+        }
+        if ((mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(250);
+    }
+    uint8_t iface[WF_IFACE_CAP];
+    int32_t iface_rc = wf_wifi_iface(iface, sizeof(iface));
+    printf("stale.ms=%llu\n", (unsigned long long)((mono_us() - t0) / 1000u));
+    printf("stale.current_rc=%d\n", (int)rc);
+    printf("stale.power=%d\n", (int)wf_wifi_power());
+    printf("stale.iface_rc=%d\n", (int)iface_rc);
+    printf("stale.preferred_count=%d\n", (int)wf_preferred_count());
+    printf("stale.preferred_refresh=%d\n", (int)wf_preferred_refresh());
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: wf_probe snapshot|scan|current|preferred|power|join <ssid>|join-invalid\n");
@@ -316,6 +617,33 @@ int main(int argc, char **argv) {
             return 2;
         }
         latency_check(argv[2]);
+    } else if (strcmp(argv[1], "idle") == 0) {
+        int seconds = argc >= 3 ? atoi(argv[2]) : 10;
+        const char *ready = argc >= 4 ? argv[3] : NULL;
+        idle_check(seconds, ready);
+    } else if (strcmp(argv[1], "wait-current") == 0) {
+        uint64_t timeout_ms = argc >= 3 ? (uint64_t)strtoull(argv[2], NULL, 10) : 3000u;
+        wait_current_cmd(timeout_ms);
+    } else if (strcmp(argv[1], "wait-preferred") == 0) {
+        uint64_t timeout_ms = argc >= 4 ? (uint64_t)strtoull(argv[2], NULL, 10) : 5000u;
+        int32_t min_count = argc >= 4 ? atoi(argv[3]) : 1;
+        wait_preferred_cmd(timeout_ms, min_count);
+    } else if (strcmp(argv[1], "detect-current") == 0) {
+        if (argc < 5) {
+            return 2;
+        }
+        detect_current_cmd(argv[2], argv[3], (uint64_t)strtoull(argv[4], NULL, 10));
+    } else if (strcmp(argv[1], "detect-saved") == 0) {
+        if (argc < 6) {
+            return 2;
+        }
+        detect_saved_cmd(argv[2], argv[3], atoi(argv[4]),
+                         (uint64_t)strtoull(argv[5], NULL, 10));
+    } else if (strcmp(argv[1], "stale") == 0) {
+        if (argc < 4) {
+            return 2;
+        }
+        stale_cmd(argv[2], (uint64_t)strtoull(argv[3], NULL, 10));
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;

@@ -1,0 +1,200 @@
+namespace whyfy.app.tests
+
+test "location starting is limited to Linux and Windows within the startup grace" {
+    let t0 = 100_000u64
+    let unknown = whyfy.platform.LOCATION_UNKNOWN
+    assert whyfy.app.location_starting(.Linux, unknown, t0, t0)
+    assert whyfy.app.location_starting(.Linux, unknown, t0 + 9_999u64, t0)
+    assert !whyfy.app.location_starting(.Linux, unknown, t0 + whyfy.app.STARTUP_GRACE_MS, t0)
+    assert whyfy.app.location_starting(.Windows, unknown, t0, t0)
+    assert whyfy.app.location_starting(.Windows, unknown, t0 + 9_999u64, t0)
+    assert !whyfy.app.location_starting(.Windows, unknown, t0 + whyfy.app.STARTUP_GRACE_MS, t0)
+    assert !whyfy.app.location_starting(.Linux, unknown, t0 - 1u64, t0)
+
+    // macOS keeps showing the existing permission wording from the first frame.
+    assert !whyfy.app.location_starting(.MacOs, unknown, t0, t0)
+    assert !whyfy.app.location_starting(.MacOs, unknown, t0 + 1u64, t0)
+
+    // Real decisions and real denials are never a starting state.
+    for st in [
+        whyfy.platform.LOCATION_NOT_DETERMINED,
+        whyfy.platform.LOCATION_RESTRICTED,
+        whyfy.platform.LOCATION_DENIED,
+        whyfy.platform.LOCATION_ALWAYS,
+        whyfy.platform.LOCATION_WHEN_IN_USE,
+    ] {
+        assert !whyfy.app.location_starting(.Linux, st, t0, t0)
+        assert !whyfy.app.location_starting(.Windows, st, t0, t0)
+    }
+}
+
+test "status permission label says starting only during non-macOS startup" {
+    let t0 = 100_000u64
+    let unknown = whyfy.platform.LOCATION_UNKNOWN
+    assert whyfy.app.status_permission_label(.Linux, unknown, t0, t0) == "starting"
+    assert whyfy.app.status_permission_label(.Windows, unknown, t0 + 1u64, t0) == "starting"
+    assert whyfy.app.status_permission_label(.Linux, unknown, t0 + 10_000u64, t0) == "unknown"
+    assert whyfy.app.status_permission_label(.Windows, unknown, t0 + 10_000u64, t0) == "unknown"
+
+    // macOS stays on today's text even at startup.
+    assert whyfy.app.status_permission_label(.MacOs, unknown, t0, t0) == "unknown"
+
+    assert whyfy.app.status_permission_label(.Linux, whyfy.platform.LOCATION_DENIED, t0, t0) == "denied"
+    assert whyfy.app.status_permission_label(.Windows, whyfy.platform.LOCATION_RESTRICTED, t0, t0) == "restricted"
+    assert whyfy.app.status_permission_label(.Linux, whyfy.platform.LOCATION_NOT_DETERMINED, t0, t0) == "not determined"
+    assert whyfy.app.status_permission_label(.Linux, whyfy.platform.LOCATION_WHEN_IN_USE, t0, t0) == "authorized"
+    assert whyfy.app.status_permission_label(.Windows, whyfy.platform.LOCATION_ALWAYS, t0, t0) == "authorized"
+}
+
+test "CLI scan waits only while non-macOS location status is starting" {
+    let t0 = 100_000u64
+    let unknown = whyfy.platform.LOCATION_UNKNOWN
+    assert whyfy.app.scan_gate(.Linux, unknown, t0, t0) == .WaitStarting
+    assert whyfy.app.scan_gate(.Windows, unknown, t0 + whyfy.app.STARTUP_GRACE_MS - 1u64, t0) == .WaitStarting
+    assert whyfy.app.scan_gate(.Linux, unknown, t0 + whyfy.app.STARTUP_GRACE_MS, t0) == .Refuse
+    assert whyfy.app.scan_gate(.Windows, unknown, t0 + whyfy.app.STARTUP_GRACE_MS, t0) == .Refuse
+    assert whyfy.app.scan_gate(.Linux, whyfy.platform.LOCATION_DENIED, t0, t0) == .Refuse
+    assert whyfy.app.scan_gate(.Windows, whyfy.platform.LOCATION_RESTRICTED, t0, t0) == .Refuse
+    assert whyfy.app.scan_gate(.Linux, whyfy.platform.LOCATION_NOT_DETERMINED, t0, t0) == .Refuse
+    assert whyfy.app.scan_gate(.Linux, whyfy.platform.LOCATION_WHEN_IN_USE, t0, t0) == .Accept
+    assert whyfy.app.scan_gate(.Windows, whyfy.platform.LOCATION_ALWAYS, t0, t0) == .Accept
+
+    // macOS refuses an unknown status immediately, as it does today.
+    assert whyfy.app.scan_gate(.MacOs, unknown, t0, t0) == .Refuse
+    assert whyfy.app.scan_gate(.MacOs, whyfy.platform.LOCATION_WHEN_IN_USE, t0, t0) == .Accept
+}
+
+test "saved refresh retries failures with capped backoff and logs only the first failure" {
+    let first = whyfy.app.plan_saved_failed(.Linux, 0u32)
+    assert first.failures == 1u32
+    assert first.delay_ms == 2_000u64
+    assert first.log
+    let second = whyfy.app.plan_saved_failed(.Linux, 1u32)
+    assert second.failures == 2u32
+    assert second.delay_ms == 4_000u64
+    assert !second.log
+    let third = whyfy.app.plan_saved_failed(.Windows, 2u32)
+    assert third.failures == 3u32
+    assert third.delay_ms == 8_000u64
+    assert !third.log
+    assert whyfy.app.plan_saved_failed(.Windows, 3u32).delay_ms == 16_000u64
+    assert whyfy.app.plan_saved_failed(.Linux, 4u32).delay_ms == 32_000u64
+    let capped = whyfy.app.plan_saved_failed(.Linux, 5u32)
+    assert capped.failures == 6u32
+    assert capped.delay_ms == 60_000u64
+    assert !capped.log
+    let overflow = whyfy.app.plan_saved_failed(.Windows, 50u32)
+    assert overflow.failures == 16u32
+    assert overflow.delay_ms == 60_000u64
+    assert !overflow.log
+}
+
+test "saved refresh success schedules the next read and logs only changes" {
+    let first = whyfy.app.plan_saved_ok(.Linux, 0u64, 0u64, 0u32, false)
+    assert first.failures == 0u32
+    assert first.delay_ms == 60_000u64
+    assert first.log
+    let same = whyfy.app.plan_saved_ok(.Linux, 0u64, 0u64, 0u32, true)
+    assert same.delay_ms == 60_000u64
+    assert !same.log
+    let changed = whyfy.app.plan_saved_ok(.Windows, 3u64, 2u64, 0u32, true)
+    assert changed.failures == 0u32
+    assert changed.delay_ms == 60_000u64
+    assert changed.log
+    let recovered = whyfy.app.plan_saved_ok(.Windows, 2u64, 2u64, 4u32, true)
+    assert recovered.failures == 0u32
+    assert recovered.delay_ms == 60_000u64
+    assert recovered.log
+}
+
+test "macOS saved refresh plan stays fixed and always logs" {
+    let ok_same = whyfy.app.plan_saved_ok(.MacOs, 2u64, 2u64, 3u32, true)
+    assert ok_same.failures == 3u32
+    assert ok_same.delay_ms == 60_000u64
+    assert ok_same.log
+    let ok_new = whyfy.app.plan_saved_ok(.MacOs, 0u64, 0u64, 0u32, false)
+    assert ok_new.delay_ms == 60_000u64
+    assert ok_new.log
+    let failed_first = whyfy.app.plan_saved_failed(.MacOs, 0u32)
+    assert failed_first.failures == 0u32
+    assert failed_first.delay_ms == 60_000u64
+    assert failed_first.log
+    let failed_repeat = whyfy.app.plan_saved_failed(.MacOs, 4u32)
+    assert failed_repeat.failures == 4u32
+    assert failed_repeat.delay_ms == 60_000u64
+    assert failed_repeat.log
+}
+
+test "saved refresh timer is read only on Linux and Windows after authorization" {
+    assert whyfy.app.saved_refresh_due(.Linux, true, 0u64, 60_000u64, 60_000u64)
+    assert whyfy.app.saved_refresh_due(.Windows, true, 0u64, 60_001u64, 60_000u64)
+    assert !whyfy.app.saved_refresh_due(.Linux, true, 0u64, 59_999u64, 60_000u64)
+    assert !whyfy.app.saved_refresh_due(.Windows, false, 0u64, 100_000u64, 0u64)
+    assert !whyfy.app.saved_refresh_due(.Linux, true, 1u64, 100_000u64, 0u64)
+    assert !whyfy.app.saved_refresh_due(.Windows, true, 2u64, 100_000u64, 0u64)
+
+    // macOS never enters the scheduled refresh path.
+    assert !whyfy.app.saved_refresh_due(.MacOs, true, 0u64, 1_000_000u64, 0u64)
+}
+
+test "starting popover model uses existing fields with starting text" {
+    let m = whyfy.app.starting_ui_model(true, "Config error")
+    assert m.mode == "live"
+    assert m.menu_title == "∞ ?"
+    assert m.chip == "Starting"
+    assert m.chip_tone == "muted"
+    assert m.ssid == "Starting…"
+    assert m.meta == "Checking Wi-Fi access"
+    assert m.rssi == "—"
+    assert m.rssi_unit == ""
+    assert m.mood == "weak"
+    assert m.spark.len() == 0u64
+    assert !m.auto_on
+    assert m.auto_caption == "Paused until startup finishes"
+    assert m.nearby_chip == ""
+    assert m.rows.len() == 1u64
+    assert m.rows[0].ssid == "Loading saved networks…"
+    assert m.rows[0].sub == "Starting up"
+    assert m.rows[0].badge == ""
+    assert m.rows[0].rssi == "—"
+    assert m.rows[0].rssi_unit == ""
+    assert m.rows[0].bars == 0i64
+    assert m.rows[0].tone == "normal"
+    assert !m.rows[0].current
+    assert !m.rows[0].best
+    assert m.login_on
+    assert m.permission_title == ""
+    assert m.permission_body == ""
+    assert m.permission_button == ""
+    assert m.notice == "Config error"
+
+    let off = whyfy.app.starting_ui_model(false, "")
+    assert !off.auto_on
+    assert !off.login_on
+    assert off.notice == ""
+    assert off.rows.len() == 1u64
+
+    let encoded = std.json.encode(m)
+    assert encoded.contains("\"mode\":\"live\"")
+    assert encoded.contains("\"chip\":\"Starting\"")
+    assert encoded.contains("\"ssid\":\"Starting…\"")
+    assert encoded.contains("\"ssid\":\"Loading saved networks…\"")
+    let decoded = std.json.decode<whyfy.protocol.UiModel>(encoded)?
+    assert decoded.mode == "live"
+    assert decoded.chip == "Starting"
+    assert decoded.rows.len() == 1u64
+    assert !decoded.auto_on
+    assert decoded.permission_button == ""
+}
+
+test "CLI request readiness serializes only Linux and Windows" {
+    assert whyfy.app.cli_request_ready(.Linux, 0u64, false, 300u64, 300u64)
+    assert whyfy.app.cli_request_ready(.Windows, 0u64, false, 301u64, 300u64)
+    assert !whyfy.app.cli_request_ready(.Linux, 1u64, false, 300u64, 0u64)
+    assert !whyfy.app.cli_request_ready(.Windows, 0u64, true, 300u64, 0u64)
+    assert !whyfy.app.cli_request_ready(.Linux, 0u64, false, 299u64, 300u64)
+    assert !whyfy.app.cli_request_ready(.Windows, 0u64, false, 100u64, 300u64)
+
+    // macOS keeps consuming request files as before.
+    assert whyfy.app.cli_request_ready(.MacOs, 1u64, true, 0u64, 300u64)
+}
