@@ -350,7 +350,9 @@ try {
 
     # --status and --scan against the running app from cmd, PowerShell and a pipe.
     $cmdStatus = Invoke-CliFromCmd '--status' (Join-Path $runRoot 'status_cmd.txt')
-    Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, ($cmdStatus.Out.Trim() -replace "`r?`n", ' | '), ($cmdStatus.Err.Trim() -replace "`r?`n", ' | '))
+    $cmdStatusOut = (("" + $cmdStatus.Out).Trim() -replace "`r?`n", ' | ')
+    $cmdStatusErr = (("" + $cmdStatus.Err).Trim() -replace "`r?`n", ' | ')
+    Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, $cmdStatusOut, $cmdStatusErr)
     Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
     $psStatus = Invoke-CliDirect '--status'
     Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out -match 'permission: authorized' -and $psStatus.Out -match 'not connected') '--status from PowerShell reports the running app state'
@@ -358,13 +360,15 @@ try {
     Check ($pipeStatus.ExitCode -eq 0 -and $pipeStatus.Out -match 'permission: authorized' -and $pipeStatus.Out -match 'not connected') '--status through a pipe reports the running app state'
 
     $cmdScan = Invoke-CliFromCmd '--scan' (Join-Path $runRoot 'scan_cmd.txt')
-    Add-ReportLine ("NOTE: cmd --scan exit={0} out='{1}' err='{2}'" -f $cmdScan.ExitCode, ($cmdScan.Out.Trim() -replace "`r?`n", ' | '), ($cmdScan.Err.Trim() -replace "`r?`n", ' | '))
+    $cmdScanOut = (("" + $cmdScan.Out).Trim() -replace "`r?`n", ' | ')
+    $cmdScanErr = (("" + $cmdScan.Err).Trim() -replace "`r?`n", ' | ')
+    Add-ReportLine ("NOTE: cmd --scan exit={0} out='{1}' err='{2}'" -f $cmdScan.ExitCode, $cmdScanOut, $cmdScanErr)
     Check ($cmdScan.ExitCode -ne 0 -and $cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
     $psScan = Invoke-CliDirect '--scan'
     Check ($psScan.ExitCode -ne 0 -and $psScan.Out -match 'Scan failed:') '--scan from PowerShell against the running no-adapter app fails clearly'
     $pipeScan = Invoke-CliPipe '--scan'
     Check ($pipeScan.ExitCode -ne 0 -and $pipeScan.Out -match 'Scan failed:') '--scan through a pipe against the running no-adapter app fails clearly'
-    Add-ReportLine ("NOTE: no-adapter --scan message: {0}" -f (($cmdScan.Out.Trim() -replace "`r?`n", ' | ')))
+    Add-ReportLine ("NOTE: no-adapter --scan message: {0}" -f $cmdScanOut)
 
     # Second start must exit quickly and not create a second window/icon.
     $secondTimedOut = $false

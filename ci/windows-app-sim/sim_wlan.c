@@ -643,14 +643,15 @@ void wf_sim_prepare(void) {
     CreateDirectoryW(g_appdata, NULL);
     CreateDirectoryW(g_localappdata, NULL);
     wchar_t path[1400];
+    wchar_t logdir[1400];
     join_path(path, 1400, g_appdata, L"Whyfy");
     CreateDirectoryW(path, NULL);
     join_path(path, 1400, g_localappdata, L"Whyfy");
     CreateDirectoryW(path, NULL);
     join_path(g_status_path, 1400, path, L"status.txt");
-    join_path(path, 1400, path, L"Logs");
-    CreateDirectoryW(path, NULL);
-    join_path(g_log_path, 1400, path, L"whyfy.log");
+    join_path(logdir, 1400, path, L"Logs");
+    CreateDirectoryW(logdir, NULL);
+    join_path(g_log_path, 1400, logdir, L"whyfy.log");
     join_path(g_report_path, 1400, g_root, L"report.txt");
 
     SetEnvironmentVariableW(L"APPDATA", g_appdata);
