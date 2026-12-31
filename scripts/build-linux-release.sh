@@ -90,5 +90,5 @@ docker run --rm --platform linux/amd64 \
     '
 
 [ -f "$OUT" ] || die "container did not produce $OUT"
-chmod +x "$OUT"
+[ -x "$OUT" ] || die "container output is not executable: $OUT"
 say "Built Linux x64 release binary: $OUT"
