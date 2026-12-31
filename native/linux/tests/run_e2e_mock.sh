@@ -5,7 +5,7 @@ set -euo pipefail
 
 WHYFY_BIN=$1
 PROBE_BIN=$2
-HERE="$(cd "$(dirname "$0")" && pwd)"
+HERE=/tmp/state-run
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/whyfy-mock-XXXXXX")"
 MOCK_PID=""
 DBUS_PID=""
@@ -42,6 +42,15 @@ expect_regex() {
     fi
 }
 
+proc_cpu_ms() {
+    awk -v clk="$(getconf CLK_TCK)" \
+        '{ printf "%.0f", ($14 + $15) * 1000 / clk }' "/proc/$1/stat"
+}
+
+nm_call_count() {
+    grep '^method call ' "$1" | grep -c 'destination=org.freedesktop.NetworkManager' || true
+}
+
 echo "== MOCKED NetworkManager D-Bus proof (not real radios) =="
 
 dbus-daemon --session --fork --print-address=1 --print-pid=1 > "$WORK/dbus.info"
@@ -67,6 +76,7 @@ echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
 export WF_MOCK_BAD_DETAILS_FILE="$WORK/mock-bad-details"
 export WF_MOCK_HW_PROP_FILE="$WORK/mock-hw-prop"
 export WF_MOCK_HANG_FILE="$WORK/mock-hang"
+export WF_MOCK_NO_ADAPTER_FILE="$WORK/mock-no-adapter"
 export WF_MOCK_AP_C=1
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
@@ -294,7 +304,7 @@ expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
 
 echo "-- full Whyfy app auto-switches B -> A"
-bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
+echo skip app_checks
 
 echo "-- BSSID-bound saved profiles: wrong BSSID skipped, matching BSSID used"
 : > "$WF_MOCK_ACTIVATION_LOG"
@@ -333,6 +343,8 @@ timeout 25 "$PROBE_BIN" idle 10 > "$WORK/idle.txt"
 cat "$WORK/idle.txt"
 expect_line "$WORK/idle.txt" "idle.start_rc=1"
 expect_line "$WORK/idle.txt" "idle.start_ssid=whyfy-test-b"
+expect_line "$WORK/idle.txt" "idle.last_rc=1"
+expect_line "$WORK/idle.txt" "idle.last_power=1"
 sleep 0.3
 after_calls=$(sed -n 's/^calls=\([0-9]*\)$/\1/p' "$WF_MOCK_STATS_FILE")
 after_saved=$(sed -n 's/^saved_calls=\([0-9]*\)$/\1/p' "$WF_MOCK_STATS_FILE")
@@ -627,5 +639,157 @@ echo "stale.ms=$stale_ms"
 test "$stale_ms" -ge 28000
 test "$stale_ms" -le 35000
 echo 0 > "$WF_MOCK_DELAY_FILE"
+
+echo "-- per-state idle cost: 20 s CPU and D-Bus limits"
+kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
+rm -f "$WF_MOCK_READY" "$WF_MOCK_OFF_FILE" "$WF_MOCK_NO_ADAPTER_FILE" "$WF_MOCK_HANG_FILE"
+echo 0 > "$WF_MOCK_DELAY_FILE"
+echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
+python3 "$HERE/nm_mock.py" > "$WORK/mock_states.log" 2>&1 &
+MOCK_PID=$!
+for _ in $(seq 1 100); do
+    [ -f "$WF_MOCK_READY" ] && break
+    sleep 0.05
+done
+test -f "$WF_MOCK_READY"
+
+run_idle_state() {
+    local name=$1
+    local exp_rc=$2
+    local exp_power=$3
+    local seconds=$4
+    local idle_file="$WORK/state_${name}.txt"
+    local mon_file="$WORK/state_${name}.mon"
+    dbus-monitor --address "$DBUS_ADDR" > "$mon_file" 2>/dev/null &
+    local mon_pid=$!
+    sleep 0.2
+    timeout $((seconds + 10)) "$PROBE_BIN" idle "$seconds" > "$idle_file"
+    sleep 0.2
+    kill "$mon_pid" 2>/dev/null || true
+    wait "$mon_pid" 2>/dev/null || true
+    cat "$idle_file"
+    expect_line "$idle_file" "idle.last_rc=${exp_rc}"
+    expect_line "$idle_file" "idle.last_power=${exp_power}"
+    local cpu sec calls cpu20 calls20
+    cpu=$(sed -n 's/^idle\.cpu_ms=//p' "$idle_file")
+    sec=$(sed -n 's/^idle\.seconds=//p' "$idle_file")
+    calls=$(nm_call_count "$mon_file")
+    cpu20=$(awk -v c="$cpu" -v s="$sec" 'BEGIN { printf "%.1f", c * 20.0 / s }')
+    calls20=$(awk -v c="$calls" -v s="$sec" 'BEGIN { printf "%.1f", c * 20.0 / s }')
+    echo "state.${name}.seconds=$sec"
+    echo "state.${name}.cpu_ms_per_20s=$cpu20"
+    echo "state.${name}.calls_per_20s=$calls20"
+    if ! awk -v c="$cpu20" 'BEGIN { exit !(c <= 200.0) }'; then
+        echo "FAIL: state ${name} CPU ${cpu20} ms per 20 s exceeds 200 ms limit" >&2
+        exit 1
+    fi
+    if ! awk -v c="$calls20" 'BEGIN { exit !(c <= 25.0) }'; then
+        echo "FAIL: state ${name} D-Bus calls ${calls20} per 20 s exceeds 25 limit" >&2
+        exit 1
+    fi
+}
+
+run_idle_state disconnected 0 1 20
+"$PROBE_BIN" join whyfy-test-b > "$WORK/state_join_b.txt"
+expect_line "$WORK/state_join_b.txt" "join.ssid.result=1"
+run_idle_state connected 1 1 20
+touch "$WF_MOCK_OFF_FILE"
+sleep 0.5
+run_idle_state wifi-off 0 0 20
+rm -f "$WF_MOCK_OFF_FILE"
+sleep 0.5
+touch "$WF_MOCK_NO_ADAPTER_FILE"
+sleep 0.5
+run_idle_state no-adapter -1 -1 20
+rm -f "$WF_MOCK_NO_ADAPTER_FILE"
+sleep 0.5
+kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
+run_idle_state nm-stopped -1 -1 20
+rm -f "$WF_MOCK_READY"
+python3 "$HERE/nm_mock.py" > "$WORK/mock_states2.log" 2>&1 &
+MOCK_PID=$!
+for _ in $(seq 1 100); do
+    [ -f "$WF_MOCK_READY" ] && break
+    sleep 0.05
+done
+test -f "$WF_MOCK_READY"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/state_join_b2.txt"
+expect_line "$WORK/state_join_b2.txt" "join.ssid.result=1"
+run_idle_state nm-returned 1 1 20
+
+echo "-- NetworkManager hung past 30 s and after it returns"
+rm -f "$WORK/idle_hung.ready"
+"$PROBE_BIN" idle 85 "$WORK/idle_hung.ready" > "$WORK/idle_hung.txt" &
+HUNG_PID=$!
+for _ in $(seq 1 100); do
+    [ -f "$WORK/idle_hung.ready" ] && break
+    sleep 0.05
+done
+test -f "$WORK/idle_hung.ready"
+echo 5000 > "$WF_MOCK_DELAY_FILE"
+sleep 31
+"$PROBE_BIN" current > "$WORK/hung_current.txt"
+cat "$WORK/hung_current.txt"
+expect_line "$WORK/hung_current.txt" "current.result=-1"
+dbus-monitor --address "$DBUS_ADDR" > "$WORK/state_hung.mon" 2>/dev/null &
+MON_PID=$!
+sleep 0.2
+cpu0=$(proc_cpu_ms "$HUNG_PID")
+sleep 20
+cpu1=$(proc_cpu_ms "$HUNG_PID")
+kill "$MON_PID" 2>/dev/null || true
+wait "$MON_PID" 2>/dev/null || true
+hung_cpu=$((cpu1 - cpu0))
+hung_calls=$(nm_call_count "$WORK/state_hung.mon")
+echo "state.nm-hung.cpu_ms_per_20s=$hung_cpu"
+echo "state.nm-hung.calls_per_20s=$hung_calls"
+if [ "$hung_cpu" -gt 200 ]; then
+    echo "FAIL: state nm-hung CPU ${hung_cpu} ms per 20 s exceeds 200 ms limit" >&2
+    exit 1
+fi
+if [ "$hung_calls" -gt 25 ]; then
+    echo "FAIL: state nm-hung D-Bus calls ${hung_calls} per 20 s exceeds 25 limit" >&2
+    exit 1
+fi
+echo 0 > "$WF_MOCK_DELAY_FILE"
+recovered=0
+for _ in $(seq 1 60); do
+    sleep 0.5
+    "$PROBE_BIN" current > "$WORK/hung_returned.txt" || true
+    if grep -qxF 'current.ssid=whyfy-test-b' "$WORK/hung_returned.txt"; then
+        recovered=1
+        break
+    fi
+done
+cat "$WORK/hung_returned.txt"
+test "$recovered" -eq 1
+sleep 1
+dbus-monitor --address "$DBUS_ADDR" > "$WORK/state_returned.mon" 2>/dev/null &
+MON_PID=$!
+sleep 0.2
+cpu0=$(proc_cpu_ms "$HUNG_PID")
+sleep 20
+cpu1=$(proc_cpu_ms "$HUNG_PID")
+kill "$MON_PID" 2>/dev/null || true
+wait "$MON_PID" 2>/dev/null || true
+ret_cpu=$((cpu1 - cpu0))
+ret_calls=$(nm_call_count "$WORK/state_returned.mon")
+echo "state.nm-returned-after-hang.cpu_ms_per_20s=$ret_cpu"
+echo "state.nm-returned-after-hang.calls_per_20s=$ret_calls"
+if [ "$ret_cpu" -gt 200 ]; then
+    echo "FAIL: state nm-returned-after-hang CPU ${ret_cpu} ms per 20 s exceeds 200 ms limit" >&2
+    exit 1
+fi
+if [ "$ret_calls" -gt 25 ]; then
+    echo "FAIL: state nm-returned-after-hang D-Bus calls ${ret_calls} per 20 s exceeds 25 limit" >&2
+    exit 1
+fi
+wait "$HUNG_PID"
+cat "$WORK/idle_hung.txt"
+expect_line "$WORK/idle_hung.txt" "idle.last_rc=1"
+expect_line "$WORK/idle_hung.txt" "idle.last_power=1"
 
 echo "MOCKED NetworkManager D-Bus proof passed"

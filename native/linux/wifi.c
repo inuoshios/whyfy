@@ -63,7 +63,6 @@
  * time for an initial/requested refresh. */
 #define WF_NM_WORKER_TIMEOUT_US 4000000ULL
 #define WF_PATH_CAP 256u
-#define WF_SNAPSHOT_BUDGET_MS 250ULL
 #define WF_SNAPSHOT_FIRST_WAIT_MS 200ULL
 #define WF_PREFERRED_WAIT_MS 150ULL
 #define WF_SNAPSHOT_SAFETY_MS 20000ULL
@@ -1752,7 +1751,7 @@ static void *wf_snapshot_thread(void *arg) {
                 wf_snapshot_publish_state(&next, &recovered);
                 uint64_t done = wf_now_ms();
                 next_safety_ms = done + WF_SNAPSHOT_SAFETY_MS;
-                next_strength_ms = done + WF_SNAPSHOT_STRENGTH_MS;
+                next_strength_ms = 0;
                 if (recovered) {
                     sig.saved_dirty = 1;
                     want_saved = 1;
@@ -1793,17 +1792,36 @@ static void *wf_snapshot_thread(void *arg) {
         }
 
         int strength_due = 0;
+        int connected = 0;
+        uint64_t stale_wait_ms = 0;
         char ap_path[WF_PATH_CAP];
         ap_path[0] = '\0';
         pthread_mutex_lock(&g_snap_mutex);
         wf_snapshot_check_stale_locked(&g_snap);
         if (!g_snap.stale && g_snap.current_rc == 1 && g_snap.ap_path[0] != '\0') {
+            connected = 1;
             uint64_t n = wf_now_ms();
             if (next_strength_ms == 0) {
                 next_strength_ms = n + WF_SNAPSHOT_STRENGTH_MS;
             } else if (n >= next_strength_ms) {
                 strength_due = 1;
                 wf_copy_text(ap_path, sizeof(ap_path), g_snap.ap_path);
+            }
+        } else {
+            /* No applicable strength timer when not connected/stale. */
+            next_strength_ms = 0;
+        }
+        if (!g_snap.stale && g_snap.last_state_answer_ms != 0) {
+            uint64_t boot_now = wf_boot_ms();
+            uint64_t stale_at = g_snap.last_state_answer_ms + WF_SNAPSHOT_STALE_MS;
+            if (stale_at <= boot_now) {
+                wf_snapshot_mark_stale_locked(&g_snap);
+                connected = 0;
+                strength_due = 0;
+                next_strength_ms = 0;
+                ap_path[0] = '\0';
+            } else {
+                stale_wait_ms = stale_at - boot_now;
             }
         }
         pthread_mutex_unlock(&g_snap_mutex);
@@ -1833,25 +1851,35 @@ static void *wf_snapshot_thread(void *arg) {
             continue;
         }
 
+        /* Build the wait only from timers that apply in the current state. */
         uint64_t now = wf_now_ms();
         uint64_t wait_ms = 1000;
-        if (next_safety_ms > now) {
-            uint64_t d = next_safety_ms - now;
-            if (d < wait_ms) {
-                wait_ms = d;
+        if (next_safety_ms > 0) {
+            if (next_safety_ms <= now) {
+                wait_ms = 0;
+            } else {
+                uint64_t d = next_safety_ms - now;
+                if (d < wait_ms) {
+                    wait_ms = d;
+                }
             }
-        } else {
-            wait_ms = 0;
         }
-        if (next_strength_ms > 0) {
-            if (next_strength_ms > now) {
+        if (connected && next_strength_ms > 0) {
+            if (next_strength_ms <= now) {
+                wait_ms = 0;
+            } else {
                 uint64_t d = next_strength_ms - now;
                 if (d < wait_ms) {
                     wait_ms = d;
                 }
-            } else {
-                wait_ms = 0;
             }
+        }
+        if (stale_wait_ms > 0 && stale_wait_ms < wait_ms) {
+            wait_ms = stale_wait_ms;
+        }
+        if (wait_ms == 0) {
+            /* Due work is performed by the next pass; never spin in poll(0). */
+            continue;
         }
         int resumed = 0;
         (void)wf_snapshot_wait(signal_bus, wait_ms, &resumed);

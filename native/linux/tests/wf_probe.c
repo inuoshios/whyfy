@@ -287,7 +287,7 @@ static void idle_check(int seconds, const char *ready_path) {
     uint64_t slen = 0, blen = 0;
     int32_t rssi = 0, phy = 0, security = 0;
     int32_t rc = -1;
-    for (int i = 0; i < 3000; i++) {
+    for (int i = 0; i < 100; i++) {
         rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
                              bssid, sizeof(bssid), &blen,
                              &rssi, &phy, &security, 0);

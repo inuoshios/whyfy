@@ -31,6 +31,7 @@ SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
 SETTINGS_IFACE = "org.freedesktop.NetworkManager.Settings"
 CONN_IFACE = "org.freedesktop.NetworkManager.Settings.Connection"
 PROPS_IFACE = "org.freedesktop.DBus.Properties"
+MOCK_IFACE = "org.whyfy.Mock"
 
 STATS_PATH = os.environ.get("WF_MOCK_STATS_FILE", "")
 STATS = {"calls": 0, "saved_calls": 0, "props_calls": 0}
@@ -184,7 +185,24 @@ class Manager(PropsObject):
     def GetDevices(self):
         count_call()
         mock_delay()
+        no_file = os.environ.get("WF_MOCK_NO_ADAPTER_FILE", "")
+        if no_file and os.path.exists(no_file):
+            return dbus.Array([], signature="o")
         return dbus.Array([obj(DEV_PATH)], signature="o")
+
+    @dbus.service.signal(NM_IFACE, signature="o")
+    def DeviceAdded(self, path):
+        pass
+
+    @dbus.service.signal(NM_IFACE, signature="o")
+    def DeviceRemoved(self, path):
+        pass
+
+    @dbus.service.method(MOCK_IFACE, in_signature="o", out_signature="")
+    def SetActiveAccessPoint(self, ap_path):
+        count_call()
+        mock_delay()
+        self.state.set_active_ap(str(ap_path))
 
     @dbus.service.method(NM_IFACE, in_signature="ooo", out_signature="o")
     def ActivateConnection(self, connection, device, specific_object):
@@ -241,6 +259,12 @@ class Device(PropsObject):
         count_call()
         mock_delay()
         return dbus.Array([obj(p) for p in self.state.visible_ap_paths()], signature="o")
+
+    @dbus.service.method(DEV_IFACE, in_signature="", out_signature="")
+    def Disconnect(self):
+        count_call()
+        mock_delay()
+        self.state.disconnect()
 
 
 class AccessPoint(PropsObject):
@@ -402,6 +426,8 @@ class MockState:
         self.pending_source = None
         off_file = os.environ.get("WF_MOCK_OFF_FILE", "")
         self.off_state = bool(off_file and os.path.exists(off_file))
+        no_file = os.environ.get("WF_MOCK_NO_ADAPTER_FILE", "")
+        self.no_adapter_state = bool(no_file and os.path.exists(no_file))
         self.bitrate = 1000
         self.bitrate_ticks = 0
 
@@ -510,6 +536,14 @@ class MockState:
             self.set_props(self.manager, [
                 (NM_IFACE, "WirelessEnabled", dbus.Boolean(not state)),
             ])
+        no_file = os.environ.get("WF_MOCK_NO_ADAPTER_FILE", "")
+        no_adapter = bool(no_file and os.path.exists(no_file))
+        if no_adapter != self.no_adapter_state:
+            self.no_adapter_state = no_adapter
+            if no_adapter:
+                self.manager.DeviceRemoved(obj(DEV_PATH))
+            else:
+                self.manager.DeviceAdded(obj(DEV_PATH))
         self.bitrate_ticks += 1
         if self.bitrate_ticks >= 10:
             self.bitrate_ticks = 0
@@ -574,6 +608,26 @@ class MockState:
         if conn is not None:
             conn.Removed()
         self.settings.ConnectionRemoved(obj(path))
+
+    def set_active_ap(self, path):
+        if path in self.ap_objs:
+            self.set_props(self.device, [
+                (WIFI_IFACE, "ActiveAccessPoint", obj(path)),
+            ])
+
+    def disconnect(self):
+        self.restart_activation_timer()
+        if self.active is not None:
+            self.set_props(self.active, [
+                (ACTIVE_IFACE, "State", u32(4)),
+            ])
+        self.set_props(self.device, [
+            (DEV_IFACE, "State", u32(30)),
+            (DEV_IFACE, "StateReason",
+             dbus.Struct((u32(30), u32(0)), signature="uu")),
+            (DEV_IFACE, "ActiveConnection", obj("/")),
+            (WIFI_IFACE, "ActiveAccessPoint", obj("/")),
+        ])
 
     def visible_ap_paths(self):
         return self.ap_paths

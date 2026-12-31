@@ -396,6 +396,8 @@ kill "$MON_PID" 2>/dev/null || true
 wait "$MON_PID" 2>/dev/null || true
 wait "$IDLE_PID"
 cat "$WORK/idle.txt"
+expect_line "$WORK/idle.txt" "idle.last_rc=1"
+expect_line "$WORK/idle.txt" "idle.last_power=1"
 python3 - "$WORK/nm_calls.txt" <<'PY'
 import collections
 import re
