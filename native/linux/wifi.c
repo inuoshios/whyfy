@@ -60,7 +60,6 @@
  * work directly, they read the background snapshot and only wait a bounded
  * time for an initial/requested refresh. */
 #define WF_NM_WORKER_TIMEOUT_US 4000000ULL
-#define WF_SNAPSHOT_BUDGET_MS 250ULL
 #define WF_SNAPSHOT_INTERVAL_MS 500ULL
 #define WF_SNAPSHOT_FIRST_WAIT_MS 200ULL
 #define WF_PREFERRED_WAIT_MS 150ULL
@@ -833,8 +832,10 @@ static int wf_snapshot_refresh(sd_bus **bus_ptr, WFSnapshot *next) {
         }
     }
     sd_bus *bus = *bus_ptr;
-    wf_thread_deadline_ms = wf_now_ms() + WF_SNAPSHOT_BUDGET_MS;
-    sd_bus_set_method_call_timeout(bus, WF_SNAPSHOT_BUDGET_MS * 1000u);
+    /* Complete snapshots are published even when they take longer than the
+     * 250 ms refresh target; individual D-Bus calls keep their timeout. */
+    wf_thread_deadline_ms = 0;
+    sd_bus_set_method_call_timeout(bus, WF_NM_WORKER_TIMEOUT_US);
     int result = -1;
     WFDeviceList devs = {0};
     int r = wf_enumerate_wifi(bus, &devs);
@@ -872,10 +873,6 @@ static int wf_snapshot_refresh(sd_bus **bus_ptr, WFSnapshot *next) {
     r = wf_snapshot_collect_saved(bus, idx >= 0 ? devs.items[idx].iface : "", next);
     if (r < 0) {
         result = wf_timeout_error(r) ? 0 : -1;
-        goto done;
-    }
-    if (wf_deadline_expired()) {
-        result = 0;
         goto done;
     }
     result = 1;

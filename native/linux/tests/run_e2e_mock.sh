@@ -55,6 +55,8 @@ export WF_MOCK_OFF_FILE="$WORK/wifi-off"
 export WF_MOCK_READY="$WORK/mock.ready"
 export WF_MOCK_DELAY_FILE="$WORK/mock-delay"
 : > "$WF_MOCK_DELAY_FILE"
+export WF_MOCK_SETTINGS_DELAY_FILE="$WORK/mock-settings-delay"
+echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
 export WF_MOCK_SCAN_CONTROL="$WORK/mock-scan"
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
 export WF_MOCK_ACTIVATION_LOG="$WORK/activations.log"
@@ -318,6 +320,32 @@ elapsed=$(( $(date +%s%3N) - t0 ))
 echo "join.timeout_ms=$elapsed"
 test "$elapsed" -ge 3000
 echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
+
+echo "-- complete snapshots that exceed 250 ms are kept"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jslowsetup.txt"
+expect_line "$WORK/jslowsetup.txt" "join.ssid.result=1"
+echo 60 > "$WF_MOCK_DELAY_FILE"
+timeout 10 "$PROBE_BIN" wait-current 4000 > "$WORK/slow_current.txt"
+cat "$WORK/slow_current.txt"
+expect_line "$WORK/slow_current.txt" "wait.current_rc=1"
+expect_line "$WORK/slow_current.txt" "wait.power=1"
+slow_ms=$(sed -n 's/^wait\.current_ms=//p' "$WORK/slow_current.txt")
+echo "slow.current_ms=$slow_ms"
+test "$slow_ms" -ge 250
+test "$slow_ms" -lt 3500
+echo 0 > "$WF_MOCK_DELAY_FILE"
+
+echo "-- many saved profiles loading slower than 250 ms still finish"
+echo 80 > "$WF_MOCK_SETTINGS_DELAY_FILE"
+timeout 10 "$PROBE_BIN" wait-preferred 5000 7 > "$WORK/slow_preferred.txt"
+cat "$WORK/slow_preferred.txt"
+expect_line "$WORK/slow_preferred.txt" "wait.preferred_count=7"
+expect_line "$WORK/slow_preferred.txt" "wait.preferred_current_rc=1"
+slow_pref_ms=$(sed -n 's/^wait\.preferred_ms=//p' "$WORK/slow_preferred.txt")
+echo "slow.preferred_ms=$slow_pref_ms"
+test "$slow_pref_ms" -ge 250
+test "$slow_pref_ms" -lt 3000
+echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
 
 echo "-- join preempted by another connection stops at once and does not roll back"
 "$PROBE_BIN" join whyfy-test-a > "$WORK/jtakeover_start.txt"

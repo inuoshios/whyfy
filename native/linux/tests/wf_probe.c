@@ -342,6 +342,74 @@ static void idle_check(int seconds) {
     printf("idle.last_power=%d\n", (int)last_power);
 }
 
+static void wait_current_cmd(uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint64_t t0 = mono_us();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (;;) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 1);
+        uint64_t elapsed = (mono_us() - t0) / 1000u;
+        if (rc == 1 || rc == 0 || elapsed >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("wait.current_ms=%llu\n", (unsigned long long)((mono_us() - t0) / 1000u));
+    printf("wait.current_rc=%d\n", (int)rc);
+    printf("wait.current_ssid=%s\n", text);
+    printf("wait.power=%d\n", (int)wf_wifi_power());
+}
+
+static void wait_preferred_cmd(uint64_t timeout_ms, int32_t min_count) {
+    wf_location_init();
+    wf_location_request();
+    uint64_t t0 = mono_us();
+    int32_t first = wf_preferred_refresh();
+    int32_t count = wf_preferred_count();
+    for (;;) {
+        count = wf_preferred_count();
+        if (count >= min_count) {
+            break;
+        }
+        if ((mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                                 bssid, sizeof(bssid), &blen,
+                                 &rssi, &phy, &security, 0);
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("wait.preferred_first=%d\n", (int)first);
+    printf("wait.preferred_ms=%llu\n", (unsigned long long)((mono_us() - t0) / 1000u));
+    printf("wait.preferred_count=%d\n", (int)count);
+    printf("wait.preferred_current_rc=%d\n", (int)rc);
+    printf("wait.preferred_current_ssid=%s\n", text);
+    printf("wait.preferred_power=%d\n", (int)wf_wifi_power());
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: wf_probe snapshot|scan|current|preferred|power|join <ssid>|join-invalid\n");
@@ -387,6 +455,13 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "idle") == 0) {
         int seconds = argc >= 3 ? atoi(argv[2]) : 10;
         idle_check(seconds);
+    } else if (strcmp(argv[1], "wait-current") == 0) {
+        uint64_t timeout_ms = argc >= 3 ? (uint64_t)strtoull(argv[2], NULL, 10) : 3000u;
+        wait_current_cmd(timeout_ms);
+    } else if (strcmp(argv[1], "wait-preferred") == 0) {
+        uint64_t timeout_ms = argc >= 4 ? (uint64_t)strtoull(argv[2], NULL, 10) : 5000u;
+        int32_t min_count = argc >= 4 ? atoi(argv[3]) : 1;
+        wait_preferred_cmd(timeout_ms, min_count);
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;

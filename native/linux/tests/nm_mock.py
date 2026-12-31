@@ -317,6 +317,7 @@ class Connection(PropsObject):
     def GetSettings(self):
         count_call(saved=True)
         mock_delay()
+        mock_delay_from("WF_MOCK_SETTINGS_DELAY_FILE")
         if self.broken:
             raise dbus.exceptions.DBusException(
                 "Cannot read connection settings",
