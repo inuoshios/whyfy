@@ -71,7 +71,14 @@
 #define WF_NM_DEVICE_STATE_UNMANAGED 10
 #define WF_NM_DEVICE_STATE_UNAVAILABLE 20
 #define WF_NM_DEVICE_STATE_DISCONNECTED 30
+#define WF_NM_DEVICE_STATE_PREPARE 40
+#define WF_NM_DEVICE_STATE_CONFIG 50
+#define WF_NM_DEVICE_STATE_NEED_AUTH 60
+#define WF_NM_DEVICE_STATE_IP_CONFIG 70
+#define WF_NM_DEVICE_STATE_IP_CHECK 80
+#define WF_NM_DEVICE_STATE_SECONDARIES 90
 #define WF_NM_DEVICE_STATE_ACTIVATED 100
+#define WF_NM_DEVICE_STATE_DEACTIVATING 110
 #define WF_NM_DEVICE_STATE_FAILED 120
 #define WF_NM_WIFI_MODE_UNKNOWN 0
 #define WF_NM_WIFI_MODE_ADHOC 1
@@ -103,6 +110,16 @@ static inline int wf_device_choice_is_client(const WFDeviceChoice *d) {
         return 0;
     }
     return 1;
+}
+
+static inline int wf_device_state_is_changing(uint32_t state) {
+    return state == WF_NM_DEVICE_STATE_PREPARE ||
+           state == WF_NM_DEVICE_STATE_CONFIG ||
+           state == WF_NM_DEVICE_STATE_NEED_AUTH ||
+           state == WF_NM_DEVICE_STATE_IP_CONFIG ||
+           state == WF_NM_DEVICE_STATE_IP_CHECK ||
+           state == WF_NM_DEVICE_STATE_SECONDARIES ||
+           state == WF_NM_DEVICE_STATE_DEACTIVATING;
 }
 
 /* Choose the single managed client-mode Wi-Fi adapter used consistently by

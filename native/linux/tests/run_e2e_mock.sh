@@ -1511,6 +1511,40 @@ test "$add_ms" -lt 1500
 "$PROBE_BIN" current > "$WORK/dyn_after_add.txt"
 expect_line "$WORK/dyn_after_add.txt" "current.ssid=whyfy-test-a"
 
+echo "-- missed signal while the device is changing refreshes within about a second"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetSilentDeviceState(dbus.UInt32(50), dbus.ObjectPath("/"),
+                        dbus_interface="org.whyfy.Mock")
+PY
+rm -f "$WORK/trigger-changing"
+"$PROBE_BIN" detect-current "$WORK/trigger-changing" whyfy-test-a 4000 > "$WORK/changing_detect.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/changing_detect.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-changing"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetSilentDeviceState(dbus.UInt32(100),
+                        dbus.ObjectPath("/org/freedesktop/NetworkManager/AccessPoint/0"),
+                        dbus_interface="org.whyfy.Mock")
+PY
+wait "$DPID"
+cat "$WORK/changing_detect.txt"
+expect_line "$WORK/changing_detect.txt" "detect.current_ok=1"
+expect_line "$WORK/changing_detect.txt" "detect.current_ssid=whyfy-test-a"
+changing_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/changing_detect.txt")
+echo "detect.changing_state_ms=$changing_ms"
+test "$changing_ms" -lt 2000
+
 echo "-- scan deadline: slow start plus hanging RequestScan stays in one absolute 12 s budget"
 sleep 2.3
 echo immediate > "$WF_MOCK_SCAN_CONTROL"

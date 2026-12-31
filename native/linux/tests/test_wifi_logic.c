@@ -250,6 +250,18 @@ static void test_device_selection(void) {
         {WF_NM_WIFI_MODE_INFRA, 1, 30},
     };
     CHECK(wf_choose_wifi_device(unavailable_client, 2) == 0);
+
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_PREPARE));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_CONFIG));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_NEED_AUTH));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_IP_CONFIG));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_IP_CHECK));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_SECONDARIES));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_DEACTIVATING));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_DISCONNECTED));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_ACTIVATED));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_FAILED));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_UNAVAILABLE));
 }
 
 int main(void) {

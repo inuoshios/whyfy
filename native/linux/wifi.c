@@ -66,6 +66,7 @@
 #define WF_SNAPSHOT_FIRST_WAIT_MS 200ULL
 #define WF_PREFERRED_WAIT_MS 150ULL
 #define WF_SNAPSHOT_SAFETY_MS 20000ULL
+#define WF_SNAPSHOT_CHANGING_MS 1000ULL
 #define WF_SNAPSHOT_STRENGTH_MS 4000ULL
 #define WF_SNAPSHOT_RETRY_MS 1000ULL
 #define WF_SNAPSHOT_STALE_MS 30000ULL
@@ -861,6 +862,7 @@ typedef struct {
     uint32_t iface_len;
     int current_rc;  /* -1 unavailable, 0 not connected, 1 connected, -2 bad SSID */
     WFCurrentSnap current;
+    int device_state;
     char device_path[WF_PATH_CAP];
     char ap_path[WF_PATH_CAP];
     int saved_valid;
@@ -1332,6 +1334,7 @@ static int wf_snapshot_refresh_state(sd_bus **bus_ptr, WFSnapshot *next) {
         const WFDevice *d = &devs.items[idx];
         wf_copy_text(next->iface, sizeof(next->iface), d->iface);
         next->iface_len = (uint32_t)strlen(next->iface);
+        next->device_state = (int)d->state;
         wf_copy_text(next->device_path, sizeof(next->device_path), d->path);
     }
     int enabled = 0;
@@ -1400,6 +1403,7 @@ static void wf_snapshot_publish_state(WFSnapshot *next, int *recovered_stale) {
     g_snap.iface_len = next->iface_len;
     g_snap.current_rc = next->current_rc;
     g_snap.current = next->current;
+    g_snap.device_state = next->device_state;
     wf_copy_text(g_snap.device_path, sizeof(g_snap.device_path), next->device_path);
     wf_copy_text(g_snap.ap_path, sizeof(g_snap.ap_path), next->ap_path);
     g_snap.last_state_answer_ms = now_answer;
@@ -1753,7 +1757,11 @@ static void *wf_snapshot_thread(void *arg) {
                 int recovered = 0;
                 wf_snapshot_publish_state(&next, &recovered);
                 uint64_t done = wf_now_ms();
-                next_safety_ms = done + WF_SNAPSHOT_SAFETY_MS;
+                uint64_t refresh_ms =
+                    wf_device_state_is_changing((uint32_t)next.device_state)
+                        ? WF_SNAPSHOT_CHANGING_MS
+                        : WF_SNAPSHOT_SAFETY_MS;
+                next_safety_ms = done + refresh_ms;
                 next_strength_ms = 0;
                 if (recovered) {
                     sig.saved_dirty = 1;

@@ -204,6 +204,12 @@ class Manager(PropsObject):
         mock_delay()
         self.state.set_active_ap(str(ap_path))
 
+    @dbus.service.method(MOCK_IFACE, in_signature="uo", out_signature="")
+    def SetSilentDeviceState(self, state, ap_path):
+        count_call()
+        mock_delay()
+        self.state.set_device_state_silent(int(state), str(ap_path))
+
     @dbus.service.method(NM_IFACE, in_signature="ooo", out_signature="o")
     def ActivateConnection(self, connection, device, specific_object):
         count_call()
@@ -650,6 +656,14 @@ class MockState:
             self.set_props(self.device, [
                 (WIFI_IFACE, "ActiveAccessPoint", obj(path)),
             ])
+
+    def set_device_state_silent(self, state, ap_path):
+        self.device.props[(DEV_IFACE, "State")] = u32(state)
+        self.device.props[(DEV_IFACE, "StateReason")] = dbus.Struct(
+            (u32(state), u32(0)), signature="uu"
+        )
+        self.device.props[(WIFI_IFACE, "ActiveAccessPoint")] = obj(
+            ap_path if ap_path else "/")
 
     def disconnect(self):
         self.restart_activation_timer()

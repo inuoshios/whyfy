@@ -447,7 +447,7 @@ static void detect_current_cmd(const char *trigger, const char *expected,
         rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
                              bssid, sizeof(bssid), &blen,
                              &rssi, &phy, &security, 0);
-        if (rc == 1) {
+        if (rc == 1 || rc == 0) {
             break;
         }
         sleep_ms(50);
