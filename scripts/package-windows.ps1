@@ -87,33 +87,39 @@ function Get-PeImports([string]$Path) {
 }
 
 function Find-VcRuntimeDll([string]$Name) {
-    $roots = New-Object 'System.Collections.Generic.List[string]'
+    $redistRoots = New-Object 'System.Collections.Generic.List[string]'
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path -LiteralPath $vswhere) {
         $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
-        if ($inst) { $roots.Add(($inst | Select-Object -First 1)) }
+        if ($inst) { $redistRoots.Add((Join-Path ($inst | Select-Object -First 1) 'VC\Redist\MSVC')) }
     }
-    foreach ($envName in @('VCINSTALLDIR', 'VSINSTALLDIR')) {
-        $val = [Environment]::GetEnvironmentVariable($envName)
-        if ($val) { $roots.Add($val) }
-    }
-    foreach ($root in $roots) {
-        $redist = Join-Path $root 'VC\Redist\MSVC'
-        if (Test-Path -LiteralPath $redist) {
-            $found = Get-ChildItem -LiteralPath $redist -Recurse -File -Filter $Name -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC[0-9]+\.CRT\\' } |
-                Sort-Object FullName -Descending | Select-Object -First 1
-            if ($found) { return $found.FullName }
-        }
-        $tools = Join-Path $root 'VC\Tools\MSVC'
-        if (Test-Path -LiteralPath $tools) {
-            $found = Get-ChildItem -LiteralPath $tools -Recurse -File -Filter $Name -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '\\bin\\Hostx64\\x64\\' } |
-                Sort-Object FullName -Descending | Select-Object -First 1
-            if ($found) { return $found.FullName }
-        }
+    $vcInstall = [Environment]::GetEnvironmentVariable('VCINSTALLDIR')
+    if ($vcInstall) { $redistRoots.Add((Join-Path $vcInstall 'Redist\MSVC')) }
+    $vsInstall = [Environment]::GetEnvironmentVariable('VSINSTALLDIR')
+    if ($vsInstall) { $redistRoots.Add((Join-Path $vsInstall 'VC\Redist\MSVC')) }
+    foreach ($redist in $redistRoots) {
+        if (-not (Test-Path -LiteralPath $redist)) { continue }
+        $found = Get-ChildItem -LiteralPath $redist -Recurse -File -Filter $Name -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC[0-9]+\.CRT\\' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+        if ($found) { return $found.FullName }
     }
     return $null
+}
+
+function Assert-MicrosoftSigned([string]$Path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($null -eq $sig -or $sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+        $status = if ($null -eq $sig) { 'no signature object' } else { $sig.Status }
+        throw "bundled runtime DLL '$Path' does not have a valid Authenticode signature (status: $status)"
+    }
+    $cert = $sig.SignerCertificate
+    if ($null -eq $cert -or $cert.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)' -or
+        $cert.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        $subject = if ($null -eq $cert) { '' } else { $cert.Subject }
+        throw "bundled runtime DLL '$Path' is not signed by Microsoft Corporation (subject: '$subject')"
+    }
+    Write-Host "Verified valid Microsoft Authenticode signature on $Path ($($cert.Subject))"
 }
 
 $inboxPattern = '^(kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|wlanapi|d2d1|dwrite|windowscodecs|shcore|oleacc|ws2_32|bcrypt|synchronization|ntdll|msvcrt|ucrtbase|combase|comctl32|d3d11|dxgi|rpcrt4|sechost|winmm|propsys|version|userenv)\.dll$|^api-ms-win-'
@@ -138,8 +144,9 @@ try {
     foreach ($dll in $runtimeDlls) {
         $source = Find-VcRuntimeDll $dll
         if (-not $source) {
-            throw "exe imports $dll, which is not a Windows 10/11 inbox DLL, and no redistributable copy was found beside the Visual Studio build tools"
+            throw "exe imports $dll, which is not a Windows 10/11 inbox DLL, and no copy was found under the Visual Studio VC\Redist folder"
         }
+        Assert-MicrosoftSigned $source
         Write-Host "Bundling $dll from $source"
         Copy-Item -LiteralPath $source -Destination (Join-Path $stage $dll)
     }
