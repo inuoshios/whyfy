@@ -149,7 +149,13 @@ function Invoke-ProcessCapture {
 
 function Read-TextIfExists([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    try { return (Get-Content -Raw -LiteralPath $Path) } catch { return '' }
+    try {
+        $t = Get-Content -Raw -LiteralPath $Path
+        if ($null -eq $t) { return '' }
+        return [string]$t
+    } catch {
+        return ''
+    }
 }
 
 function Wait-Until {
@@ -173,12 +179,23 @@ $isolatedEnv = @{
 
 function Invoke-CliFromCmd([string]$Arguments, [string]$OutFile) {
     $batch = Join-Path $runRoot 'cli_cmd.cmd'
-    $content = "@echo off`r`n`"$exePath`" $Arguments | findstr `"^`" > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
-    [System.IO.File]::WriteAllText($batch, $content, [System.Text.ASCIIEncoding]::new())
+    $codeFile = Join-Path $runRoot 'cli_cmd.code'
     if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
-    $r = Invoke-ProcessCapture 'cmd.exe' @('/d', '/c', $batch) $isolatedEnv 30000
+    if (Test-Path -LiteralPath $codeFile) { Remove-Item -LiteralPath $codeFile -Force }
+    $content = "@echo off`r`n`"$exePath`" $Arguments`r`nset RC=%ERRORLEVEL%`r`n> `"$codeFile`" echo %RC%`r`nexit /b %RC%`r`n"
+    [System.IO.File]::WriteAllText($batch, $content, [System.Text.ASCIIEncoding]::new())
+    $probe = Join-Path $PSScriptRoot 'cmd_console_probe.ps1'
+    $shellPath = [Environment]::ProcessPath
+    if (-not $shellPath) { $shellPath = (Get-Process -Id $PID).Path }
+    $r = Invoke-ProcessCapture $shellPath @('-NoProfile', '-NonInteractive', '-File', $probe, '-Batch', $batch, '-OutFile', $OutFile) $isolatedEnv 45000
+    if ($r.ExitCode -ne 0) {
+        throw "cmd console probe failed: $($r.Err) $($r.Out)"
+    }
     $outText = Read-TextIfExists $OutFile
-    return [pscustomobject]@{ ExitCode = $r.ExitCode; Out = $outText; Err = $r.Err }
+    $codeText = (Read-TextIfExists $codeFile).Trim()
+    $code = -1
+    if ($codeText -match '^-?[0-9]+$') { $code = [int]$codeText }
+    return [pscustomobject]@{ ExitCode = $code; Out = $outText; Err = $r.Err }
 }
 
 function Invoke-CliDirect([string]$Arguments) {
@@ -353,7 +370,7 @@ try {
     $cmdStatusOut = (("" + $cmdStatus.Out).Trim() -replace "`r?`n", ' | ')
     $cmdStatusErr = (("" + $cmdStatus.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, $cmdStatusOut, $cmdStatusErr)
-    Check ($cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
+    Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
     $psStatus = Invoke-CliDirect '--status'
     Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out -match 'permission: authorized' -and $psStatus.Out -match 'not connected') '--status from PowerShell reports the running app state'
     $pipeStatus = Invoke-CliPipe '--status'
@@ -363,7 +380,7 @@ try {
     $cmdScanOut = (("" + $cmdScan.Out).Trim() -replace "`r?`n", ' | ')
     $cmdScanErr = (("" + $cmdScan.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --scan exit={0} out='{1}' err='{2}'" -f $cmdScan.ExitCode, $cmdScanOut, $cmdScanErr)
-    Check ($cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
+    Check ($cmdScan.ExitCode -ne 0 -and $cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
     $psScan = Invoke-CliDirect '--scan'
     Check ($psScan.ExitCode -ne 0 -and $psScan.Out -match 'Scan failed:') '--scan from PowerShell against the running no-adapter app fails clearly'
     $pipeScan = Invoke-CliPipe '--scan'
