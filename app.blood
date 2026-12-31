@@ -17,6 +17,8 @@ pub const STARTUP_GRACE_MS: u64 = 10_000u64
 pub const SAVED_REFRESH_MS: u64 = 60_000u64
 pub const SAVED_RETRY_BASE_MS: u64 = 2_000u64
 pub const SAVED_RETRY_MAX_MS: u64 = 60_000u64
+/// Keep one CLI scan answer on disk long enough for every --scan poll (100 ms).
+pub const CLI_RESULT_HOLD_MS: u64 = 300u64
 
 @derive(Copy, Eq)
 enum ManualRequest {
@@ -79,6 +81,7 @@ pub struct Runtime {
     pending_manual: ManualRequest,
     pending_cli_token: str,
     pending_cli_starting: bool,
+    next_cli_result_ms: u64,
     note_text: str,
     note_until_ms: u64,
 
@@ -136,6 +139,7 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         pending_manual: ManualRequest.None,
         pending_cli_token: "",
         pending_cli_starting: false,
+        next_cli_result_ms: 0u64,
         note_text: "",
         note_until_ms: 0u64,
         loc: whyfy.platform.LOCATION_UNKNOWN,
@@ -269,6 +273,32 @@ pub fn scan_gate(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> ScanGate
         .WaitStarting
     } else {
         .Refuse
+    }
+}
+
+/// Whether a new CLI request file may be consumed now. Linux and Windows keep
+/// one request at a time and hold each answer before replacing scan.result.json.
+pub fn cli_request_ready(
+    os: std.os.Os,
+    pending_len: u64,
+    cli_job_active: bool,
+    now: u64,
+    next_result_ms: u64,
+) -> bool {
+    match os {
+        .Linux => pending_len == 0u64 && !cli_job_active && now >= next_result_ms,
+        .Windows => pending_len == 0u64 && !cli_job_active && now >= next_result_ms,
+        _ => true,
+    }
+}
+
+priv fn job_is_cli_scan(job: Job) -> bool {
+    match job {
+        .Scanning { purpose, .. } => match purpose {
+            .CliScan { .. } => true,
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -791,6 +821,16 @@ fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
 }
 
 fn Runtime.poll_scan_request(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+    let cli_job = job_is_cli_scan(r.job)
+    if !cli_request_ready(
+        std.os.target(),
+        r.pending_cli_token.len(),
+        cli_job,
+        now,
+        r.next_cli_result_ms,
+    ) {
+        return
+    }
     let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
         std.sys.IoError { .. } => false,
     }
@@ -822,7 +862,7 @@ fn Runtime.poll_scan_request(mut r: Runtime, now: u64) needs { whyfy.platform.Sy
             r.log("CLI scan requested; waiting for location status")
         },
         .Refuse => {
-            r.write_scan_error(token, "location permission is not granted")
+            r.write_scan_error(token, "location permission is not granted", now)
             r.log("CLI scan request refused: location permission is not granted")
         },
     }
@@ -840,7 +880,7 @@ fn Runtime.update_pending_cli_scan(mut r: Runtime, now: u64) needs { whyfy.platf
         .Refuse => {
             let token = std.mem.replace(mut r.pending_cli_token, move "")
             r.pending_cli_starting = false
-            r.write_scan_error(token, "location permission is not granted")
+            r.write_scan_error(token, "location permission is not granted", now)
             r.log("CLI scan request refused: location permission is not granted")
         },
     }
@@ -854,7 +894,7 @@ fn core_from_entries(entries: [whyfy.platform.ScanEntry]) -> Vec<whyfy.core.Netw
     out
 }
 
-fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platform.ScanEntry]) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platform.ScanEntry], now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     let nets: Vec<whyfy.protocol.ScanNet> = Vec.new<whyfy.protocol.ScanNet>()
     for e in entries {
         nets.push(whyfy.protocol.ScanNet {
@@ -871,9 +911,10 @@ fn Runtime.write_scan_result(mut r: Runtime, token: str, entries: [whyfy.platfor
         .Ok(_) => {}
         .Err(e) => { r.log("could not write scan result: ${e}") }
     }
+    r.next_cli_result_ms = now + CLI_RESULT_HOLD_MS
 }
 
-fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     let result = whyfy.protocol.ScanResult {
         token: token.clone(),
         ok: false,
@@ -886,6 +927,7 @@ fn Runtime.write_scan_error(mut r: Runtime, token: str, message: str) needs { wh
         .Ok(_) => {}
         .Err(e) => { r.log("could not write scan result: ${e}") }
     }
+    r.next_cli_result_ms = now + CLI_RESULT_HOLD_MS
 }
 
 fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
@@ -896,7 +938,7 @@ fn Runtime.start_scan(mut r: Runtime, move purpose: ScanPurpose, now: u64) needs
         match purpose {
             .ManualScan => r.set_note("Couldn't start scan", now, NOTE_SHORT_MS),
             .ManualReconnect => r.set_note("Couldn't start reconnect scan", now, NOTE_SHORT_MS),
-            .CliScan { token } => r.write_scan_error(token, "could not start scan"),
+            .CliScan { token } => r.write_scan_error(token, "could not start scan", now),
             .Auto => {}
         }
         return
@@ -922,13 +964,13 @@ fn Runtime.handle_scan_failed(mut r: Runtime, purpose: ScanPurpose, code: i32, n
     r.log("scan failed (code ${code})")
     if r.pending_cli_token.len() > 0u64 {
         let pending = std.mem.replace(mut r.pending_cli_token, move "")
-        r.write_scan_error(pending, "scan failed (code ${code})")
+        r.write_scan_error(pending, "scan failed (code ${code})", now)
     }
     match purpose {
         .Auto => {}
         .ManualScan => r.set_note("Scan failed (code ${code})", now, NOTE_SHORT_MS),
         .ManualReconnect => r.set_note("Reconnect scan failed (code ${code})", now, NOTE_SHORT_MS),
-        .CliScan { token } => r.write_scan_error(token, "scan failed (code ${code})"),
+        .CliScan { token } => r.write_scan_error(token, "scan failed (code ${code})", now),
     }
 }
 
@@ -936,14 +978,14 @@ fn Runtime.handle_scan_done(mut r: Runtime, purpose: ScanPurpose, entries: Vec<w
     // A CLI waiter can be satisfied by whichever scan finished first.
     if r.pending_cli_token.len() > 0u64 {
         let pending = std.mem.replace(mut r.pending_cli_token, move "")
-        r.write_scan_result(pending, entries)
+        r.write_scan_result(pending, entries, now)
     }
     let all_nets = core_from_entries(entries)
     r.nearby = whyfy.core.rank_allowed(all_nets, r.allowed, 3u64)
     r.apply_scan_current(all_nets)
     match purpose {
         .CliScan { token } => {
-            r.write_scan_result(token, entries)
+            r.write_scan_result(token, entries, now)
             r.next_scan_ms = now + r.cfg.scan_interval_ms
         }
         .ManualScan => {
@@ -1089,7 +1131,7 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sy
         let token = std.mem.replace(mut r.pending_cli_token, move "")
         r.pending_cli_starting = false
         if !r.power_on {
-            r.write_scan_error(token, "wi-fi is off")
+            r.write_scan_error(token, "wi-fi is off", now)
             return
         }
         r.start_scan(move ScanPurpose.CliScan { token: token }, now)
