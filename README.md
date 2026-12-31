@@ -68,7 +68,7 @@ the app:
 curl -fsSL https://raw.githubusercontent.com/inuoshios/whyfy/main/scripts/install.sh | sh
 ```
 
-The installer also accepts `WHYFY_VERSION=1.0.3` to pin a release and
+The installer also accepts `WHYFY_VERSION=1.1.0` to pin a release and
 `WHYFY_NO_OPEN=1` to skip opening the app.
 
 Or download the DMG or ZIP from
@@ -162,9 +162,11 @@ For the `.deb`, run
 
 Tray and desktop notes:
 
-- On GNOME the tray needs the AppIndicator extension (Ubuntu has it). One click
-  opens the tray menu; a double click opens the popover.
-- Elsewhere, such as KDE, one click opens the popover.
+- On GNOME the tray needs the AppIndicator extension (Ubuntu has it). From the
+  published behaviour of these desktops, one click opens the tray menu and a
+  double click opens the popover on GNOME; on KDE and similar desktops, one
+  click opens the popover. These click actions are expected, not tested in a
+  real desktop session.
 - On Wayland the desktop decides where the popover appears.
 - If a saved password is wrong or missing, the desktop may ask for it.
 - NetworkManager reports signal strength as a 0–100 quality value. Whyfy maps
@@ -279,7 +281,7 @@ ignoring upper/lower case and spaces.
 
 ```sh
 make cert       # one-time: creates the "Whyfy Local Dev" signing identity
-make test       # 94 tests, no Wi-Fi needed
+make test       # 94 tests; a Mac runs 88 and skips 6 for Linux and Windows
 make install    # builds, installs to ~/Applications, enables start at login, launches
 make package    # builds dist/: DMG, ZIP, checksums and the rendered Homebrew cask
 ```
@@ -303,7 +305,7 @@ Other targets:
 ### Linux x64
 
 Install Blood 0.0.27 or newer, Clang 16 or newer, and the GTK 3 and libsystemd
-development headers. On Ubuntu or Debian:
+development headers. On Ubuntu and Debian:
 
 ```sh
 sudo apt-get update
@@ -313,12 +315,13 @@ blood build whyfy.main --release --target linux-x64 -o build/whyfy
 ./build/whyfy --version
 ```
 
-On other distributions, install the GTK 3 and libsystemd development files (the
-libraries are listed in `package.blood`). Release binaries are built in an Ubuntu
-22.04 container with Clang 18 by `scripts/build-linux-release.sh` (needs Docker),
-so one binary runs on Ubuntu 22.04 and Debian 12 as well as newer distributions.
-On Linux x86_64, `scripts/package-linux.sh build/whyfy` builds the `.tar.gz`, the
-`.deb` and their `.sha256` files under `dist/linux/`.
+The include paths in `package.blood` fit Debian and Ubuntu only; a build on
+Fedora fails on `glibconfig.h`. On other distributions, use the release
+`.tar.gz` or build with `scripts/build-linux-release.sh`, which builds in an
+Ubuntu 22.04 container with Clang 18 (needs Docker), so one binary runs on
+Ubuntu 22.04 and Debian 12 as well as newer distributions. On Linux x86_64,
+`scripts/package-linux.sh build/whyfy` builds the `.tar.gz`, the `.deb` and
+their `.sha256` files under `dist/linux/`.
 
 ### Windows x64
 
@@ -442,7 +445,7 @@ for 30 seconds, and runs with defaults.
 | `confirm_scans` | `3` | integer `1`–`20` | Consecutive stronger scans before an upgrade |
 | `apple_provider` | `false` | boolean | Accepted for old configs and ignored |
 
-Durations accept Go-style strings such as `"300ms"`, `"1m30s"`, `"1.5s"` and
+Durations accept strings such as `"300ms"`, `"1m30s"`, `"1.5s"` and
 `"1h"`. Numbers are seconds.
 
 A whitelist entry must also be a saved network in the system to be joined without
