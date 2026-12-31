@@ -264,7 +264,7 @@ cat > /etc/NetworkManager/conf.d/90-whyfy-e2e.conf <<EOF
 [main]
 plugins=keyfile
 [connection]
-802-1x.auth-timeout=3
+802-1x.auth-timeout=10
 [device]
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
