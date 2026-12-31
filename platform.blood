@@ -1,11 +1,14 @@
-/// Blood side of the macOS bridge in `native/whyfy.m`.
+/// Blood side of the native C bridge declared in `native/whyfy.h`.
 ///
-/// `Sys` is the only extern service. The wrappers below hide fixed output buffers
-/// and byte counts from the app: they return owned Blood values and never block
-/// the main loop for scanning or joining (those are polled handles).
+/// macOS implements it in `native/whyfy.m` and `native/whyfy_ui.m`; Linux and
+/// Windows have their own implementations under `native/linux` and
+/// `native/windows`. `Sys` is the only extern service. The wrappers below hide
+/// fixed output buffers and byte counts from the app: they return owned Blood
+/// values and never block the main loop for scanning or joining (those are
+/// polled handles).
 namespace whyfy.platform
 
-// Keep these in sync with the WF_CLICK_* enum in native/whyfy_ui.m.
+// Keep these in sync with WF_CLICK_* in native/whyfy.h and native/whyfy_ui.m.
 pub const CLICK_AUTO: u32 = 1u32
 pub const CLICK_SCAN: u32 = 2u32
 pub const CLICK_RECONNECT: u32 = 4u32
@@ -14,16 +17,19 @@ pub const CLICK_LOCATION_SETTINGS: u32 = 16u32
 pub const CLICK_QUIT: u32 = 32u32
 pub const CLICK_LOGIN: u32 = 64u32
 
-/// `CLLocationManager.authorizationStatus` values.
+/// Location authorization states (macOS `CLLocationManager.authorizationStatus`
+/// numbering; other systems map to these or return `LOCATION_WHEN_IN_USE` when
+/// reading Wi-Fi names needs no permission; see `native/whyfy.h`).
 pub const LOCATION_NOT_DETERMINED: i32 = 0i32
 pub const LOCATION_RESTRICTED: i32 = 1i32
 pub const LOCATION_DENIED: i32 = 2i32
 pub const LOCATION_ALWAYS: i32 = 3i32
 pub const LOCATION_WHEN_IN_USE: i32 = 4i32
-/// Status has not arrived from CoreLocation yet.
+/// Status has not arrived or is not available yet.
 pub const LOCATION_UNKNOWN: i32 = -1i32
 
-/// `SMAppService.status` values on macOS 13+.
+/// `SMAppService.status` values on macOS 13+; backends without login-item
+/// support return -1 (see `native/whyfy.h`).
 pub const LOGIN_NOT_REGISTERED: i32 = 0i32
 pub const LOGIN_ENABLED: i32 = 1i32
 pub const LOGIN_REQUIRES_APPROVAL: i32 = 2i32
@@ -94,7 +100,7 @@ pub extern service Sys {
     fn process_id() -> i32 = "wf_process_id"
 }
 
-/// The current connection as reported by CoreWLAN.
+/// The current connection as reported by the native Wi-Fi backend.
 pub struct CurrentInfo {
     pub ssid: str,
     pub bssid: str,
@@ -103,7 +109,7 @@ pub struct CurrentInfo {
     pub security: i32,
 }
 
-/// One nearby network from a CoreWLAN scan. SSID and BSSID are never empty.
+/// One nearby network from a native scan. SSID is never empty; BSSID may be empty.
 pub struct ScanEntry {
     pub ssid: str,
     pub bssid: str,
@@ -286,7 +292,8 @@ pub fn scan_results(handle: u64) -> Vec<ScanEntry> needs { Sys } {
 
 pub fn join_start(ssid: str) -> u64 needs { Sys } { Sys.join_start(ssid) }
 
-/// Saved networks from macOS (`networksetup -listpreferredwirelessnetworks`).
+/// Saved networks from the platform backend (macOS:
+/// `networksetup -listpreferredwirelessnetworks`).
 pub fn preferred_networks() -> PreferredResult needs { Sys } {
     let names: Vec<str> = Vec.new<str>()
     let refreshed = Sys.preferred_refresh()

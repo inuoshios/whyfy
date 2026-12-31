@@ -1,11 +1,11 @@
-/// JSON config for Whyfy, stored at `~/.whyfy.json`.
+/// JSON config for Whyfy, stored at `whyfy.paths.Paths.config` (per-OS).
 ///
 /// Accepted keys:
 /// - `scan_interval`: Go-style duration string ("5s", "1m30s") or seconds as a number.
 /// - `switch_threshold_dbm`: integer 1..=60 (default 10).
 /// - `cooldown_period`: duration string or seconds (default "5m").
-/// - `whitelist`: array of SSIDs; empty or absent means use macOS saved networks.
-/// - `apple_provider`: accepted for old configs, ignored (CoreWLAN + networksetup is always used).
+/// - `whitelist`: array of SSIDs; empty or absent means use the OS saved networks.
+/// - `apple_provider`: accepted for old macOS configs, ignored (the platform backend is always used).
 /// - `confirm_scans`: optional integer 1..=20, consecutive stronger scans before upgrading (default 3).
 ///
 /// Unknown keys are ignored. Anything invalid is rejected with a message naming the field;

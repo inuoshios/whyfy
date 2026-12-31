@@ -3,10 +3,16 @@
 /// app to scan through `scan.request` / `scan.result.json`.
 namespace whyfy.cli
 
-const USAGE: str = "usage: whyfy [--status | --scan | --help | --version]\n\nWhyfy is a macOS Wi-Fi switcher. Run it with no arguments (or from Whyfy.app)\nto show the menu bar app. --status and --scan talk to the running app.\n"
+const USAGE_MACOS: str = "usage: whyfy [--status | --scan | --help | --version]\n\nWhyfy is a macOS Wi-Fi switcher. Run it with no arguments (or from Whyfy.app)\nto show the menu bar app. --status and --scan talk to the running app.\n"
+
+const USAGE_OTHER: str = "usage: whyfy [--status | --scan | --help | --version]\n\nWhyfy is a Wi-Fi switcher. Run it with no arguments to start the app.\n--status and --scan talk to the running app.\n"
 
 pub fn usage_text() -> str {
-    USAGE
+    if std.os.target() is .MacOs {
+        USAGE_MACOS
+    } else {
+        USAGE_OTHER
+    }
 }
 
 fn pad_right(s: str, width: u64) -> str {
@@ -22,7 +28,11 @@ pub fn status(p: whyfy.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio } fa
         std.sys.IoError { .. } => false,
     }
     if !exists {
-        std.sys.Stdio.write_out("Whyfy is not running (no status file). Start Whyfy.app first.\n")?
+        if std.os.target() is .MacOs {
+            std.sys.Stdio.write_out("Whyfy is not running (no status file). Start Whyfy.app first.\n")?
+        } else {
+            std.sys.Stdio.write_out("Whyfy is not running (no status file). Start Whyfy first.\n")?
+        }
         return 1u8
     }
     let text: str = try { std.sys.Fs.read_text(p.status_path)? } catch {
@@ -146,12 +156,20 @@ pub fn set_login(on: bool) -> u8 needs { whyfy.platform.Sys, std.sys.Stdio } fai
     let rc = whyfy.platform.login_item_set(on)
     let verb = if on { "enable" } else { "disable" }
     if rc != 0i32 {
-        std.sys.Stdio.write_out("Could not ${verb} start at login (code ${rc}). Run this from the installed Whyfy.app.\n")?
+        if std.os.target() is .MacOs {
+            std.sys.Stdio.write_out("Could not ${verb} start at login (code ${rc}). Run this from the installed Whyfy.app.\n")?
+        } else {
+            std.sys.Stdio.write_out("Could not ${verb} start at login (code ${rc}).\n")?
+        }
         return 1u8
     }
     let st = whyfy.platform.login_item_status()
     if st == whyfy.platform.LOGIN_REQUIRES_APPROVAL {
-        std.sys.Stdio.write_out("Start at login registered; approve Whyfy in System Settings > General > Login Items.\n")?
+        if std.os.target() is .MacOs {
+            std.sys.Stdio.write_out("Start at login registered; approve Whyfy in System Settings > General > Login Items.\n")?
+        } else {
+            std.sys.Stdio.write_out("Start at login registered; approve Whyfy in your login settings.\n")?
+        }
     } else if on {
         std.sys.Stdio.write_out("Start at login enabled.\n")?
     } else {

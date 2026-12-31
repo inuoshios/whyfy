@@ -71,7 +71,7 @@ pub fn ssid_allowed(allowed: [str], ssid: str) -> bool {
 }
 
 /// Strongest allowed network with a known signal; duplicate SSIDs collapse to their
-/// strongest BSSID, and empty or macOS-redacted names are never candidates.
+/// strongest BSSID, and empty or redacted names are never candidates.
 pub fn best_allowed(scan: [Network], allowed: [str]) -> Option<Network> {
     let found: bool = false
     let best_rssi: i32 = 0i32

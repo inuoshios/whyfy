@@ -1,8 +1,8 @@
-/// Whyfy menu bar app runtime.
+/// Whyfy desktop app runtime.
 ///
-/// Everything in this file runs on the main thread. Blocking macOS work (CoreWLAN
-/// scans, networksetup joins) happens in native background jobs that the loop polls,
-/// so the menu stays responsive and at most one scan or join is ever in flight.
+/// Everything in this file runs on the main thread. Blocking native work (Wi-Fi
+/// scans and joins) happens in native background jobs that the loop polls, so the
+/// UI stays responsive and at most one scan or join is ever in flight.
 namespace whyfy.app
 
 priv const PHASE_WAITING: i32 = 0i32
@@ -211,7 +211,11 @@ priv fn join_error_label(code: i32) -> str {
     } else if code == -12i32 {
         "the network is not in the scan results"
     } else if code == -14i32 {
-        "the join was accepted but the Mac did not connect"
+        if std.os.target() is .MacOs {
+            "the join was accepted but the Mac did not connect"
+        } else {
+            "the join was accepted but the computer did not connect"
+        }
     } else if code == -23i32 {
         "the system rejected the join"
     } else if code == -24i32 {
@@ -261,9 +265,17 @@ fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } 
     if res.ok {
         let count = res.names.len()
         r.saved = res.names
-        r.log("loaded ${count} saved networks from macOS")
+        if std.os.target() is .MacOs {
+            r.log("loaded ${count} saved networks from macOS")
+        } else {
+            r.log("loaded ${count} saved networks")
+        }
     } else {
-        r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
+        if std.os.target() is .MacOs {
+            r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
+        } else {
+            r.log("could not read saved networks; keeping ${r.saved.len()} previously loaded")
+        }
     }
     r.rebuild_allowed()
     r.next_saved_ms = now + 60_000u64
@@ -300,7 +312,11 @@ fn Runtime.update_location(mut r: Runtime, now: u64) needs { whyfy.platform.Sys 
         r.log("location access granted")
         r.on_authorized(now)
     } else if phase == PHASE_DENIED {
-        r.log("location access is denied or restricted (status ${st}); allow Whyfy in System Settings > Privacy & Security > Location Services")
+        if std.os.target() is .MacOs {
+            r.log("location access is denied or restricted (status ${st}); allow Whyfy in System Settings > Privacy & Security > Location Services")
+        } else {
+            r.log("location access is denied or restricted (status ${st}); allow Whyfy in system privacy settings")
+        }
         r.current = .None
         r.last_ssid = ""
         r.monitor.clear_candidate()
@@ -496,7 +512,7 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
         r.iface = whyfy.platform.iface_name()
     }
     // Power changes are user actions; checking once a second is plenty and much
-    // cheaper than asking CoreWLAN on every loop pass.
+    // cheaper than asking the native backend on every loop pass.
     if now >= r.next_power_ms {
         r.next_power_ms = now + 1_000u64
         let pw = whyfy.platform.power()
@@ -756,7 +772,7 @@ fn Runtime.handle_join_done(mut r: Runtime, ssid: str, purpose: JoinPurpose, cod
         r.set_note("Connected to ${ssid}", now, NOTE_SHORT_MS)
         r.next_scan_ms = now + r.cfg.scan_interval_ms
         r.refresh_current(r.ui_open)
-        // A successful join can change macOS's saved-network list.
+        // A successful join can change the saved-network list.
         if r.cfg.whitelist.len() == 0u64 {
             r.refresh_saved(now)
         }
@@ -845,6 +861,11 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sy
 
 fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     let st = whyfy.platform.login_item_status()
+    let approval_note = if std.os.target() is .MacOs {
+        "Approve Whyfy in System Settings → Login Items"
+    } else {
+        "Approve Whyfy in your login settings"
+    }
     r.login_status = st
     if st == whyfy.platform.LOGIN_ENABLED {
         let rc = whyfy.platform.login_item_set(false)
@@ -858,19 +879,23 @@ fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     } else if st == whyfy.platform.LOGIN_NOT_REGISTERED || st == whyfy.platform.LOGIN_NOT_FOUND {
         let rc = whyfy.platform.login_item_set(true)
         if rc != 0i32 {
-            r.log("could not turn on start at login (code ${rc}); install the app to ~/Applications or /Applications")
+            if std.os.target() is .MacOs {
+                r.log("could not turn on start at login (code ${rc}); install the app to ~/Applications or /Applications")
+            } else {
+                r.log("could not turn on start at login (code ${rc})")
+            }
             r.set_note("Couldn't enable start at login (code ${rc})", now, NOTE_LONG_MS)
         } else {
             r.log("start at login turned on")
             let after = whyfy.platform.login_item_status()
             if after == whyfy.platform.LOGIN_REQUIRES_APPROVAL {
-                r.set_note("Approve Whyfy in System Settings → Login Items", now, NOTE_LONG_MS)
+                r.set_note(approval_note, now, NOTE_LONG_MS)
             } else {
                 r.set_note("Start at login: on", now, NOTE_SHORT_MS)
             }
         }
     } else if st == whyfy.platform.LOGIN_REQUIRES_APPROVAL {
-        r.set_note("Approve Whyfy in System Settings → Login Items", now, NOTE_LONG_MS)
+        r.set_note(approval_note, now, NOTE_LONG_MS)
     } else {
         r.log("start at login is not available (status ${st})")
         r.set_note("Start at login isn't available here", now, NOTE_SHORT_MS)
@@ -924,7 +949,11 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.pl
     if (clicks & whyfy.platform.CLICK_LOCATION_SETTINGS) != 0u32 {
         let rc = whyfy.platform.open_location_settings()
         if rc != 0i32 {
-            r.set_note("Couldn't open System Settings", now, NOTE_SHORT_MS)
+            if std.os.target() is .MacOs {
+                r.set_note("Couldn't open System Settings", now, NOTE_SHORT_MS)
+            } else {
+                r.set_note("Couldn't open location settings", now, NOTE_SHORT_MS)
+            }
         }
     }
     if (clicks & whyfy.platform.CLICK_QUIT) != 0u32 {
@@ -970,10 +999,16 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     if !r.is_authorized() {
         let denied = r.loc == whyfy.platform.LOCATION_DENIED || r.loc == whyfy.platform.LOCATION_RESTRICTED
         let perm_title = if denied { "Location access is off" } else { "Location access is needed" }
-        let perm_body = if denied {
-            "macOS hides Wi-Fi names without Location access, so Whyfy can’t tell which saved network has the strongest signal."
+        let perm_body = if std.os.target() is .MacOs {
+            if denied {
+                "macOS hides Wi-Fi names without Location access, so Whyfy can’t tell which saved network has the strongest signal."
+            } else {
+                "Approve the macOS Location prompt so Whyfy can read Wi-Fi names and signal strengths."
+            }
+        } else if denied {
+            "Whyfy isn’t allowed to read Wi-Fi names, so it can’t tell which saved network has the strongest signal."
         } else {
-            "Approve the macOS Location prompt so Whyfy can read Wi-Fi names and signal strengths."
+            "Allow Whyfy to read Wi-Fi names and signal strengths."
         }
         return whyfy.protocol.UiModel {
             mode: "permission",
@@ -1225,13 +1260,19 @@ fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.
 }
 
 /// Run the menu bar app until Quit. Returns the process exit code.
-pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     whyfy.platform.app_init()
     if !whyfy.platform.single_instance() {
         return 0u8
     }
     let home = whyfy.paths.home_dir()
-    let p = whyfy.paths.Paths.for_home(home)
+    let p = match whyfy.paths.Paths.for_home(home) {
+        .Ok(value) => value,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Whyfy: ${e.message}")
+            return 1u8
+        },
+    }
 
     match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
         .Ok(_) => {}
@@ -1253,7 +1294,11 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
     r.log("whyfy starting")
     r.log("config: scan_interval=${r.cfg.scan_interval_ms}ms threshold=${r.cfg.switch_threshold_dbm}dBm cooldown=${r.cfg.cooldown_ms}ms confirm_scans=${r.cfg.confirm_scans} whitelist=${r.cfg.whitelist.len()}")
     if r.cfg.apple_provider {
-        r.log("note: apple_provider is ignored; CoreWLAN and networksetup are always used together")
+        if std.os.target() is .MacOs {
+            r.log("note: apple_provider is ignored; CoreWLAN and networksetup are always used together")
+        } else {
+            r.log("note: apple_provider is ignored")
+        }
     }
     if startup_note.len() > 0u64 {
         r.log(startup_note)
