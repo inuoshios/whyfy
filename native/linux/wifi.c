@@ -66,8 +66,8 @@
 #define WF_PREFERRED_WAIT_MS 150ULL
 
 #define WF_SCAN_FRESH_MS 2000ULL
-#define WF_SCAN_DEADLINE_MS 15000ULL
-#define WF_JOIN_SCAN_WAIT_MS 5000ULL
+#define WF_SCAN_DEADLINE_MS 12000ULL
+#define WF_JOIN_SCAN_WAIT_MS 9000ULL
 #define WF_JOIN_TIMEOUT_MS 12000ULL
 #define WF_ROLLBACK_TIMEOUT_MS 6000ULL
 #define WF_LINUX_JOIN_ERR_INTERNAL (-100)
@@ -143,11 +143,33 @@ static int wf_budget_arm(sd_bus *bus) {
     }
     uint64_t remaining_ms = wf_thread_deadline_ms - now;
     uint64_t remaining_us = remaining_ms * 1000u;
+    if (remaining_us > WF_NM_WORKER_TIMEOUT_US) {
+        remaining_us = WF_NM_WORKER_TIMEOUT_US;
+    }
     if (remaining_us < 1000u) {
         remaining_us = 1000u;
     }
     (void)sd_bus_set_method_call_timeout(bus, remaining_us);
     return 0;
+}
+
+static uint64_t wf_call_timeout_us(const sd_bus *bus) {
+    (void)bus;
+    uint64_t timeout_us = WF_NM_WORKER_TIMEOUT_US;
+    if (wf_thread_deadline_ms != 0) {
+        uint64_t now = wf_now_ms();
+        if (now >= wf_thread_deadline_ms) {
+            return 0;
+        }
+        uint64_t remaining_us = (wf_thread_deadline_ms - now) * 1000u;
+        if (remaining_us < timeout_us) {
+            timeout_us = remaining_us;
+        }
+    }
+    if (timeout_us < 1000u) {
+        timeout_us = 1000u;
+    }
+    return timeout_us;
 }
 
 static int wf_deadline_expired(void) {
@@ -1159,7 +1181,12 @@ static int wf_request_scan_device(sd_bus *bus, const char *dev_path, sd_bus_erro
     }
     sd_bus_message *reply = NULL;
     if (r >= 0) {
-        r = sd_bus_call(bus, m, WF_NM_WORKER_TIMEOUT_US, err, &reply);
+        uint64_t timeout_us = wf_call_timeout_us(bus);
+        if (timeout_us == 0) {
+            r = -ETIMEDOUT;
+        } else {
+            r = sd_bus_call(bus, m, timeout_us, err, &reply);
+        }
     }
     if (reply != NULL) {
         sd_bus_message_unref(reply);
@@ -1169,6 +1196,10 @@ static int wf_request_scan_device(sd_bus *bus, const char *dev_path, sd_bus_erro
 }
 
 static int wf_device_has_aps(sd_bus *bus, const char *dev_path) {
+    int br = wf_budget_arm(bus);
+    if (br < 0) {
+        return 0;
+    }
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
     int r = sd_bus_call_method(bus, WF_NM_SERVICE, dev_path, WF_NM_IFACE_WIRELESS,
@@ -1195,14 +1226,18 @@ static int wf_device_has_aps(sd_bus *bus, const char *dev_path) {
 
 static void wf_scan_worker(WFScanJob *job) {
     int32_t result = WF_SCAN_ERR_SCAN_FAILED;
+    wf_thread_deadline_ms = wf_now_ms() + WF_SCAN_DEADLINE_MS;
     sd_bus *bus = wf_bus_open(WF_NM_WORKER_TIMEOUT_US);
     if (bus == NULL) {
         result = WF_SCAN_ERR_NO_INTERFACE;
         goto finish;
     }
     WFDeviceList devs = {0};
-    if (wf_enumerate_wifi(bus, &devs) < 0) {
-        result = WF_SCAN_ERR_NO_INTERFACE;
+    int er = wf_enumerate_wifi(bus, &devs);
+    if (er < 0) {
+        result = wf_deadline_expired() || wf_timeout_error(er)
+                     ? WF_SCAN_ERR_SCAN_FAILED
+                     : WF_SCAN_ERR_NO_INTERFACE;
         goto cleanup;
     }
     int32_t idx = wf_primary_device_index(&devs);
@@ -1214,7 +1249,8 @@ static void wf_scan_worker(WFScanJob *job) {
     int enabled = 0;
     int hardware = 0;
     if (wf_read_power(bus, &enabled, &hardware) < 0) {
-        result = WF_SCAN_ERR_NO_INTERFACE;
+        result = wf_deadline_expired() ? WF_SCAN_ERR_SCAN_FAILED
+                                       : WF_SCAN_ERR_NO_INTERFACE;
         goto cleanup;
     }
     if (!enabled || !hardware) {
@@ -1280,8 +1316,18 @@ static void wf_scan_worker(WFScanJob *job) {
     WFRecordList records = {0};
     int query_ok = 0;
     int mem_failed = 0;
+    int timed_out = 0;
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
+    if (wf_deadline_expired()) {
+        result = WF_SCAN_ERR_SCAN_FAILED;
+        goto cleanup;
+    }
+    int br = wf_budget_arm(bus);
+    if (br < 0) {
+        result = WF_SCAN_ERR_SCAN_FAILED;
+        goto cleanup;
+    }
     int r = sd_bus_call_method(bus, WF_NM_SERVICE, dev->path, WF_NM_IFACE_WIRELESS,
                                "GetAccessPoints", &err, &reply, "");
     sd_bus_error_free(&err);
@@ -1300,12 +1346,22 @@ static void wf_scan_worker(WFScanJob *job) {
                     mem_failed = 1;
                     break;
                 }
+                if (wf_deadline_expired()) {
+                    timed_out = 1;
+                    break;
+                }
             }
             (void)sd_bus_message_exit_container(reply);
         }
     }
     if (reply != NULL) {
         sd_bus_message_unref(reply);
+    }
+
+    if (timed_out) {
+        wf_records_free(&records);
+        result = WF_SCAN_ERR_SCAN_FAILED;
+        goto cleanup;
     }
 
     if (mem_failed) {
@@ -1326,6 +1382,7 @@ cleanup:
     wf_devices_free(&devs);
     wf_bus_close(bus);
 finish:
+    wf_thread_deadline_ms = 0;
     atomic_store_explicit(&job->state, result, memory_order_release);
 }
 
@@ -2120,6 +2177,10 @@ static int wf_bssid_list_add(WFBssidList *list, const uint8_t bssid[6]) {
 static int wf_find_target_ap(sd_bus *bus, const char *dev_path,
                              const uint8_t *ssid, size_t len,
                              WFBssidList *bssids) {
+    int br = wf_budget_arm(bus);
+    if (br < 0) {
+        return br;
+    }
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
     int r = sd_bus_call_method(bus, WF_NM_SERVICE, dev_path, WF_NM_IFACE_WIRELESS,
@@ -2180,6 +2241,10 @@ static int wf_find_target_ap(sd_bus *bus, const char *dev_path,
 }
 
 static int wf_get_device_failure_reason(sd_bus *bus, const char *dev_path, uint32_t *reason) {
+    int br = wf_budget_arm(bus);
+    if (br < 0) {
+        return br;
+    }
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
     int r = sd_bus_get_property(bus, WF_NM_SERVICE, dev_path, WF_NM_IFACE_DEVICE,

@@ -137,6 +137,32 @@ if grep -Eq '^scan\[[0-9]+\]\.ssid=$' "$WORK/snap.txt"; then
     exit 1
 fi
 
+echo "-- scan waits through NetworkManager's 8 s limit between scans while connected"
+sleep 2.3
+echo "delay:8500" > "$WF_MOCK_SCAN_CONTROL"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_limit.txt"
+cat "$WORK/scan_limit.txt"
+expect_line "$WORK/scan_limit.txt" "scan.result=1"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "scan.limit_ms=$elapsed"
+test "$elapsed" -ge 8300
+test "$elapsed" -lt 12000
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
+
+echo "-- scan fails within its 12 s deadline when D-Bus calls hang"
+sleep 2.3
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
+echo 3000 > "$WF_MOCK_DELAY_FILE"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_hang.txt"
+cat "$WORK/scan_hang.txt"
+expect_line "$WORK/scan_hang.txt" "scan.result=-3"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "scan.hang_ms=$elapsed"
+test "$elapsed" -lt 16000
+echo 0 > "$WF_MOCK_DELAY_FILE"
+
 echo "-- scan waits for a delayed fresh scan instead of returning old results"
 sleep 2.3
 echo "delay:4500" > "$WF_MOCK_SCAN_CONTROL"
@@ -157,7 +183,8 @@ cat "$WORK/scan_never.txt"
 expect_line "$WORK/scan_never.txt" "scan.result=-3"
 elapsed=$(( $(date +%s%3N) - t0 ))
 echo "scan.never_ms=$elapsed"
-test "$elapsed" -ge 14000
+test "$elapsed" -ge 10000
+test "$elapsed" -lt 16000
 
 echo "-- a scan that just finished satisfies a new request"
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
@@ -174,8 +201,14 @@ test "$elapsed" -lt 2000
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
 
 echo "-- failed joins map to contract codes"
+t0=$(date +%s%3N)
 "$PROBE_BIN" join whyfy-test-missing > "$WORK/j.txt"
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=-12"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "join.missing_ms=$elapsed"
+test "$elapsed" -ge 8500
+test "$elapsed" -lt 14000
 "$PROBE_BIN" join whyfy-test-denied > "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=-23"
 "$PROBE_BIN" join whyfy-test-fail > "$WORK/j.txt"
