@@ -1918,6 +1918,12 @@ fi
 echo "adapter_removed.during_activation=no_rollback"
 rm -f "$WF_MOCK_NO_ADAPTER_FILE" "$WF_MOCK_HANG_FILE"
 
+echo "-- CLI --scan during an 8 s join is answered within its 20 s limit"
+start_fresh_mock cli_scan
+echo 8000 > "$WF_MOCK_SUCCESS_DELAY_FILE"
+bash "$HERE/app_join_scan_check.sh" "$WHYFY_BIN" "$WORK"
+rm -f "$WF_MOCK_SUCCESS_DELAY_FILE"
+
 echo "-- device stuck in CONFIG has bounded refresh calls (growing interval, max 20 s)"
 start_fresh_mock stuck_changing
 python3 - "$DBUS_ADDR" <<'PY'
