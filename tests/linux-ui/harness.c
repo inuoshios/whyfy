@@ -1379,14 +1379,19 @@ static void test_second_instance(void) {
     CHECK(n > 0, "resolve own executable for second launch");
     if (n <= 0) return;
     exe[n] = '\0';
-    char *argv[] = { exe, (char *)"second-instance-child", (char *)g_fixtures, NULL };
+    char *errfile = g_strdup_printf("%s/whyfy-second-%ld.err", g_get_tmp_dir(), (long)getpid());
+    remove(errfile);
+    const char *script = "exec \"$1\" second-instance-child \"$2\" 2>\"$3\"";
+    char *argv[] = { (char *)"sh", (char *)"-c", (char *)script, (char *)"sh",
+                     exe, (char *)g_fixtures, errfile, NULL };
     GPid pid = 0;
     GError *error = NULL;
-    gboolean spawned = g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+    gboolean spawned = g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_SEARCH_PATH,
                                      NULL, NULL, &pid, &error);
     CHECK(spawned, "spawn second Whyfy process");
     if (!spawned) {
         if (error != NULL) g_error_free(error);
+        g_free(errfile);
         return;
     }
     int status = 0;
@@ -1407,6 +1412,18 @@ static void test_second_instance(void) {
     CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0,
           "second instance exits cleanly after signaling (exited=%d status=%d)",
           exited, status);
+    char *errtext = NULL;
+    gsize errlen = 0;
+    if (g_file_get_contents(errfile, &errtext, &errlen, NULL)) {
+        CHECK(strstr(errtext, "another instance is already running") != NULL,
+              "second instance prints one clear handover line to stderr: '%s'",
+              errtext);
+        g_free(errtext);
+    } else {
+        CHECK(FALSE, "second instance wrote its stderr handover line");
+    }
+    remove(errfile);
+    g_free(errfile);
     pump_for_ms(80);
     CHECK(wf_ui_is_open() == 1, "second launch opens the running popover");
     CHECK(wf_ui_take_clicks() == 0u, "second launch does not synthesize clicks");

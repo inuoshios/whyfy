@@ -182,6 +182,9 @@ static void activation_setup(void) {
         G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &error);
     if (show_reply != NULL) {
         g_variant_unref(show_reply);
+        fprintf(stderr,
+                "Whyfy: another instance is already running; asked it to show the window\n");
+        fflush(stderr);
         exit(0);
     }
     if (error != NULL) {
@@ -205,6 +208,8 @@ static void activation_setup(void) {
         return;
     }
     /* Another instance still exists but did not answer; never start a duplicate. */
+    fprintf(stderr, "Whyfy: another instance is already running\n");
+    fflush(stderr);
     exit(0);
 }
 
