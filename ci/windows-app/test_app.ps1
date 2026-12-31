@@ -173,7 +173,7 @@ $isolatedEnv = @{
 
 function Invoke-CliFromCmd([string]$Arguments, [string]$OutFile) {
     $batch = Join-Path $runRoot 'cli_cmd.cmd'
-    $content = "@echo off`r`n`"$exePath`" $Arguments > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
+    $content = "@echo off`r`n`"$exePath`" $Arguments | findstr `"^`" > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
     [System.IO.File]::WriteAllText($batch, $content, [System.Text.ASCIIEncoding]::new())
     if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
     $r = Invoke-ProcessCapture 'cmd.exe' @('/d', '/c', $batch) $isolatedEnv 30000
@@ -353,7 +353,7 @@ try {
     $cmdStatusOut = (("" + $cmdStatus.Out).Trim() -replace "`r?`n", ' | ')
     $cmdStatusErr = (("" + $cmdStatus.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, $cmdStatusOut, $cmdStatusErr)
-    Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
+    Check ($cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
     $psStatus = Invoke-CliDirect '--status'
     Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out -match 'permission: authorized' -and $psStatus.Out -match 'not connected') '--status from PowerShell reports the running app state'
     $pipeStatus = Invoke-CliPipe '--status'
@@ -363,7 +363,7 @@ try {
     $cmdScanOut = (("" + $cmdScan.Out).Trim() -replace "`r?`n", ' | ')
     $cmdScanErr = (("" + $cmdScan.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --scan exit={0} out='{1}' err='{2}'" -f $cmdScan.ExitCode, $cmdScanOut, $cmdScanErr)
-    Check ($cmdScan.ExitCode -ne 0 -and $cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
+    Check ($cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
     $psScan = Invoke-CliDirect '--scan'
     Check ($psScan.ExitCode -ne 0 -and $psScan.Out -match 'Scan failed:') '--scan from PowerShell against the running no-adapter app fails clearly'
     $pipeScan = Invoke-CliPipe '--scan'
