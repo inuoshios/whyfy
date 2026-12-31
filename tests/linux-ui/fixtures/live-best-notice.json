@@ -1,0 +1,24 @@
+{
+  "mode": "live",
+  "menu_title": "∞ off",
+  "chip": "Paused",
+  "chip_tone": "muted",
+  "ssid": "Not connected",
+  "meta": "Auto switch is off",
+  "rssi": "—",
+  "rssi_unit": "",
+  "mood": "weak",
+  "spark": [-82, -78, -80, -75, -77, -73],
+  "auto_on": false,
+  "auto_caption": "Off · monitoring only",
+  "nearby_chip": "Auto switch is off",
+  "rows": [
+    {"ssid": "Studio", "sub": "9 dBm stronger · auto is off", "badge": "Best", "rssi": "−57", "rssi_unit": "dBm", "bars": 4, "tone": "accent", "current": false, "best": true},
+    {"ssid": "Café Lumen", "sub": "Saved network", "badge": "", "rssi": "−71", "rssi_unit": "dBm", "bars": 2, "tone": "weak", "current": false, "best": false}
+  ],
+  "login_on": false,
+  "permission_title": "",
+  "permission_body": "",
+  "permission_button": "",
+  "notice": "Couldn’t enable start at login"
+}
