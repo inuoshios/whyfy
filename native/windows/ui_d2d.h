@@ -336,8 +336,8 @@ struct IDWriteTextFormat { const IDWriteTextFormatVtbl *lpVtbl; };
 typedef struct IDWriteTextLayoutVtbl {
     WF_COM_UNKNOWN
     void *reserved3_59[57]; /* slots 3..59 */
-    void (STDMETHODCALLTYPE *GetMetrics)(IDWriteTextLayout *, DWRITE_TEXT_METRICS *); /* 60 */
-    void (STDMETHODCALLTYPE *GetOverhangMetrics)(IDWriteTextLayout *, DWRITE_OVERHANG_METRICS *); /* 61 */
+    HRESULT (STDMETHODCALLTYPE *GetMetrics)(IDWriteTextLayout *, DWRITE_TEXT_METRICS *); /* 60 */
+    HRESULT (STDMETHODCALLTYPE *GetOverhangMetrics)(IDWriteTextLayout *, DWRITE_OVERHANG_METRICS *); /* 61 */
 } IDWriteTextLayoutVtbl;
 struct IDWriteTextLayout { const IDWriteTextLayoutVtbl *lpVtbl; };
 

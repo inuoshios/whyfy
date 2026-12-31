@@ -47,7 +47,13 @@ static void debug_check_overhang(IDWriteTextLayout *layout, const char *where, W
                                  float horizontal_tolerance) {
     DWRITE_OVERHANG_METRICS ov;
     memset(&ov, 0, sizeof(ov));
-    layout->lpVtbl->GetOverhangMetrics(layout, &ov);
+    if (FAILED(layout->lpVtbl->GetOverhangMetrics(layout, &ov))) {
+        g_clip_violations++;
+        if (g_clip_note[0] == 0) {
+            snprintf(g_clip_note, sizeof(g_clip_note), "%s GetOverhangMetrics failed", where);
+        }
+        return;
+    }
     if (ov.left > horizontal_tolerance || ov.right > horizontal_tolerance ||
         ov.top > 0.75f || ov.bottom > 0.75f) {
         g_clip_violations++;
@@ -340,8 +346,9 @@ static float measure_wide(const uint16_t *w, size_t n, float size, int weight) {
                                                      2000.0f, 200.0f, &layout))) {
         DWRITE_TEXT_METRICS metrics;
         memset(&metrics, 0, sizeof(metrics));
-        layout->lpVtbl->GetMetrics(layout, &metrics);
-        width = metrics.widthIncludingTrailingWhitespace;
+        if (SUCCEEDED(layout->lpVtbl->GetMetrics(layout, &metrics))) {
+            width = metrics.widthIncludingTrailingWhitespace;
+        }
         layout->lpVtbl->Release(layout);
     }
     fmt->lpVtbl->Release(fmt);
@@ -374,8 +381,9 @@ float wf_paragraph_height(const char *utf8, float size, int weight, float width)
                                                      width, 10000.0f, &layout))) {
         DWRITE_TEXT_METRICS metrics;
         memset(&metrics, 0, sizeof(metrics));
-        layout->lpVtbl->GetMetrics(layout, &metrics);
-        height = metrics.height;
+        if (SUCCEEDED(layout->lpVtbl->GetMetrics(layout, &metrics))) {
+            height = metrics.height;
+        }
         layout->lpVtbl->Release(layout);
     }
     fmt->lpVtbl->Release(fmt);
@@ -452,7 +460,10 @@ static float paragraph_units_height(const uint16_t *units, size_t count,
     }
     DWRITE_TEXT_METRICS metrics;
     memset(&metrics, 0, sizeof(metrics));
-    layout->lpVtbl->GetMetrics(layout, &metrics);
+    if (FAILED(layout->lpVtbl->GetMetrics(layout, &metrics))) {
+        layout->lpVtbl->Release(layout);
+        return 1e9f;
+    }
     layout->lpVtbl->Release(layout);
     return metrics.height;
 }
