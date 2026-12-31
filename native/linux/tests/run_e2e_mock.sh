@@ -135,6 +135,7 @@ if grep -Eq '^scan\[[0-9]+\]\.ssid=$' "$WORK/snap.txt"; then
 fi
 
 echo "-- scan waits for a delayed fresh scan instead of returning old results"
+sleep 2.3
 echo "delay:4500" > "$WF_MOCK_SCAN_CONTROL"
 t0=$(date +%s%3N)
 "$PROBE_BIN" scan > "$WORK/scan_delayed.txt"
