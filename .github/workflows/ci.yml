@@ -127,6 +127,9 @@ jobs:
             echo "::warning::mac80211_hwsim could not load (exit $modprobe_rc); output above. Running MOCKED NetworkManager D-Bus proof instead."
             bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
           fi
+      - name: Validate mocked NetworkManager D-Bus fallback
+        shell: bash
+        run: bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
 
   macos-app:
     name: macOS app check, lint and release build

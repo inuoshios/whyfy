@@ -244,6 +244,7 @@ expect_line "$WORK/snap.txt" "preferred.result=3"
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-a$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-b$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-missing$'
+grep '^preferred' "$WORK/snap.txt"
 if grep -q 'Profile' "$WORK/snap.txt"; then
     echo "FAIL: saved networks returned connection profile names" >&2
     cat "$WORK/snap.txt" >&2
@@ -281,14 +282,17 @@ PY
 
 echo "-- failed join to saved network not in scan (-12)"
 "$PROBE_BIN" join whyfy-test-missing > "$WORK/j.txt"
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=-12"
 
 echo "-- failed join to unsaved network (-23)"
 "$PROBE_BIN" join whyfy-not-saved > "$WORK/j.txt"
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=-23"
 
 echo "-- invalid UTF-8 SSID (-1)"
 "$PROBE_BIN" join-invalid > "$WORK/j.txt"
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.invalid.result=-1"
 
 echo "-- Wi-Fi off maps to power=0 / scan=-2 / join=-2"
@@ -299,6 +303,7 @@ expect_line "$WORK/off.txt" "power=0"
 expect_line "$WORK/off.txt" "current.result=0"
 expect_line "$WORK/off.txt" "scan.result=-2"
 "$PROBE_BIN" join whyfy-test-b > "$WORK/j.txt"
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=-2"
 nmcli radio wifi on >/dev/null
 for _ in $(seq 1 30); do
@@ -314,9 +319,11 @@ if ! grep -qxF 'join.ssid.result=1' "$WORK/j.txt"; then
     dump_net_state
     exit 1
 fi
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=1"
 expect_line "$WORK/j.txt" "join.ssid.detail=0"
 "$PROBE_BIN" current > "$WORK/current.txt"
+cat "$WORK/current.txt"
 expect_line "$WORK/current.txt" "current.result=1"
 expect_line "$WORK/current.txt" "current.ssid=whyfy-test-b"
 expect_regex "$WORK/current.txt" '^current\.rssi=-[0-9]+$'

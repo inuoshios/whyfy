@@ -123,6 +123,8 @@ if grep -Ev '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ' "$LOG" >/d
     grep -Ev '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ' "$LOG" | head -5 >&2
     exit 1
 fi
+echo "-- app log proof"
+grep -E 'connected to |switching to |switched to ' "$LOG"
 
 echo "-- single instance"
 timeout 5 "$WHYFY_BIN" > "$BASE/second.out" 2>&1
