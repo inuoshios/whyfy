@@ -1,0 +1,18 @@
+namespace windows_ui_test
+
+extern service UiTest {
+    fn run() -> i32 = "wf_test_run"
+}
+
+pub fn main() -> u8 {
+    provide { UiTest } {
+        let rc = UiTest.run()
+        if rc < 0i32 {
+            125u8
+        } else if rc > 254i32 {
+            254u8
+        } else {
+            rc.to_u8()
+        }
+    }
+}
