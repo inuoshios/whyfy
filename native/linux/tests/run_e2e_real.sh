@@ -622,7 +622,10 @@ if grep -qxF 'join.ssid.result=1' "$WORK/jroll.txt"; then
 fi
 expect_regex "$WORK/jroll.txt" '^join\.ssid\.result=-(12|14|23|24)$'
 "$PROBE_BIN" current > "$WORK/current_rollback.txt"
+rollback_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/current_rollback.txt"
+echo "wrong_password.rollback_ms=$rollback_ms"
+test "$rollback_ms" -lt 20000
 expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
 stop_signal_log wrong_password
@@ -776,7 +779,10 @@ cat "$WORK/jvanish.txt"
 echo "target_vanished.join_ms=$vanish_ms"
 expect_regex "$WORK/jvanish.txt" '^join\.ssid\.result=-(12|14|23|24)$'
 "$PROBE_BIN" current > "$WORK/current_vanish.txt"
+rollback_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/current_vanish.txt"
+echo "target_vanished.rollback_ms=$rollback_ms"
+test "$rollback_ms" -lt 20000
 expect_line "$WORK/current_vanish.txt" "current.result=1"
 expect_line "$WORK/current_vanish.txt" "current.ssid=whyfy-test-b"
 stop_signal_log target_vanished
@@ -814,7 +820,10 @@ cat "$WORK/jdhcp.txt"
 echo "dhcp_failure.join_ms=$dhcp_ms"
 expect_regex "$WORK/jdhcp.txt" '^join\.ssid\.result=-(14|24)$'
 "$PROBE_BIN" current > "$WORK/current_dhcp.txt"
+rollback_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/current_dhcp.txt"
+echo "dhcp_failure.rollback_ms=$rollback_ms"
+test "$rollback_ms" -lt 20000
 expect_line "$WORK/current_dhcp.txt" "current.result=1"
 expect_line "$WORK/current_dhcp.txt" "current.ssid=whyfy-test-b"
 stop_signal_log dhcp_failure

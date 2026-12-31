@@ -825,6 +825,17 @@ class MockState:
                 return 50
         return 50
 
+    def success_delay_ms(self):
+        path = os.environ.get("WF_MOCK_SUCCESS_DELAY_FILE", "")
+        if not path:
+            return 350
+        try:
+            with open(path, encoding="utf-8") as f:
+                ms = int(f.read().strip())
+        except (OSError, ValueError):
+            return 350
+        return ms if ms > 0 else 350
+
     def fail_kind(self):
         path = os.environ.get("WF_MOCK_FAIL_KIND_FILE", "")
         if not path:
@@ -963,7 +974,7 @@ class MockState:
             self.set_device_state(100, 0, active_path=active_path,
                                   active_ap=ap_path)  # ACTIVATED
             self.set_active_state(act, 2, 0)  # ACTIVATED
-        self.schedule(350, succeed)
+        self.schedule(self.success_delay_ms(), succeed)
         return obj(active_path)
 
 
