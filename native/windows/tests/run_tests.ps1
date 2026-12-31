@@ -1,0 +1,136 @@
+# Build and run the Windows native tests with the Windows SDK toolchain.
+# Uses AddressSanitizer when the installed Clang supports it.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+Set-Location $repo
+
+function Invoke-Native {
+    param([string]$FilePath, [string[]]$Arguments)
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $FilePath @Arguments 2>&1
+        foreach ($line in @($output)) {
+            if ($null -ne $line) {
+                Write-Host $line
+            }
+        }
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $old
+    }
+}
+
+# Pull INCLUDE/LIB/PATH from Visual Studio's x64 developer environment.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path $vswhere)) {
+    throw 'vswhere.exe not found; cannot find the Visual Studio C++ toolchain'
+}
+$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vsPath) {
+    throw 'Visual Studio with x64 C++ tools not found'
+}
+$vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+if (-not (Test-Path $vcvars)) {
+    throw "vcvars64.bat not found at $vcvars"
+}
+$envLines = & cmd.exe /d /s /c "`"`"$vcvars`" >nul && set`""
+if ($LASTEXITCODE -ne 0) {
+    throw "vcvars64.bat failed with exit code $LASTEXITCODE"
+}
+foreach ($line in $envLines) {
+    $eq = $line.IndexOf('=')
+    if ($eq -gt 0) {
+        $name = $line.Substring(0, $eq)
+        $value = $line.Substring($eq + 1)
+        Set-Item -Path "Env:$name" -Value $value
+    }
+}
+
+$clangCandidates = New-Object 'System.Collections.Generic.List[string]'
+$cmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+if ($null -ne $cmd) {
+    $clangCandidates.Add($cmd.Source)
+}
+$patterns = @(
+    "$env:ProgramFiles\LLVM\bin\clang.exe",
+    "${env:ProgramFiles(x86)}\LLVM\bin\clang.exe",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang.exe",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\Professional\VC\Tools\Llvm\x64\bin\clang.exe",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang.exe",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin\clang.exe",
+    "$env:LOCALAPPDATA\Programs\LLVM\bin\clang.exe"
+)
+foreach ($pattern in $patterns) {
+    Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue | ForEach-Object {
+        $clangCandidates.Add($_.FullName)
+    }
+}
+$clang = $clangCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $clang) {
+    throw 'clang.exe not found; Blood requires Clang on Windows and so do these tests'
+}
+$env:PATH = (Split-Path $clang) + ';' + $env:PATH
+Write-Host "Using clang: $clang"
+
+$outDir = Join-Path $repo 'build\windows-native-tests'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+$common = @(
+    '--target=x86_64-pc-windows-msvc',
+    '-std=c11',
+    '-Wall',
+    '-Wextra',
+    '-Werror',
+    '-DWIN32_LEAN_AND_MEAN',
+    '-D_CRT_SECURE_NO_WARNINGS'
+)
+$libs = @('wlanapi.lib', 'shell32.lib', 'advapi32.lib', 'ole32.lib', 'user32.lib')
+$sources = @(
+    'native\windows\wifi.c',
+    'native\windows\sys.c',
+    'native\windows\tests\windows_native_tests.c'
+)
+
+# Probe AddressSanitizer availability (compile and run a tiny program).
+$probeSrc = Join-Path $outDir 'asan_probe.c'
+Set-Content -Path $probeSrc -Value 'int main(void) { return 0; }' -Encoding Ascii
+$probeExe = Join-Path $outDir 'asan_probe.exe'
+$asan = $false
+$asanReason = 'not supported'
+$rc = Invoke-Native $clang ($common + @('-fsanitize=address', '-g', '-O1', $probeSrc, '-o', $probeExe))
+if ($rc -eq 0 -and (Test-Path $probeExe)) {
+    $runRc = Invoke-Native $probeExe @()
+    if ($runRc -eq 0) {
+        $asan = $true
+    } else {
+        $asanReason = "runtime exit code $runRc"
+    }
+} else {
+    $asanReason = "compile exit code $rc"
+}
+if ($asan) {
+    Write-Host 'AddressSanitizer: available, building tests with it'
+} else {
+    Write-Host "AddressSanitizer: unavailable ($asanReason), building tests without it"
+}
+
+$testExe = Join-Path $outDir 'windows_native_tests.exe'
+$compileFlags = @($common)
+if ($asan) {
+    $compileFlags += @('-fsanitize=address', '-fno-omit-frame-pointer', '-g', '-O1')
+}
+$compileArgs = $compileFlags + $sources + @('-o', $testExe) + $libs
+$rc = Invoke-Native $clang $compileArgs
+if ($rc -ne 0) {
+    throw "Failed to compile Windows native tests (exit code $rc)"
+}
+
+$env:ASAN_OPTIONS = 'abort_on_error=1:detect_leaks=1'
+$testRc = Invoke-Native $testExe @()
+if ($testRc -ne 0) {
+    throw "Windows native tests failed (exit code $testRc)"
+}
+Write-Host 'Windows native tests passed.'

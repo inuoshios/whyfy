@@ -117,3 +117,15 @@ jobs:
               exit 1
               ;;
           esac
+
+  windows-native-tests:
+    name: Windows native Wi-Fi and system tests (simulated + real)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Windows native tests
+        shell: pwsh
+        run: pwsh -File native/windows/tests/run_tests.ps1
