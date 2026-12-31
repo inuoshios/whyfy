@@ -2,6 +2,9 @@
  * native/whyfy.h. Win32 owns the tray icon, the layered borderless popup,
  * input, per-monitor DPI, theme/high-contrast and accessibility; drawing is
  * delegated to ui_render.c (Direct2D/DirectWrite). */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "../whyfy.h"
 #include "ui_d2d.h"
 #include "ui_json.h"
@@ -876,8 +879,8 @@ static void wf_on_system_change(int settings, int dpi_changed) {
 static void wf_hide_popover(int from_focus_loss) {
     if (!g_ui_ready) return;
     if (g_visible) {
-        ShowWindow(g_hwnd, SW_HIDE);
         g_visible = 0;
+        ShowWindow(g_hwnd, SW_HIDE);
     }
     g_inter.hover = WF_CTRL_NONE;
     g_inter.pressed = WF_CTRL_NONE;

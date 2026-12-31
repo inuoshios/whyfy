@@ -1,5 +1,8 @@
 /* Windows CI proof harness for native/windows/ui.c and its renderer.
  * Built with WF_UI_TEST by ci/windows-ui (Windows runner only). */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
@@ -474,24 +477,24 @@ static void test_tray_and_model(void) {
              st.added, st.add_calls, st.remove_calls, st.taskbar_readds, st.last_error, tip_utf8);
     check(st.add_calls >= 1, "Shell_NotifyIcon NIM_ADD attempted");
     check(st.added == 1, "notification icon registered in the tray (error %d)", st.last_error);
-    check(wcsstr(st.tip, L"\0421E") != NULL, "initial fallback tooltip carries the infinity glyph");
+    check(wcsstr(st.tip, L"\u221E") != NULL, "initial fallback tooltip carries the infinity glyph");
 
     run_update(JSON_LIVE_GOOD);
     wf_ui_debug_tray_state(&st);
     check(st.bars == 4 && st.tone == 0, "tray icon shows 4 accent bars for -46 dBm (got %d/%d)",
           st.bars, st.tone);
-    check(wcsstr(st.tip, L"\0421E \0421246") != NULL, "tooltip carries menu_title signal text");
+    check(wcsstr(st.tip, L"\u221E \u221246") != NULL, "tooltip carries menu_title signal text");
 
     run_update(JSON_LIVE_WEAK);
     wf_ui_debug_tray_state(&st);
     check(st.bars == 2 && st.tone == 1, "tray icon shows 2 warm bars for -72 dBm (got %d/%d)",
           st.bars, st.tone);
-    check(wcsstr(st.tip, L"\0421272") != NULL, "tooltip follows weak signal title");
+    check(wcsstr(st.tip, L"\u221272") != NULL, "tooltip follows weak signal title");
 
     run_update(JSON_PERMISSION_WAIT);
     wf_ui_debug_tray_state(&st);
     check(st.bars == 0 && st.tone == 2, "tray icon shows muted bars while waiting for permission");
-    check(wcsstr(st.tip, L"\0421E ?") != NULL, "tooltip follows permission title");
+    check(wcsstr(st.tip, L"\u221E ?") != NULL, "tooltip follows permission title");
 
     int before_calls = st.add_calls;
     wf_ui_debug_simulate_taskbar_created();
