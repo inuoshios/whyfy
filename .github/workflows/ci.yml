@@ -125,6 +125,41 @@ jobs:
             Write-Host "PASS: deliberately wrong VERSION threw to its caller: $msg"
           }
           if (-not $caught) { throw 'check_pe.ps1 did not throw on a deliberately wrong VERSION' }
+      - name: Prove check_pe rejects a DLL that is neither Windows nor VCRUNTIME140.dll
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path (Get-Location) 'build\whyfy.exe'
+          $mutated = Join-Path (Get-Location) 'build\whyfy-import-negative.exe'
+          $bytes = [System.IO.File]::ReadAllBytes($source)
+          $needle = [System.Text.Encoding]::ASCII.GetBytes('VCRUNTIME140.dll')
+          $hits = 0
+          for ($i = 0; $i -le $bytes.Length - $needle.Length; $i++) {
+            $match = $true
+            for ($j = 0; $j -lt $needle.Length; $j++) {
+              if ($bytes[$i + $j] -ne $needle[$j]) { $match = $false; break }
+            }
+            if ($match) {
+              $bytes[$i + $needle.Length - 1] = 120
+              $hits++
+              $i += $needle.Length - 1
+            }
+          }
+          if ($hits -lt 1) { throw 'could not find VCRUNTIME140.dll in whyfy.exe to mutate' }
+          [System.IO.File]::WriteAllBytes($mutated, $bytes)
+          $caught = $false
+          try {
+            ./ci/windows-ui/check_pe.ps1 -Path $mutated
+          } catch {
+            $caught = $true
+            $msg = $_.Exception.Message
+            if ($msg -notmatch '^FAIL: exe imports DLL\(s\) that are neither Windows 10/11 system DLLs nor VCRUNTIME140\.dll: VCRUNTIME140\.dlx$') {
+              throw "unexpected failure message: $msg"
+            }
+            Write-Host "PASS: deliberately unexpected import VCRUNTIME140.dlx failed the check: $msg"
+          }
+          if (-not $caught) { throw 'check_pe.ps1 did not reject a DLL that is neither Windows nor VCRUNTIME140.dll' }
       - name: Check --version
         shell: bash
         run: |
@@ -171,8 +206,35 @@ jobs:
           $expand = Join-Path (Get-Location) 'build\win-pkg-check'
           if (Test-Path -LiteralPath $expand) { Remove-Item -LiteralPath $expand -Recurse -Force }
           Expand-Archive -LiteralPath $zip -DestinationPath $expand
-          ./ci/windows-ui/check_pe.ps1 -Path (Join-Path $expand 'whyfy.exe')
-          Write-Host "PASS: $leaf SHA-256 $actual and extracted zip contains whyfy.exe"
+          ./ci/windows-ui/check_pe.ps1 -Path (Join-Path $expand 'whyfy.exe') -ZipPath $zip
+          Write-Host "PASS: $leaf SHA-256 $actual, no DLLs in the zip, and imports are Windows DLLs plus VCRUNTIME140.dll"
+      - name: Prove zip check rejects a DLL in the zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content -Raw VERSION).Trim()
+          $goodZip = Join-Path 'dist' "whyfy-$version-windows-x64.zip"
+          $badRoot = Join-Path (Get-Location) 'build\win-bad-pkg'
+          if (Test-Path -LiteralPath $badRoot) { Remove-Item -LiteralPath $badRoot -Recurse -Force }
+          $badStage = Join-Path $badRoot 'stage'
+          New-Item -ItemType Directory -Force -Path $badStage | Out-Null
+          Expand-Archive -LiteralPath $goodZip -DestinationPath $badStage
+          [System.IO.File]::WriteAllBytes((Join-Path $badStage 'VCRUNTIME140.dll'), [byte[]](0, 1, 2, 3))
+          $badZip = Join-Path $badRoot 'whyfy-with-dll.zip'
+          Compress-Archive -Path (Join-Path $badStage '*') -DestinationPath $badZip
+          $caught = $false
+          try {
+            ./ci/windows-ui/check_pe.ps1 -Path (Join-Path $badStage 'whyfy.exe') -ZipPath $badZip
+          } catch {
+            $caught = $true
+            $msg = $_.Exception.Message
+            if ($msg -notmatch '^FAIL: package zip contains DLL\(s\), which must not be shipped: VCRUNTIME140\.dll$') {
+              throw "unexpected failure message: $msg"
+            }
+            Write-Host "PASS: deliberately adding VCRUNTIME140.dll to the zip failed the check: $msg"
+          }
+          if (-not $caught) { throw 'zip check did not reject a DLL in the zip' }
       - name: Upload Windows download artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
