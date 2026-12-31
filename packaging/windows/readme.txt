@@ -5,6 +5,22 @@ Whyfy is a Wi-Fi switcher that lives in the notification area (system tray).
 It watches your saved networks and switches to a stronger saved network when
 one is clearly better, and reconnects when the connection drops.
 
+Before you run it: Microsoft Visual C++ Redistributable (x64)
+-------------------------------------------------------------
+Whyfy needs the free Microsoft Visual C++ Redistributable (x64). It is not
+included in this zip. Many Windows PCs already have it because other
+programs use it. If it is missing, Windows shows an error saying
+"VCRUNTIME140.dll was not found" (for example, "The code execution cannot
+proceed because VCRUNTIME140.dll was not found") and whyfy.exe does not
+start.
+
+Download and install it using Microsoft's official x64 link:
+  https://aka.ms/vc14/vc_redist.x64.exe
+
+That is Microsoft's permanent link to the latest supported x64 Visual C++
+Redistributable (v14, for Visual Studio 2017-2026), which covers the runtime
+Whyfy is built with. After installing it, run whyfy.exe again.
+
 Windows support is experimental
 -------------------------------
 The Windows version is experimental. It has been tested on Windows build
@@ -37,14 +53,6 @@ whyfy.exe:
    .sha256 file, ignoring upper/lower case and spaces. If it does not match,
    delete the download and get it again.
 4. Only then unzip the whole folder and run whyfy.exe.
-
-Keep VCRUNTIME140.dll next to whyfy.exe
----------------------------------------
-The zip includes VCRUNTIME140.dll, a Microsoft Visual C++ runtime file that
-whyfy.exe needs to start on a clean Windows 10 or 11 computer. It MUST stay
-in the same folder as whyfy.exe. Do not delete, move or rename it. Keep all
-the files from the zip together in one folder; do not run whyfy.exe from
-inside the zip.
 
 Using Whyfy
 -----------
@@ -109,17 +117,11 @@ How to remove Whyfy completely
 1. Open the popover from the tray icon and turn Start at login OFF. This
    removes Whyfy from the Windows startup list.
 2. Click Quit in the popover.
-3. Delete the folder where you unzipped Whyfy (whyfy.exe, VCRUNTIME140.dll,
-   readme.txt, the notices file and config.example.json).
+3. Delete the folder where you unzipped Whyfy (whyfy.exe, readme.txt and
+   config.example.json).
 4. Optionally delete your settings folder %APPDATA%\Whyfy and your logs and
    state folder %LOCALAPPDATA%\Whyfy.
 There is no installer and no uninstall entry in Windows Settings. If you
 turned Start at login on and deleted the app without turning it off first,
 remove the "Whyfy" value under
 HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run.
-
-Third-party notice
-------------------
-VCRUNTIME140.dll belongs to Microsoft Corporation and is included unmodified
-under Microsoft's Visual Studio redistributable terms. See
-THIRD-PARTY-NOTICES.txt in this folder for details and links.

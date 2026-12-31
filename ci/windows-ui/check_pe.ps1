@@ -2,8 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Path,
     [string]$ExpectedVersion = '',
-    [switch]$RequireBundledRuntime,
-    [string]$BundleDir = ''
+    [string]$ZipPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,8 +101,9 @@ finally {
     [void][PeRes]::FreeLibrary($h)
 }
 
-# PE import table: list every DLL the exe loads and refuse VC++ runtime DLLs,
-# which are not part of a clean Windows 10/11 install.
+# PE import table: list every DLL the exe loads and allow only Windows 10/11
+# system DLLs plus VCRUNTIME140.dll, which the user installs with the Microsoft
+# Visual C++ Redistributable.
 $numSections = [BitConverter]::ToUInt16($bytes, $peOff + 6)
 $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
 $secOff = $opt + $optSize
@@ -154,33 +154,43 @@ while ($descOff + 20 -le $bytes.Length) {
     $descOff += 20
 }
 if ($imports.Count -eq 0) { Fail "no imported DLLs found in PE import directory" }
-$forbidden = @()
+$inboxPattern = '^(kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|wlanapi|d2d1|dwrite|windowscodecs|shcore|oleacc|ws2_32|bcrypt|synchronization|ntdll|msvcrt|ucrtbase|combase|comctl32|d3d11|dxgi|rpcrt4|sechost|winmm|propsys|version|userenv)\.dll$|^api-ms-win-'
+$vcRuntime = @()
+$unexpected = @()
 foreach ($dll in $imports) {
     $low = $dll.ToLowerInvariant()
-    if ($low -match '^(vcruntime|msvcp|concrt|vccorlib|mfc)[0-9a-z_]*\.dll$' -or
-        $low -eq 'ucrtbased.dll' -or $low -eq 'vcruntime140d.dll') {
-        $forbidden += $dll
+    if ($low -eq 'vcruntime140.dll') {
+        $vcRuntime += $dll
+    } elseif ($low -notmatch $inboxPattern) {
+        $unexpected += $dll
     }
 }
 Write-Host "Imports: $($imports -join ', ')"
-if ($forbidden.Count -gt 0) {
-    if (-not $RequireBundledRuntime) {
-        Write-Host "NOTE: exe imports VC++ runtime DLL(s) $($forbidden -join ', '); the Windows download must bundle them next to whyfy.exe"
-    } else {
-        $missing = @()
-        foreach ($dll in $forbidden) {
-            $ok = $false
-            if ($BundleDir) {
-                $candidate = Join-Path $BundleDir $dll
-                if (Test-Path -LiteralPath $candidate) { $ok = $true }
-            }
-            if (-not $ok) { $missing += $dll }
-        }
-        if ($missing.Count -gt 0) {
-            Fail "exe imports VC++ runtime DLL(s) not present on clean Windows 10/11 and not bundled next to whyfy.exe: $($missing -join ', ')"
-        }
-        Write-Host "PASS: VC++ runtime DLL(s) are bundled next to whyfy.exe: $($forbidden -join ', ')"
-    }
+if ($unexpected.Count -gt 0) {
+    Fail "exe imports DLL(s) that are neither Windows 10/11 system DLLs nor VCRUNTIME140.dll: $($unexpected -join ', ')"
+}
+if ($vcRuntime.Count -gt 0) {
+    Write-Host "PASS: imports are Windows system DLLs plus VCRUNTIME140.dll, supplied by the installed Microsoft Visual C++ Redistributable"
 } else {
     Write-Host "PASS: imports are Windows system DLLs only"
+}
+
+if ($ZipPath) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zipFull = (Resolve-Path -LiteralPath $ZipPath).Path
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($zipFull)
+    try {
+        $entries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+    } finally {
+        $zip.Dispose()
+    }
+    $dlls = @($entries | Where-Object { $_ -match '(?i)\.dll$' })
+    if ($dlls.Count -gt 0) {
+        Fail "package zip contains DLL(s), which must not be shipped: $($dlls -join ', ')"
+    }
+    $expected = @('config.example.json', 'readme.txt', 'whyfy.exe') | Sort-Object
+    if (($entries -join ',') -ne ($expected -join ',')) {
+        Fail "package zip entries are '$($entries -join ', ')', expected '$($expected -join ', ')'"
+    }
+    Write-Host "PASS: package zip contains no DLLs and has exactly $($expected -join ', ')"
 }
