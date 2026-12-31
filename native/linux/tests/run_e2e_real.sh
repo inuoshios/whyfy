@@ -558,6 +558,44 @@ cat "$WORK/current_rollback.txt"
 expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
 
+echo "-- disconnect during activation stands instead of rollback"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jdisc.txt" &
+JPID=$!
+seen=0
+for _ in $(seq 1 200); do
+    state_out=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null || true)
+    if printf '%s\n' "$state_out" | grep -qxF 'GENERAL.CONNECTION:Profile One'; then
+        seen=1
+        break
+    fi
+    if ! kill -0 "$JPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if [ "$seen" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-a did not reach activating state" >&2
+    dump_net_state
+    exit 1
+fi
+echo "disconnect.activation.from=whyfy-test-b"
+echo "disconnect.activation.join=whyfy-test-a"
+nmcli device disconnect "$CLIENT" >/dev/null 2>&1 || true
+echo "disconnect.activation.nm_state=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null | tr '\n' ' ')"
+wait "$JPID"
+cat "$WORK/jdisc.txt"
+expect_line "$WORK/jdisc.txt" "join.ssid.result=-24"
+"$PROBE_BIN" current > "$WORK/current_disc.txt"
+cat "$WORK/current_disc.txt"
+expect_line "$WORK/current_disc.txt" "current.result=0"
+sleep 1.5
+"$PROBE_BIN" current > "$WORK/current_disc2.txt"
+cat "$WORK/current_disc2.txt"
+expect_line "$WORK/current_disc2.txt" "current.result=0"
+echo "disconnect.activation.stayed=disconnected"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_after_disc.txt"
+expect_line "$WORK/jback_after_disc.txt" "join.ssid.result=1"
+
 echo "-- join preempted by user picking whyfy-test-c stops at once and does not roll back"
 # Keep Profile One's wrong password so the join to whyfy-test-a stays pending
 # while the user selects Profile Three (whyfy-test-c).
