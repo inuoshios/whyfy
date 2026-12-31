@@ -45,12 +45,16 @@ typedef struct WfWlanOps {
                             PVOID pReserved);
 } WfWlanOps;
 
-/* Test hooks (not part of the Blood contract). */
+/* Test hooks (not part of the Blood contract). Only compiled into test
+ * builds (-DWF_WIFI_TEST) so the shipped binary has no simulated WLAN table
+ * override or test seams. */
+#ifdef WF_WIFI_TEST
 void wf_wifi_test_set_ops(const WfWlanOps *ops);
 void wf_wifi_test_set_timeouts(uint32_t scan_timeout_ms, uint32_t join_timeout_ms,
                                uint32_t join_poll_ms, uint32_t location_recheck_ms);
 void wf_wifi_test_reset_state(void);
 void wf_wifi_test_fail_probe_thread(int fail_next);
+#endif
 
 /* Called by wf_open_location_settings so the location probe runs sooner. */
 void wf_location_note_settings_opened(void);
