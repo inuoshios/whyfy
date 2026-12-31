@@ -241,6 +241,10 @@ class Device(PropsObject):
         )
 
     def get_prop(self, interface, prop):
+        if interface == DEV_IFACE and prop == "State":
+            value = super().get_prop(interface, prop)
+            self.state.note_device_state_read()
+            return value
         if interface == WIFI_IFACE and prop == "ActiveAccessPoint":
             bad_file = os.environ.get("WF_MOCK_BAD_DETAILS_FILE", "")
             if bad_file and os.path.exists(bad_file):
@@ -298,12 +302,12 @@ class AccessPoint(PropsObject):
 
 
 class ActiveConnection(PropsObject):
-    def __init__(self, bus):
+    def __init__(self, bus, path):
         super().__init__(
             bus,
-            ACTIVE_PATH,
+            path,
             {
-                (ACTIVE_IFACE, "State"): u32(0),
+                (ACTIVE_IFACE, "State"): u32(4),
                 (ACTIVE_IFACE, "Connection"): obj("/"),
                 (ACTIVE_IFACE, "Devices"): dbus.Array([obj(DEV_PATH)], signature="o"),
             },
@@ -430,6 +434,7 @@ class MockState:
         self.no_adapter_state = bool(no_file and os.path.exists(no_file))
         self.bitrate = 1000
         self.bitrate_ticks = 0
+        self.failed_state_reads = 0
 
         # (path, ssid, bssid, strength, freq, rate, flags, wpa, rsn, advertised)
         ap_specs = [
@@ -463,7 +468,10 @@ class MockState:
             )
         self.manager = Manager(bus, self)
         self.device = Device(bus, self)
-        self.active = ActiveConnection(bus)
+        self.active_counter = 0
+        self.active_objs = {}
+        self.active = ActiveConnection(bus, ACTIVE_PATH)
+        self.active_objs[ACTIVE_PATH] = self.active
         self.settings = Settings(bus, self)
         for spec in ap_specs:
             path, ssid, bssid, strength, freq, rate, flags, wpa, rsn = spec
@@ -609,6 +617,23 @@ class MockState:
             conn.Removed()
         self.settings.ConnectionRemoved(obj(path))
 
+    def note_device_state_read(self):
+        switch_file = os.environ.get("WF_MOCK_SWITCH_ON_ROLLBACK_FILE", "")
+        if not switch_file or not os.path.exists(switch_file):
+            self.failed_state_reads = 0
+            return
+        if int(self.device.props[(DEV_IFACE, "State")]) != 120:
+            return
+        self.failed_state_reads += 1
+        if self.failed_state_reads == 2:
+            try:
+                with open(switch_file, encoding="utf-8") as f:
+                    conn_path = f.read().strip()
+            except OSError:
+                conn_path = ""
+            if conn_path and conn_path in self.connections:
+                self.activate(conn_path, DEV_PATH, "/")
+
     def set_active_ap(self, path):
         if path in self.ap_objs:
             self.set_props(self.device, [
@@ -735,13 +760,19 @@ class MockState:
                 name="org.freedesktop.NetworkManager.Device.IncompatibleConnection",
             )
 
-        self.set_props(self.active, [
+        self.active_counter += 1
+        active_path = "/org/freedesktop/NetworkManager/ActiveConnection/%d" % (
+            self.active_counter + 1)
+        act = ActiveConnection(self.bus, active_path)
+        self.active_objs[active_path] = act
+        self.active = act
+        self.set_props(act, [
             (ACTIVE_IFACE, "Connection", obj(conn_path)),
             (ACTIVE_IFACE, "State", u32(1)),  # ACTIVATING
         ])
         self.set_props(self.device, [
             (DEV_IFACE, "State", u32(50)),  # CONFIG
-            (DEV_IFACE, "ActiveConnection", obj(ACTIVE_PATH)),
+            (DEV_IFACE, "ActiveConnection", obj(active_path)),
         ])
 
         hang_file = os.environ.get("WF_MOCK_HANG_FILE", "")
@@ -752,11 +783,11 @@ class MockState:
             except OSError:
                 hang_ssid = ""
             if ssid is not None and hang_ssid and ssid == hang_ssid.encode("utf-8"):
-                return obj(ACTIVE_PATH)
+                return obj(active_path)
 
         if ssid == b"whyfy-test-fail":
             def fail():
-                self.set_props(self.active, [
+                self.set_props(act, [
                     (ACTIVE_IFACE, "State", u32(4)),  # DEACTIVATED
                 ])
                 self.set_props(self.device, [
@@ -767,12 +798,12 @@ class MockState:
                     (WIFI_IFACE, "ActiveAccessPoint", obj("/")),
                 ])
             self.schedule(250, fail)
-            return obj(ACTIVE_PATH)
+            return obj(active_path)
 
         ap_path = self.ap_for_ssid(ssid)
         if ap_path is None:
             def fail_missing():
-                self.set_props(self.active, [
+                self.set_props(act, [
                     (ACTIVE_IFACE, "State", u32(4)),
                 ])
                 self.set_props(self.device, [
@@ -783,21 +814,21 @@ class MockState:
                     (WIFI_IFACE, "ActiveAccessPoint", obj("/")),
                 ])
             self.schedule(250, fail_missing)
-            return obj(ACTIVE_PATH)
+            return obj(active_path)
 
         def succeed():
-            self.set_props(self.active, [
+            self.set_props(act, [
                 (ACTIVE_IFACE, "State", u32(2)),  # ACTIVATED
             ])
             self.set_props(self.device, [
                 (DEV_IFACE, "State", u32(100)),  # ACTIVATED
-                (DEV_IFACE, "ActiveConnection", obj(ACTIVE_PATH)),
+                (DEV_IFACE, "ActiveConnection", obj(active_path)),
                 (WIFI_IFACE, "ActiveAccessPoint", obj(ap_path)),
                 (DEV_IFACE, "StateReason",
                  dbus.Struct((u32(100), u32(0)), signature="uu")),
             ])
         self.schedule(350, succeed)
-        return obj(ACTIVE_PATH)
+        return obj(active_path)
 
 
 def main():
