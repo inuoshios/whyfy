@@ -856,6 +856,124 @@ cat "$WORK/current_takeover.txt"
 test "$current_c" -eq 1
 echo "takeover.kept=whyfy-test-c"
 
+echo "-- user choosing the same target as a new active connection is success, never rollback"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/st0.txt"
+expect_line "$WORK/st0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo whyfy-test-b > "$WF_MOCK_HANG_FILE"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/sametarget.txt" &
+JPID=$!
+same_started=0
+for _ in $(seq 1 200); do
+    if grep -qxF 'Profile Two' "$WF_MOCK_ACTIVATION_LOG"; then
+        same_started=1
+        break
+    fi
+    sleep 0.05
+done
+if [ "$same_started" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-b never started activating" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+rm -f "$WF_MOCK_HANG_FILE"
+echo "same_target.from=whyfy-test-a"
+echo "same_target.join=whyfy-test-b"
+echo "same_target.user=whyfy-test-b"
+python3 - "$DBUS_ADDR" "/org/freedesktop/NetworkManager/Settings/2" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.ActivateConnection(
+    dbus.ObjectPath(sys.argv[2]),
+    dbus.ObjectPath("/org/freedesktop/NetworkManager/Devices/0"),
+    dbus.ObjectPath("/"),
+    dbus_interface="org.freedesktop.NetworkManager",
+)
+PY
+taken_ms0=$(date +%s%3N)
+wait "$JPID"
+taken_ms=$(( $(date +%s%3N) - taken_ms0 ))
+cat "$WORK/sametarget.txt"
+echo "same_target.ms=$taken_ms"
+expect_line "$WORK/sametarget.txt" "join.ssid.result=1"
+test "$taken_ms" -lt 3000
+if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback overrode an activated target connection" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+current_b=0
+for _ in $(seq 1 50); do
+    "$PROBE_BIN" current > "$WORK/st_current.txt"
+    if grep -qxF 'current.ssid=whyfy-test-b' "$WORK/st_current.txt"; then
+        current_b=1
+        break
+    fi
+    sleep 0.1
+done
+test "$current_b" -eq 1
+echo "same_target.kept=whyfy-test-b"
+
+echo "-- returning to the old network stops at once instead of waiting for timeout"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/ro0.txt"
+expect_line "$WORK/ro0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo whyfy-test-b > "$WF_MOCK_HANG_FILE"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/returnold.txt" &
+JPID=$!
+return_started=0
+for _ in $(seq 1 200); do
+    if grep -qxF 'Profile Two' "$WF_MOCK_ACTIVATION_LOG"; then
+        return_started=1
+        break
+    fi
+    sleep 0.05
+done
+if [ "$return_started" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-b never started activating" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "return_old.from=whyfy-test-b"
+echo "return_old.join=whyfy-test-b"
+echo "return_old.user=whyfy-test-a"
+python3 - "$DBUS_ADDR" "/org/freedesktop/NetworkManager/Settings/0" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.ActivateConnection(
+    dbus.ObjectPath(sys.argv[2]),
+    dbus.ObjectPath("/org/freedesktop/NetworkManager/Devices/0"),
+    dbus.ObjectPath("/"),
+    dbus_interface="org.freedesktop.NetworkManager",
+)
+PY
+taken_ms0=$(date +%s%3N)
+wait "$JPID"
+taken_ms=$(( $(date +%s%3N) - taken_ms0 ))
+rm -f "$WF_MOCK_HANG_FILE"
+cat "$WORK/returnold.txt"
+echo "return_old.ms=$taken_ms"
+expect_line "$WORK/returnold.txt" "join.ssid.result=-24"
+test "$taken_ms" -lt 2000
+one_count=$(grep -c '^Profile One$' "$WF_MOCK_ACTIVATION_LOG" || true)
+echo "return_old.profile_one_count=$one_count"
+test "$one_count" -eq 1
+current_a=0
+for _ in $(seq 1 50); do
+    "$PROBE_BIN" current > "$WORK/ro_current.txt"
+    if grep -qxF 'current.ssid=whyfy-test-a' "$WORK/ro_current.txt"; then
+        current_a=1
+        break
+    fi
+    sleep 0.1
+done
+test "$current_a" -eq 1
+echo "return_old.kept=whyfy-test-a"
+
 echo "-- recovery after NetworkManager restarts"
 rm -f "$WORK/trigger-restart" "$WF_MOCK_READY"
 "$PROBE_BIN" detect-current "$WORK/trigger-restart" - 5000 > "$WORK/detect_restart.txt" &

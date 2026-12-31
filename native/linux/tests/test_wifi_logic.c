@@ -158,12 +158,13 @@ static void test_bssid_and_error_helpers(void) {
 
     CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0));
     CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_FAILED, 0, 0));
-    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
     CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
     CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 1));
     CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 1));
     CHECK(!wf_rollback_allowed(50, 0, 0));
     CHECK(wf_rollback_allowed(50, 1, 0));
+    CHECK(!wf_rollback_allowed(50, 1, 1));
 
     CHECK(wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
     CHECK(wf_join_takeover(50, 0, 0));

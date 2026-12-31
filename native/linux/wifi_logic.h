@@ -382,11 +382,13 @@ static inline int wf_error_is_permission(const char *name) {
 
 /* Rollback after a failed join may reactivate the previous saved connection
  * only when the adapter is disconnected or failed, or its active connection is
- * still one of Whyfy's own attempts. If the previous connection is already
- * active there is nothing to restore, and if the user (or anything else)
- * selected another connection Whyfy must leave it alone. */
+ * still Whyfy's own attempt and is not already activated. An activated
+ * connection (including the target the user chose) is never overridden. */
 static inline int wf_rollback_allowed(uint32_t dev_state, int active_is_own,
                                       int active_is_prev) {
+    if (dev_state == WF_NM_DEVICE_STATE_ACTIVATED) {
+        return 0;
+    }
     if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
         dev_state == WF_NM_DEVICE_STATE_FAILED) {
         return 1;
