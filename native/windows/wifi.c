@@ -747,12 +747,15 @@ static SRWLOCK g_loc_lock = SRWLOCK_INIT;
 static int g_loc_initialized = 0;
 static int32_t g_loc_status = WF_LOCATION_UNKNOWN;
 static ULONGLONG g_loc_last_probe = 0;
+static uint64_t g_loc_generation = 0;
 static int g_loc_probe_wanted = 0;
 static int g_loc_probe_running = 0;
+static int g_test_fail_probe_thread = 0;
 static HANDLE g_loc_probe_thread = NULL;
 
 typedef struct {
     const WfWlanOps *ops;
+    uint64_t generation;
 } LocationProbeContext;
 
 static uint32_t location_recheck_snapshot(void) {
@@ -803,12 +806,14 @@ static int32_t probe_location(const WfWlanOps *ops) {
 static DWORD WINAPI location_probe_worker(LPVOID param) {
     LocationProbeContext *ctx = (LocationProbeContext *)param;
     const WfWlanOps *ops = ctx->ops;
+    uint64_t generation = ctx->generation;
     free(ctx);
     int32_t status = probe_location(ops);
     AcquireSRWLockExclusive(&g_loc_lock);
-    if (g_loc_initialized) {
+    if (g_loc_initialized && g_loc_generation == generation) {
         g_loc_status = status;
         g_loc_last_probe = GetTickCount64();
+        g_loc_generation++;
     }
     g_loc_probe_running = 0;
     ReleaseSRWLockExclusive(&g_loc_lock);
@@ -834,14 +839,21 @@ static void location_maybe_start_probe_locked(uint32_t recheck_ms) {
         return;
     }
     ctx->ops = current_ops();
+    ctx->generation = g_loc_generation;
     g_loc_probe_running = 1;
-    g_loc_probe_wanted = 0;
-    HANDLE thread = CreateThread(NULL, 0, location_probe_worker, ctx, 0, NULL);
+    HANDLE thread = NULL;
+    if (g_test_fail_probe_thread > 0) {
+        g_test_fail_probe_thread--;
+    } else {
+        thread = CreateThread(NULL, 0, location_probe_worker, ctx, 0, NULL);
+    }
     if (thread == NULL) {
+        /* Keep a pending request so the next status call tries again. */
         free(ctx);
         g_loc_probe_running = 0;
         return;
     }
+    g_loc_probe_wanted = 0;
     g_loc_probe_thread = thread;
 }
 
@@ -850,6 +862,7 @@ static void location_mark_denied(void) {
     if (g_loc_initialized) {
         g_loc_status = WF_LOCATION_DENIED;
         g_loc_last_probe = GetTickCount64();
+        g_loc_generation++;
     }
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
@@ -859,7 +872,14 @@ static void location_note_allowed(void) {
     if (g_loc_initialized) {
         g_loc_status = WF_LOCATION_WHEN_IN_USE;
         g_loc_last_probe = GetTickCount64();
+        g_loc_generation++;
     }
+    ReleaseSRWLockExclusive(&g_loc_lock);
+}
+
+void wf_wifi_test_fail_probe_thread(int fail_next) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    g_test_fail_probe_thread = fail_next;
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
 
@@ -878,6 +898,7 @@ void wf_location_init(void) {
         g_loc_status = WF_LOCATION_UNKNOWN;
         g_loc_last_probe = 0;
         g_loc_probe_wanted = 0;
+        g_loc_generation++;
     }
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
@@ -890,6 +911,7 @@ void wf_location_request(void) {
         g_loc_status = WF_LOCATION_UNKNOWN;
         g_loc_last_probe = 0;
         g_loc_probe_wanted = 0;
+        g_loc_generation++;
     }
     g_loc_probe_wanted = 1;
     location_maybe_start_probe_locked(recheck_ms);
@@ -2569,8 +2591,10 @@ void wf_wifi_test_reset_state(void) {
     g_loc_initialized = 0;
     g_loc_status = WF_LOCATION_UNKNOWN;
     g_loc_last_probe = 0;
+    g_loc_generation = 0;
     g_loc_probe_wanted = 0;
     g_loc_probe_running = 0;
+    g_test_fail_probe_thread = 0;
     g_loc_probe_thread = NULL;
     ReleaseSRWLockExclusive(&g_loc_lock);
 }

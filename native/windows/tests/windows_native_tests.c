@@ -466,9 +466,6 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
     if (opcode == wlan_intf_opcode_current_connection) {
         fake.last_current_guid = *guid;
         InterlockedIncrement(&fake.current_queries);
-        if (fake.query_current_delay_ms > 0) {
-            Sleep((DWORD)fake.query_current_delay_ms);
-        }
         int iface_index = -1;
         for (int i = 0; i < fake.iface_count; ++i) {
             if (IsEqualGUID(&fake.ifaces[i].guid, guid)) {
@@ -476,8 +473,13 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
                 break;
             }
         }
-        if (fake.conn_access_denied ||
-            (iface_index >= 0 && (fake.conn_denied_mask & (1u << (unsigned)iface_index)) != 0)) {
+        int denied = fake.conn_access_denied ||
+                     (iface_index >= 0 &&
+                      (fake.conn_denied_mask & (1u << (unsigned)iface_index)) != 0);
+        if (fake.query_current_delay_ms > 0) {
+            Sleep((DWORD)fake.query_current_delay_ms);
+        }
+        if (denied) {
             *data = NULL;
             return ERROR_ACCESS_DENIED;
         }
@@ -1715,6 +1717,67 @@ static void test_location_revocation_throttle_and_settings(void) {
     CHECK(InterlockedCompareExchange(&fake.current_queries, 0, 0) > before_settings);
 }
 
+static void test_location_probe_generation_and_thread_failure(void) {
+    uint64_t h;
+
+    /* A delayed allowed probe must not overwrite a newer denied mark. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    fake.query_current_delay_ms = 150;
+    wf_wifi_test_set_timeouts(200, 200, 10, 60000);
+    fake.conn_access_denied = 0;
+    fake.scan_error = ERROR_ACCESS_DENIED;
+    wf_location_init();
+    wf_location_request();
+    CHECK(wait_counter_ge(&fake.current_queries, 1, 1000));
+    h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_ERR_SCAN_FAILED);
+    CHECK_I(wf_location_status(), WF_LOCATION_DENIED);
+    wf_scan_release(h);
+    Sleep(300);
+    CHECK_I(wf_location_status(), WF_LOCATION_DENIED);
+    fake.query_current_delay_ms = 0;
+
+    /* A delayed denied probe must not overwrite a newer allowed mark. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    fake.query_current_delay_ms = 150;
+    wf_wifi_test_set_timeouts(200, 200, 10, 60000);
+    fake.conn_access_denied = 1;
+    fake.scan_error = ERROR_SUCCESS;
+    fake.scan_mode = FAKE_SCAN_COMPLETE;
+    fake_add_bss_s("AllowedNet", -50, dot11_phy_type_ht, 0);
+    wf_location_init();
+    wf_location_request();
+    CHECK(wait_counter_ge(&fake.current_queries, 1, 1000));
+    fake.conn_access_denied = 0;
+    h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_DONE);
+    CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
+    wf_scan_release(h);
+    Sleep(300);
+    CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
+    fake.query_current_delay_ms = 0;
+
+    /* A failed probe-thread creation keeps the request pending for retry. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    wf_wifi_test_set_timeouts(200, 200, 10, 60000);
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
+    LONG before = InterlockedCompareExchange(&fake.current_queries, 0, 0);
+    fake.conn_access_denied = 1;
+    wf_location_note_settings_opened();
+    wf_wifi_test_fail_probe_thread(1);
+    CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
+    CHECK_I(fake.current_queries, before);
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 1500), WF_LOCATION_DENIED);
+    CHECK(InterlockedCompareExchange(&fake.current_queries, 0, 0) > before);
+}
+
 static void test_preferred_networks_and_profiles(void) {
     reset_all();
     fake_add_iface(0, wlan_interface_state_connected, 1, L"Wi-Fi A");
@@ -2428,6 +2491,109 @@ static void test_adapter_selection_unified_and_sticky(void) {
     CHECK(memcmp(iface, "Adapter B", 9) == 0);
 }
 
+static void test_wlan_error_paths(void) {
+    uint8_t iface[WF_IFACE_CAP];
+    uint8_t ssid[WF_SSID_CAP], bssid[WF_BSSID_CAP];
+    uint64_t sl = 0, bl = 0;
+    int32_t rssi = 0, phy = 0, sec = 0;
+    uint64_t h;
+    wchar_t xml[FAKE_XML_CHARS];
+    const uint8_t target[] = "ErrorNet";
+
+    /* enum_interfaces failure maps cleanly everywhere. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_connected, 1, L"Wi-Fi");
+    fake.enum_error = ERROR_GEN_FAILURE;
+    CHECK_I(wf_wifi_power(), -1);
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), -1);
+    CHECK_I(wf_wifi_current(ssid, sizeof(ssid), &sl, bssid, sizeof(bssid), &bl, &rssi, &phy,
+                            &sec, 1),
+            -1);
+    CHECK(wf_preferred_refresh() < 0);
+    CHECK_I(wf_preferred_count(), 0);
+    h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_ERR_NO_INTERFACE);
+    wf_scan_release(h);
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 2000), WF_JOIN_ERR_NO_INTERFACE);
+    wf_join_release(h);
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
+
+    /* register_notification failure maps to scan/join failures and closes. */
+    reset_all();
+    wf_wifi_test_set_timeouts(300, 1000, 10, 1000);
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    fake.register_error = ERROR_GEN_FAILURE;
+    fake.scan_mode = FAKE_SCAN_COMPLETE;
+    h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_ERR_SCAN_FAILED);
+    wf_scan_release(h);
+    fake_add_bss(target, sizeof(target) - 1, -50, dot11_phy_type_ht, 0);
+    make_profile_xml_hex(xml, FAKE_XML_CHARS, target, sizeof(target) - 1, 0);
+    fake_add_profile(0, L"Reg Profile", xml, ERROR_SUCCESS);
+    fake.connect_mode = FAKE_CONNECT_OK;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 2000), WF_JOIN_ERR_NOT_CONNECTED);
+    CHECK_I(wf_join_detail(h), ERROR_GEN_FAILURE);
+    CHECK_I(fake.connect_calls, 0);
+    wf_join_release(h);
+
+    /* WlanGetNetworkBssList error mappings for scan and join. */
+    struct {
+        DWORD err;
+        int32_t scan_code;
+        int32_t join_code;
+        int32_t join_detail;
+    } cases[] = {
+        {ERROR_ACCESS_DENIED, WF_SCAN_ERR_SCAN_FAILED, WF_JOIN_ERR_REJECTED,
+         (int32_t)ERROR_ACCESS_DENIED},
+        {ERROR_NDIS_DOT11_POWER_STATE_INVALID, WF_SCAN_ERR_POWER_OFF, WF_JOIN_ERR_POWER_OFF, 0},
+        {ERROR_NOT_ENOUGH_MEMORY, WF_SCAN_ERR_NO_MEMORY, WF_JOIN_ERR_INVALID_HANDLE, 0},
+        {ERROR_SERVICE_NOT_ACTIVE, WF_SCAN_ERR_NO_INTERFACE, WF_JOIN_ERR_NO_INTERFACE, 0},
+        {ERROR_GEN_FAILURE, WF_SCAN_ERR_SCAN_FAILED, WF_JOIN_ERR_NOT_CONNECTED, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        reset_all();
+        wf_wifi_test_set_timeouts(300, 1000, 10, 60000);
+        fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+        fake.scan_mode = FAKE_SCAN_COMPLETE;
+        fake.bss_error = cases[i].err;
+        h = wf_scan_start();
+        CHECK(h != 0);
+        CHECK_I(wait_scan(h, 2000), cases[i].scan_code);
+        wf_scan_release(h);
+
+        fake_add_bss(target, sizeof(target) - 1, -50, dot11_phy_type_ht, 0);
+        make_profile_xml_hex(xml, FAKE_XML_CHARS, target, sizeof(target) - 1, 0);
+        fake_add_profile(0, L"Bss Error Profile", xml, ERROR_SUCCESS);
+        fake.connect_mode = FAKE_CONNECT_OK;
+        h = wf_join_start(target, sizeof(target) - 1);
+        CHECK(h != 0);
+        CHECK_I(wait_join(h, 2000), cases[i].join_code);
+        CHECK_I(wf_join_detail(h), cases[i].join_detail);
+        CHECK_I(fake.connect_calls, 0);
+        wf_join_release(h);
+    }
+
+    /* An empty BSS list is a successful empty scan. */
+    reset_all();
+    wf_wifi_test_set_timeouts(300, 1000, 10, 1000);
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    fake.scan_mode = FAKE_SCAN_COMPLETE;
+    fake.bss_count = 0;
+    h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_DONE);
+    CHECK_I(wf_scan_count(h), 0);
+    wf_scan_release(h);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Real Windows tests (registry, mutex, logs, real WLAN API on the runner)     */
 /* ------------------------------------------------------------------------- */
@@ -2813,6 +2979,7 @@ int main(int argc, char **argv) {
     RUN_FAKE_TEST(test_location_consent_flow);
     RUN_FAKE_TEST(test_location_probe_async_and_every_adapter);
     RUN_FAKE_TEST(test_location_revocation_throttle_and_settings);
+    RUN_FAKE_TEST(test_location_probe_generation_and_thread_failure);
     RUN_FAKE_TEST(test_preferred_networks_and_profiles);
     RUN_FAKE_TEST(test_profiles_multiple_ssids_and_name_length);
     RUN_FAKE_TEST(test_join_profile_matching_success);
@@ -2821,6 +2988,7 @@ int main(int argc, char **argv) {
     RUN_FAKE_TEST(test_join_notifications_radio_and_link);
     RUN_FAKE_TEST(test_duplicates_and_stress);
     RUN_FAKE_TEST(test_adapter_selection_unified_and_sticky);
+    RUN_FAKE_TEST(test_wlan_error_paths);
 
     /* Real Windows functions: keep these last. */
     RUN_TEST(test_real_process_and_mutex);
