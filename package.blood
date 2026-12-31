@@ -9,5 +9,15 @@ Package {
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["Foundation", "AppKit", "CoreWLAN", "CoreLocation", "ServiceManagement"]
         }
+        linux: Link {
+            c_sources: ["native/linux/wifi.c", "native/linux/sys.c", "native/linux/ui.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+            ld_flags: ["-pthread"]
+        }
+        windows: Link {
+            c_sources: ["native/windows/wifi.c", "native/windows/sys.c", "native/windows/ui.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN"]
+            libs: ["wlanapi", "shell32", "user32", "gdi32", "ole32", "advapi32"]
+        }
     }
 }
