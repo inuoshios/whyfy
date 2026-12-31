@@ -488,7 +488,28 @@ wait_status "auto switch: on" 5
 menu_click 1
 wait_window_visible 10
 
-sleep 5
+baseline_wid="$(window_id)"
+[ -n "$baseline_wid" ] || fail "popover missing before switching screenshot"
+eval "$(xdotool getwindowgeometry --shell "$baseline_wid")"
+baseline_height=$HEIGHT
+rows_shown=0
+for _ in $(seq 1 600); do
+    wid="$(window_id)"
+    [ -n "$wid" ] || fail "popover disappeared while waiting for switching content"
+    eval "$(xdotool getwindowgeometry --shell "$wid")"
+    if [ "$HEIGHT" -gt "$baseline_height" ] && \
+       grep -q '^ssid: whyfy-test-b$' "$STATUS_FILE" 2>/dev/null && \
+       ! grep -qF 'switching to whyfy-test-a' "$LOG_FILE" 2>/dev/null; then
+        rows_shown=1
+        break
+    fi
+    if grep -qF 'switching to whyfy-test-a' "$LOG_FILE" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+[ "$rows_shown" -eq 1 ] || fail "did not catch the switching-soon state before the join"
+sleep 0.2
 screenshot live-switching
 wait_log "switching to whyfy-test-a" 40
 wait_log "switched to whyfy-test-a" 40
