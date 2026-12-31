@@ -186,3 +186,15 @@ test "starting popover model uses existing fields with starting text" {
     assert !decoded.auto_on
     assert decoded.permission_button == ""
 }
+
+test "CLI request readiness serializes only Linux and Windows" {
+    assert whyfy.app.cli_request_ready(.Linux, 0u64, false, 300u64, 300u64)
+    assert whyfy.app.cli_request_ready(.Windows, 0u64, false, 301u64, 300u64)
+    assert !whyfy.app.cli_request_ready(.Linux, 1u64, false, 300u64, 0u64)
+    assert !whyfy.app.cli_request_ready(.Windows, 0u64, true, 300u64, 0u64)
+    assert !whyfy.app.cli_request_ready(.Linux, 0u64, false, 299u64, 300u64)
+    assert !whyfy.app.cli_request_ready(.Windows, 0u64, false, 100u64, 300u64)
+
+    // macOS keeps consuming request files as before.
+    assert whyfy.app.cli_request_ready(.MacOs, 1u64, true, 0u64, 300u64)
+}
