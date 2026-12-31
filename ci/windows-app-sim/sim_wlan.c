@@ -658,7 +658,7 @@ void wf_sim_prepare(void) {
 
     wchar_t cfg_path[1400];
     join_path(cfg_path, 1400, g_appdata, L"Whyfy\\config.json");
-    static const char cfg[] =
+    static const char cfg_json[] =
         "{\n"
         "  \"scan_interval\": \"250ms\",\n"
         "  \"switch_threshold_dbm\": 10,\n"
@@ -666,13 +666,13 @@ void wf_sim_prepare(void) {
         "  \"whitelist\": [],\n"
         "  \"confirm_scans\": 3\n"
         "}\n";
-    HANDLE cfg = CreateFileW(cfg_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                             FILE_ATTRIBUTE_NORMAL, NULL);
-    if (cfg != INVALID_HANDLE_VALUE) {
+    HANDLE cfg_file = CreateFileW(cfg_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, NULL);
+    if (cfg_file != INVALID_HANDLE_VALUE) {
         DWORD wrote = 0;
-        g_config_ok = WriteFile(cfg, cfg, (DWORD)(sizeof(cfg) - 1), &wrote, NULL) &&
-                      wrote == (DWORD)(sizeof(cfg) - 1);
-        CloseHandle(cfg);
+        g_config_ok = WriteFile(cfg_file, cfg_json, (DWORD)(sizeof(cfg_json) - 1), &wrote, NULL) &&
+                      wrote == (DWORD)(sizeof(cfg_json) - 1);
+        CloseHandle(cfg_file);
     }
 
     g_denied = 1;
