@@ -699,11 +699,11 @@ static int parse_row(const JVal *obj, WfRow *row) {
     set_str_field(&row->rssi, obj_get(obj, "rssi"));
     set_str_field(&row->rssi_unit, obj_get(obj, "rssi_unit"));
     const JVal *bars = obj_get(obj, "bars");
-    if (bars && bars->type == J_NUM) {
-        int b = (int)bars->number;
+    if (bars && bars->type == J_NUM && bars->is_int) {
+        long long b = bars->i64;
         if (b < 0) b = 0;
         if (b > 4) b = 4;
-        row->bars = b;
+        row->bars = (int)b;
     }
     const JVal *tone = obj_get(obj, "tone");
     if (val_is_str(tone, "accent")) row->tone = 1;
@@ -756,7 +756,13 @@ int wf_model_parse(const uint8_t *json, uint64_t len, WfModel *out) {
         }
         for (size_t i = 0; i < spark->count && out->spark_count < cap; i++) {
             if (spark->items[i] && spark->items[i]->type == J_NUM) {
-                out->spark[out->spark_count++] = spark->items[i]->number;
+                double v = spark->items[i]->number;
+                if (!isfinite(v)) continue;
+                /* Sparkline samples are dBm history; clamp hostile finite
+                 * values so range math in the renderer cannot overflow. */
+                if (v < -1000000.0) v = -1000000.0;
+                if (v > 1000000.0) v = 1000000.0;
+                out->spark[out->spark_count++] = v;
             }
         }
     }

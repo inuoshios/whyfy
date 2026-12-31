@@ -1873,6 +1873,15 @@ void wf_ui_debug_close(void) { wf_hide_popover(0); }
 const char *wf_ui_debug_model_ssid(void) {
     return g_model.ssid.data ? g_model.ssid.data : "";
 }
+int wf_ui_debug_row_bars(int idx) {
+    if (idx < 0 || (size_t)idx >= g_model.row_count) return -1;
+    return g_model.rows[idx].bars;
+}
+int wf_ui_debug_spark_count(void) { return (int)g_model.spark_count; }
+double wf_ui_debug_spark_value(int idx) {
+    if (idx < 0 || (size_t)idx >= g_model.spark_count) return 0.0;
+    return g_model.spark[idx];
+}
 float wf_ui_debug_body_height(void) {
     return g_layout_valid ? g_layout.body_h : 0.0f;
 }

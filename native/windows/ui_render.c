@@ -632,24 +632,51 @@ static WfColor with_alpha(WfColor c, float a) {
 
 static void draw_sparkline(ID2D1RenderTarget *rt, WfRect rect, const WfModel *m, WfColor color) {
     if (!m->spark || m->spark_count == 0) return;
-    size_t n = m->spark_count;
-    double minV = m->spark[0], maxV = m->spark[0];
-    for (size_t i = 1; i < n; i++) {
-        if (m->spark[i] < minV) minV = m->spark[i];
-        if (m->spark[i] > maxV) maxV = m->spark[i];
+    size_t cap = m->spark_count > 512 ? 512 : m->spark_count;
+    double *vals = (double *)malloc(cap * sizeof(double));
+    if (!vals) return;
+    size_t n = 0;
+    double minV = 0.0, maxV = 0.0;
+    for (size_t i = 0; i < cap; i++) {
+        double v = m->spark[i];
+        if (!isfinite(v)) continue;
+        if (v < -1000000.0) v = -1000000.0;
+        if (v > 1000000.0) v = 1000000.0;
+        if (n == 0) {
+            minV = maxV = v;
+        } else {
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+        vals[n++] = v;
     }
-    if (maxV - minV < 0.001) maxV = minV + 1.0;
+    if (n == 0) {
+        free(vals);
+        return;
+    }
+    double range = maxV - minV;
+    if (!isfinite(range) || range < 0.001) {
+        maxV = minV + 1.0;
+        range = 1.0;
+    }
     size_t count = n == 1 ? 2 : n;
     float *pts = (float *)malloc(count * 2 * sizeof(float));
-    if (!pts) return;
+    if (!pts) {
+        free(vals);
+        return;
+    }
     for (size_t i = 0; i < count; i++) {
-        double v = m->spark[n == 1 ? 0 : i];
+        double v = vals[n == 1 ? 0 : i];
         float x = rect.x + rect.w * (float)i / (float)(count - 1);
-        float norm = (float)((v - minV) / (maxV - minV));
+        float norm = (float)((v - minV) / range);
+        if (!isfinite(norm)) norm = 0.0f;
+        if (norm < 0.0f) norm = 0.0f;
+        if (norm > 1.0f) norm = 1.0f;
         float y = (rect.y + rect.h) - 3.0f - norm * (rect.h - 6.0f);
         pts[i * 2] = x;
         pts[i * 2 + 1] = y;
     }
+    free(vals);
     /* Area under the line. */
     float *area = (float *)malloc((count + 3) * 2 * sizeof(float));
     if (area) {

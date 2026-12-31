@@ -641,6 +641,57 @@ static void test_json_validation(void) {
     check(wf_ui_debug_body_height() >= 0.0f, "layout hook reachable");
 }
 
+static void test_numeric_bounds(void) {
+    HWND hwnd = wf_ui_debug_hwnd();
+    (void)hwnd;
+    const char *json =
+        "{\"mode\":\"live\",\"ssid\":\"Bounds\",\"spark\":[1e308,-1e308,1e300,-1e300,0,12.5],"
+        "\"rows\":["
+        "{\"ssid\":\"a\",\"bars\":3},"
+        "{\"ssid\":\"b\",\"bars\":4294967297},"
+        "{\"ssid\":\"c\",\"bars\":-7},"
+        "{\"ssid\":\"d\",\"bars\":999999999999999999999999999999},"
+        "{\"ssid\":\"e\",\"bars\":2.5},"
+        "{\"ssid\":\"f\",\"bars\":2.0},"
+        "{\"ssid\":\"g\",\"bars\":\"3\"},"
+        "{\"ssid\":\"h\",\"bars\":1e2},"
+        "{\"ssid\":\"i\",\"bars\":4},"
+        "{\"ssid\":\"j\",\"bars\":0}"
+        "]}";
+    run_update(json);
+    check(strcmp(wf_ui_debug_model_ssid(), "Bounds") == 0, "numeric-bounds model accepted");
+    int expected_bars[] = {3, 4, 0, 4, 0, 0, 0, 0, 4, 0};
+    int bars_ok = 1;
+    for (int i = 0; i < 10; i++) {
+        if (wf_ui_debug_row_bars(i) != expected_bars[i]) bars_ok = 0;
+    }
+    check(bars_ok, "bars accepts only integers and clamps to 0..4");
+    check(wf_ui_debug_spark_count() == 6, "six finite spark values kept");
+    int spark_ok = wf_ui_debug_spark_count() == 6;
+    for (int i = 0; i < wf_ui_debug_spark_count(); i++) {
+        double v = wf_ui_debug_spark_value(i);
+        if (!isfinite(v) || v < -1000000.0 || v > 1000000.0) spark_ok = 0;
+    }
+    check(spark_ok, "spark values are finite and bounded to [-1e6, 1e6]");
+    check(wf_ui_debug_spark_value(0) == 1000000.0 && wf_ui_debug_spark_value(1) == -1000000.0 &&
+          wf_ui_debug_spark_value(5) == 12.5, "extreme spark values clamp to the bound");
+
+    char path[1200];
+    join_out_u8(path, sizeof(path), "spark_extreme_light_100.png");
+    wf_render_debug_reset_clip();
+    int ok = wf_ui_debug_render_png(path, (const uint8_t *)json, (uint64_t)strlen(json), 96, 0, 0,
+                                    0, 0, 0);
+    int clips = wf_render_debug_clip_violations();
+    check(ok && clips == 0, "extreme finite spark renders without overflow%s%s", clips ? ": " : "",
+          clips ? wf_render_debug_clip_note() : "");
+
+    run_update(JSON_LIVE_GOOD);
+    const char *overflow_json = "{\"mode\":\"live\",\"ssid\":\"Inf\",\"spark\":[1e999]}";
+    run_update(overflow_json);
+    check(strcmp(wf_ui_debug_model_ssid(), "Home 5G") == 0,
+          "non-finite JSON number rejects the update instead of reaching the renderer");
+}
+
 static void reopen_live(HWND hwnd) {
     (void)hwnd;
     if (!wf_ui_is_open()) wf_ui_debug_open();
@@ -1051,6 +1102,7 @@ int wf_test_run(void) {
     test_positioning();
     test_live_placement();
     test_json_validation();
+    test_numeric_bounds();
     test_mouse_controls();
     test_keyboard();
     test_accessibility();
