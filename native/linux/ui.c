@@ -512,7 +512,7 @@ static void ui_toggle_from_tray(WfUi *ui, int x, int y, gboolean from_tray,
         hide_popover(ui);
     } else {
         gint64 now = g_get_monotonic_time();
-        if (ui->last_auto_hide_us != 0 &&
+        if (from_tray && ui->last_auto_hide_us != 0 &&
             now - ui->last_auto_hide_us < 400000) {
             /* Focus-out auto-hid the popover because this tray/menu click
              * moved focus away; treat the click as closing, not reopening. */

@@ -1655,6 +1655,18 @@ static void test_menu(void) {
     synth_key(wf_ui_test_window(), GDK_KEY_Escape);
     pump_for_ms(40);
     CHECK(wf_ui_is_open() == 0, "Escape closes the focused popover");
+    /* Menu Open still opens after focus-out auto-hid the popover. */
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "open before focus-out");
+    pump_for_ms(80);
+    refocus_popover();
+    synth_focus_out(wf_ui_test_window());
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 0, "focus-out auto-hides before late menu open");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "menu Open after focus-out hide");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "menu Open opens even right after focus-out hide");
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 0, "tray closes after late menu open");
     CHECK(g_failures == 0, "menu suite has no failures");
 }
 
