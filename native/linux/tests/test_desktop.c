@@ -132,10 +132,13 @@ int main(void) {
 
     char target[1200];
     char other[1200];
-    snprintf(target, sizeof(target), "%s/Why fy $HOME 100%% `tick` \"q\" \\back.AppImage", root);
+    char pct[1200];
+    snprintf(target, sizeof(target), "%s/Why fy $HOME `tick` \"q\" \\back.AppImage", root);
     snprintf(other, sizeof(other), "%s/other app", root);
+    snprintf(pct, sizeof(pct), "%s/100%% app.AppImage", root);
     CHECK(write_exec_file(other) == 0);
     CHECK(write_exec_file(target) == 0);
+    CHECK(write_exec_file(pct) == 0);
 
     setenv("APPIMAGE", target, 1);
     CHECK(wf_login_item_set(1) == 0);
@@ -169,6 +172,21 @@ int main(void) {
     setenv("APPIMAGE", other, 1);
     CHECK(wf_login_item_status() == WF_LOGIN_NOT_REGISTERED);
     setenv("APPIMAGE", target, 1);
+    CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
+
+    /* A literal percent sign is doubled for Desktop Entry field codes. */
+    setenv("APPIMAGE", pct, 1);
+    CHECK(wf_login_item_set(1) == 0);
+    CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
+    CHECK(run_desktop_file_validate(desktop) == 0);
+    content = read_file(desktop);
+    CHECK(content != NULL);
+    if (content != NULL) {
+        CHECK(strstr(content, "100%% app.AppImage") != NULL);
+        free(content);
+    }
+    setenv("APPIMAGE", target, 1);
+    CHECK(wf_login_item_set(1) == 0);
     CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
 
     /* Missing target is not enabled either. */
