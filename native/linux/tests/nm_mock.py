@@ -68,6 +68,11 @@ def mock_delay():
         time.sleep(ms / 1000.0)
 
 
+def boot_ms():
+    clock_id = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+    return int(time.clock_gettime(clock_id) * 1000)
+
+
 class PropsObject(dbus.service.Object):
     def __init__(self, bus, path, props):
         self.props = props
@@ -153,17 +158,14 @@ class Device(PropsObject):
                 (WIFI_IFACE, "HwAddress"): s("02:00:00:00:00:aa"),
                 (WIFI_IFACE, "Mode"): u32(2),
                 (WIFI_IFACE, "ActiveAccessPoint"): obj("/"),
-                (WIFI_IFACE, "LastScan"): i64(0),
+                (WIFI_IFACE, "LastScan"): i64(state.last_scan),
             },
         )
 
     @dbus.service.method(WIFI_IFACE, in_signature="a{sv}", out_signature="")
     def RequestScan(self, options):
         mock_delay()
-        self.state.last_scan += 1
-        self.props[(WIFI_IFACE, "LastScan")] = i64(self.state.last_scan)
-        # A new scan makes the visible set reflect the mock AP list.
-        self.state.emit_scan_changed()
+        self.state.request_scan()
         return None
 
     @dbus.service.method(WIFI_IFACE, in_signature="", out_signature="ao")
@@ -242,7 +244,8 @@ class Connection(PropsObject):
 class MockState:
     def __init__(self, bus):
         self.bus = bus
-        self.last_scan = 0
+        self.last_scan = boot_ms() - 10000
+        self.scan_source = None
         self.activation_counter = 0
         self.ap_paths = []
         self.aps = []  # (path, ssid bytes, strength)
@@ -313,6 +316,44 @@ class MockState:
                 best = path
                 best_strength = strength
         return best
+
+    def scan_mode(self):
+        path = os.environ.get("WF_MOCK_SCAN_CONTROL", "")
+        if not path:
+            return "immediate"
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read().strip()
+        except OSError:
+            return "immediate"
+        return text or "immediate"
+
+    def cancel_scan_timer(self):
+        if self.scan_source is not None:
+            GLib.source_remove(self.scan_source)
+            self.scan_source = None
+
+    def finish_scan(self):
+        self.scan_source = None
+        self.last_scan = boot_ms()
+        self.device.props[(WIFI_IFACE, "LastScan")] = i64(self.last_scan)
+        self.emit_scan_changed()
+        return False
+
+    def request_scan(self):
+        mode = self.scan_mode()
+        if mode == "never":
+            return
+        self.cancel_scan_timer()
+        if mode.startswith("delay:"):
+            try:
+                delay_ms = int(mode.split(":", 1)[1])
+            except ValueError:
+                delay_ms = 0
+            if delay_ms > 0:
+                self.scan_source = GLib.timeout_add(delay_ms, self.finish_scan)
+                return
+        self.finish_scan()
 
     def restart_activation_timer(self):
         if self.pending_source is not None:

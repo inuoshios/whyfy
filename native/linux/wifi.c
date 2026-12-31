@@ -64,7 +64,6 @@
 
 #define WF_SCAN_FRESH_MS 2000ULL
 #define WF_SCAN_DEADLINE_MS 15000ULL
-#define WF_SCAN_WAIT_MS 4000ULL
 #define WF_JOIN_SCAN_WAIT_MS 5000ULL
 #define WF_JOIN_TIMEOUT_MS 12000ULL
 #define WF_ROLLBACK_TIMEOUT_MS 6000ULL
@@ -112,6 +111,21 @@ static uint64_t wf_now_ms(void) {
         return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
     }
     return (uint64_t)time(NULL) * 1000u;
+}
+
+static int wf_boottime_ms64(int64_t *out) {
+    struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) {
+        return -1;
+    }
+#else
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return -1;
+    }
+#endif
+    *out = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+    return 0;
 }
 
 /* Non-zero only on the snapshot refresh thread while a refresh is in flight. */
@@ -313,6 +327,9 @@ static int wf_connection_ssid_from_active(sd_bus *bus, const char *active_path,
 static int wf_active_connection_ssid(sd_bus *bus, const char *dev_path,
                                      uint8_t *ssid, size_t cap, size_t *len);
 static int wf_list_connection_paths(sd_bus *bus, sd_bus_message **out_reply);
+static void wf_sleep_ms(uint32_t ms);
+
+static int wf_boottime_ms64(int64_t *out);
 
 static int wf_read_power(sd_bus *bus, int *enabled, int *hardware) {
     int en = 0;
@@ -1161,27 +1178,54 @@ static void wf_scan_worker(WFScanJob *job) {
     }
 
     int64_t before = 0;
-    int known = wf_get_int64(bus, dev->path, WF_NM_IFACE_WIRELESS, "LastScan", &before) == 0;
+    int before_ok = wf_get_int64(bus, dev->path, WF_NM_IFACE_WIRELESS, "LastScan", &before) == 0;
+    int fresh_before = 0;
+    if (before_ok && before >= 0) {
+        int64_t boot_now = 0;
+        if (wf_boottime_ms64(&boot_now) == 0 && boot_now >= before &&
+            boot_now - before <= (int64_t)WF_SCAN_FRESH_MS) {
+            fresh_before = 1;
+        }
+    }
     sd_bus_error err = SD_BUS_ERROR_NULL;
     int req = wf_request_scan_device(bus, dev->path, &err);
     int denied = req < 0 && wf_error_is_permission(err.name);
     sd_bus_error_free(&err);
-    if (req < 0 && denied) {
+    if (denied) {
         result = WF_SCAN_ERR_SCAN_FAILED;
         goto cleanup;
     }
-    if (req >= 0 && known) {
-        for (uint64_t waited = 0; waited < WF_SCAN_WAIT_MS; waited += 100u) {
+    if (req < 0 && !fresh_before) {
+        result = WF_SCAN_ERR_SCAN_FAILED;
+        goto cleanup;
+    }
+    if (!fresh_before) {
+        /* NetworkManager can defer RequestScan while connected (up to about
+         * 8 s) before the scan runs. Wait until LastScan changes so we never
+         * report stale AP results as a completed scan. */
+        uint64_t deadline = wf_now_ms() + WF_SCAN_DEADLINE_MS;
+        int changed = 0;
+        for (;;) {
             int64_t now = 0;
-            if (wf_get_int64(bus, dev->path, WF_NM_IFACE_WIRELESS, "LastScan", &now) == 0 &&
-                now != before) {
+            if (wf_get_int64(bus, dev->path, WF_NM_IFACE_WIRELESS, "LastScan", &now) == 0) {
+                if (before_ok && before >= 0) {
+                    if (now >= 0 && now != before) {
+                        changed = 1;
+                        break;
+                    }
+                } else if (now >= 0) {
+                    changed = 1;
+                    break;
+                }
+            }
+            if (wf_now_ms() >= deadline) {
                 break;
             }
-            struct timespec ts;
-            ts.tv_sec = 0;
-            ts.tv_nsec = 100L * 1000L * 1000L;
-            while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
-            }
+            wf_sleep_ms(100u);
+        }
+        if (!changed) {
+            result = WF_SCAN_ERR_SCAN_FAILED;
+            goto cleanup;
         }
     }
 

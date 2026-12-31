@@ -55,6 +55,8 @@ export WF_MOCK_OFF_FILE="$WORK/wifi-off"
 export WF_MOCK_READY="$WORK/mock.ready"
 export WF_MOCK_DELAY_FILE="$WORK/mock-delay"
 : > "$WF_MOCK_DELAY_FILE"
+export WF_MOCK_SCAN_CONTROL="$WORK/mock-scan"
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -105,6 +107,40 @@ if grep -Eq '^scan\[[0-9]+\]\.ssid=$' "$WORK/snap.txt"; then
     echo "FAIL: empty/hidden SSID was returned" >&2
     exit 1
 fi
+
+echo "-- scan waits for a delayed fresh scan instead of returning old results"
+echo "delay:4500" > "$WF_MOCK_SCAN_CONTROL"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_delayed.txt"
+cat "$WORK/scan_delayed.txt"
+expect_line "$WORK/scan_delayed.txt" "scan.result=1"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "scan.delayed_ms=$elapsed"
+test "$elapsed" -ge 4300
+
+echo "-- scan fails when no new scan happens"
+echo "never" > "$WF_MOCK_SCAN_CONTROL"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_never.txt"
+cat "$WORK/scan_never.txt"
+expect_line "$WORK/scan_never.txt" "scan.result=-3"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "scan.never_ms=$elapsed"
+test "$elapsed" -ge 14000
+
+echo "-- a scan that just finished satisfies a new request"
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
+"$PROBE_BIN" scan > "$WORK/scan_recent1.txt"
+expect_line "$WORK/scan_recent1.txt" "scan.result=1"
+echo never > "$WF_MOCK_SCAN_CONTROL"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_recent2.txt"
+cat "$WORK/scan_recent2.txt"
+expect_line "$WORK/scan_recent2.txt" "scan.result=1"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "scan.recent_ms=$elapsed"
+test "$elapsed" -lt 2000
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
 
 echo "-- failed joins map to contract codes"
 "$PROBE_BIN" join whyfy-test-missing > "$WORK/j.txt"
