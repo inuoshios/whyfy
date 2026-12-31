@@ -61,6 +61,66 @@
 #define WF_NM_AP_SEC_ALL_KNOWN \
     (WF_NM_AP_SEC_CIPHER_MASK | WF_NM_AP_SEC_WEP_MASK | WF_NM_AP_SEC_KNOWN_KM)
 
+/* NetworkManager device state and 802.11 mode values used to choose the one
+ * managed client-mode Wi-Fi adapter Whyfy reports and operates on. */
+#define WF_NM_DEVICE_STATE_UNMANAGED 10
+#define WF_NM_DEVICE_STATE_UNAVAILABLE 20
+#define WF_NM_DEVICE_STATE_ACTIVATED 100
+#define WF_NM_WIFI_MODE_UNKNOWN 0
+#define WF_NM_WIFI_MODE_ADHOC 1
+#define WF_NM_WIFI_MODE_INFRA 2
+#define WF_NM_WIFI_MODE_AP 3
+#define WF_NM_WIFI_MODE_MESH 4
+
+typedef struct {
+    int32_t mode;    /* WiFi Mode property; 0/-1 when unknown, 2 infrastructure */
+    int managed;     /* Device.Managed; 1 when unknown */
+    int32_t state;   /* Device.State */
+} WFDeviceChoice;
+
+static inline int wf_device_choice_is_client(const WFDeviceChoice *d) {
+    if (d == NULL) {
+        return 0;
+    }
+    if (!d->managed) {
+        return 0;
+    }
+    if (d->state == WF_NM_DEVICE_STATE_UNMANAGED) {
+        return 0;
+    }
+    /* Only infrastructure/client mode; unknown (0 or unreadable -1) is allowed
+     * for older NetworkManager/drivers, but ad-hoc, AP and mesh are rejected.
+     * P2P devices are a separate DeviceType and never reach this list. */
+    if (d->mode != WF_NM_WIFI_MODE_UNKNOWN && d->mode != -1 &&
+        d->mode != WF_NM_WIFI_MODE_INFRA) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Choose the single managed client-mode Wi-Fi adapter used consistently by
+ * iface, power, scan, current and join: the first connected (ACTIVATED) client
+ * adapter wins; otherwise the first eligible client adapter in enumeration
+ * order. Returns -1 when no managed client-mode Wi-Fi adapter exists. */
+static inline int32_t wf_choose_wifi_device(const WFDeviceChoice *devs, size_t count) {
+    int32_t first = -1;
+    if (devs == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (!wf_device_choice_is_client(&devs[i])) {
+            continue;
+        }
+        if (devs[i].state == WF_NM_DEVICE_STATE_ACTIVATED) {
+            return (int32_t)i;
+        }
+        if (first < 0) {
+            first = (int32_t)i;
+        }
+    }
+    return first;
+}
+
 static inline int32_t wf_nm_strength_to_dbm(uint8_t strength) {
     uint32_t s = (uint32_t)strength;
     if (s > 100u) {

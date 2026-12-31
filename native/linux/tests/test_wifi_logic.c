@@ -140,6 +140,59 @@ static void test_bssid_and_error_helpers(void) {
     CHECK(!wf_error_is_permission("org.freedesktop.DBus.Error.NoReply"));
 }
 
+static void test_device_selection(void) {
+    CHECK(wf_choose_wifi_device(NULL, 0) == -1);
+
+    /* Hostapd/unmanaged AP adapters can be listed before the station adapter. */
+    WFDeviceChoice ap_then_client[] = {
+        {WF_NM_WIFI_MODE_AP, 0, WF_NM_DEVICE_STATE_UNMANAGED},
+        {WF_NM_WIFI_MODE_INFRA, 1, 30},
+    };
+    CHECK(wf_choose_wifi_device(ap_then_client, 2) == 1);
+
+    /* An AP-mode adapter is not a client even if NetworkManager marks it active. */
+    WFDeviceChoice ap_active[] = {
+        {WF_NM_WIFI_MODE_AP, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+        {WF_NM_WIFI_MODE_INFRA, 1, 30},
+    };
+    CHECK(wf_choose_wifi_device(ap_active, 2) == 1);
+
+    /* P2P/AP/mesh-only hardware or unmanaged-only adapters have no client. */
+    WFDeviceChoice only_unmanaged[] = {{WF_NM_WIFI_MODE_INFRA, 1, WF_NM_DEVICE_STATE_UNMANAGED}};
+    CHECK(wf_choose_wifi_device(only_unmanaged, 1) == -1);
+    WFDeviceChoice only_not_managed[] = {{WF_NM_WIFI_MODE_INFRA, 0, WF_NM_DEVICE_STATE_ACTIVATED}};
+    CHECK(wf_choose_wifi_device(only_not_managed, 1) == -1);
+    WFDeviceChoice rejected_modes[] = {
+        {WF_NM_WIFI_MODE_ADHOC, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+        {WF_NM_WIFI_MODE_AP, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+        {WF_NM_WIFI_MODE_MESH, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+    };
+    CHECK(wf_choose_wifi_device(rejected_modes, 3) == -1);
+
+    /* Unknown/unreadable mode is accepted for drivers that do not report it. */
+    WFDeviceChoice unknown_mode[] = {
+        {WF_NM_WIFI_MODE_ADHOC, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+        {-1, 1, 30},
+        {WF_NM_WIFI_MODE_INFRA, 1, 30},
+    };
+    CHECK(wf_choose_wifi_device(unknown_mode, 3) == 1);
+
+    /* Prefer the connected client over an earlier disconnected one. */
+    WFDeviceChoice prefer_connected[] = {
+        {WF_NM_WIFI_MODE_INFRA, 1, 30},
+        {WF_NM_WIFI_MODE_INFRA, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+        {WF_NM_WIFI_MODE_INFRA, 1, WF_NM_DEVICE_STATE_ACTIVATED},
+    };
+    CHECK(wf_choose_wifi_device(prefer_connected, 3) == 1);
+
+    /* While Wi-Fi is off, an unavailable client is still the client adapter. */
+    WFDeviceChoice unavailable_client[] = {
+        {WF_NM_WIFI_MODE_INFRA, 1, WF_NM_DEVICE_STATE_UNAVAILABLE},
+        {WF_NM_WIFI_MODE_INFRA, 1, 30},
+    };
+    CHECK(wf_choose_wifi_device(unavailable_client, 2) == 0);
+}
+
 int main(void) {
     test_strength_conversion();
     test_security_mapping();
@@ -147,6 +200,7 @@ int main(void) {
     test_utf8();
     test_ssid_rules();
     test_bssid_and_error_helpers();
+    test_device_selection();
     if (g_failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);
         return 1;

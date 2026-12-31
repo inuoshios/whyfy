@@ -126,11 +126,13 @@ class Device(PropsObject):
                 (DEV_IFACE, "DeviceType"): u32(2),
                 (DEV_IFACE, "Interface"): s("wlan-mock0"),
                 (DEV_IFACE, "State"): u32(30),
+                (DEV_IFACE, "Managed"): dbus.Boolean(True),
                 (DEV_IFACE, "ActiveConnection"): obj("/"),
                 (DEV_IFACE, "StateReason"): dbus.Struct(
                     (u32(30), u32(0)), signature="uu"
                 ),
                 (WIFI_IFACE, "HwAddress"): s("02:00:00:00:00:aa"),
+                (WIFI_IFACE, "Mode"): u32(2),
                 (WIFI_IFACE, "ActiveAccessPoint"): obj("/"),
                 (WIFI_IFACE, "LastScan"): i64(0),
             },
