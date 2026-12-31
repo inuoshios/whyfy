@@ -47,8 +47,15 @@ docker run --rm --platform linux/amd64 \
             tail -80 /tmp/apt.log >&2
             exit 1
         }
-        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
-            gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+        LLVM_KEY_FINGERPRINT="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /tmp/llvm-snapshot.gpg.key
+        actual_fpr="$(gpg --show-keys --with-colons /tmp/llvm-snapshot.gpg.key 2>/dev/null |
+            awk -F: '$1 == "fpr" {print $10; exit}')"
+        if [ "$actual_fpr" != "$LLVM_KEY_FINGERPRINT" ]; then
+            echo "apt.llvm.org key fingerprint mismatch: got '$actual_fpr', expected '$LLVM_KEY_FINGERPRINT'" >&2
+            exit 1
+        fi
+        gpg --dearmor -o /usr/share/keyrings/llvm.gpg < /tmp/llvm-snapshot.gpg.key
         echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" \
             > /etc/apt/sources.list.d/llvm.list
         apt-get update -qq >> /tmp/apt.log 2>&1
