@@ -1494,6 +1494,23 @@ static void test_real_app_probe(void) {
     CloseHandle(pi.hProcess);
 }
 
+static int read_version_wide(wchar_t *out, size_t out_cap) {
+    if (!out || out_cap == 0) return 0;
+    FILE *f = fopen("VERSION", "rb");
+    if (!f) return 0;
+    char buf[64];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == ' ' || buf[n - 1] == '\t')) n--;
+    size_t start = 0;
+    while (start < n && (buf[start] == ' ' || buf[start] == '\t')) start++;
+    if (start == n) return 0;
+    int w = MultiByteToWideChar(CP_UTF8, 0, buf + start, (int)(n - start), out, (int)(out_cap - 1));
+    if (w <= 0) return 0;
+    out[w] = L'\0';
+    return 1;
+}
+
 static void test_console_probe(void) {
     wchar_t whyfy[1024];
     DWORD n = GetEnvironmentVariableW(L"WF_WHYFY_EXE", whyfy, 1024);
@@ -1501,10 +1518,19 @@ static void test_console_probe(void) {
         check(0, "WF_WHYFY_EXE is set for console and real-app probes");
         return;
     }
+    wchar_t version[64];
+    if (!read_version_wide(version, sizeof(version) / sizeof(version[0]))) {
+        check(0, "VERSION file is readable for the --version probe");
+        return;
+    }
+    wchar_t expected_version[128];
+    _snwprintf(expected_version, sizeof(expected_version) / sizeof(expected_version[0]) - 1,
+               L"whyfy %ls (Blood)", version);
+    expected_version[sizeof(expected_version) / sizeof(expected_version[0]) - 1] = 0;
     wchar_t self[1024];
     if (!GetModuleFileNameW(NULL, self, 1024)) return;
     char out[1024];
-    int ok = run_console_probe(self, whyfy, L"--version", L"whyfy 1.0.6 (Blood)", 0, out, sizeof(out));
+    int ok = run_console_probe(self, whyfy, L"--version", expected_version, 0, out, sizeof(out));
     check(ok, "terminal/console: whyfy --version prints to attached console (%s)", out);
     ok = run_console_probe(self, whyfy, L"--help", L"usage: whyfy", 0, out, sizeof(out));
     check(ok, "terminal/console: whyfy --help prints to attached console (%s)", out);

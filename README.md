@@ -279,7 +279,7 @@ ignoring upper/lower case and spaces.
 
 ```sh
 make cert       # one-time: creates the "Whyfy Local Dev" signing identity
-make test       # 93 tests, no Wi-Fi needed
+make test       # 94 tests, no Wi-Fi needed
 make install    # builds, installs to ~/Applications, enables start at login, launches
 make package    # builds dist/: DMG, ZIP, checksums and the rendered Homebrew cask
 ```
@@ -497,6 +497,7 @@ files for macOS APIs and C files for Linux and Windows APIs.
 ├── config_tests.blood      # 16 config and duration tests
 ├── paths_tests.blood       # 20 per-OS path resolution tests
 ├── runtime_tests.blood     # 20 runtime loop and startup tests
+├── version_tests.blood     # 1 VERSION consistency test
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi join, logs, login item
 ├── native/whyfy_ui.m       # custom AppKit popover: drawing, hit testing, status item
 ├── native/linux/           # NetworkManager backend, GTK popover, StatusNotifierItem tray

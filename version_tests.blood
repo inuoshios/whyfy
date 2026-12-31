@@ -1,0 +1,34 @@
+namespace whyfy.version_tests
+
+priv fn line_after(text: str, marker: str) -> str {
+    let found = ""
+    let take_next = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if take_next {
+            found = line.clone()
+            take_next = false
+        } else if line == marker {
+            take_next = true
+        }
+    }
+    found
+}
+
+test "VERSION file matches every stated version" {
+    provide { std.sys.Host } {
+        let version = std.sys.Fs.read_text("VERSION")?.trim()
+        std.test.assert_eq("VERSION is not empty", version.len() > 0u64, true)
+        std.test.assert_eq("main.blood VERSION const", whyfy.VERSION, version)
+        let main_text = std.sys.Fs.read_text("main.blood")?
+        std.test.assert_eq("main.blood version line", main_text.contains("const VERSION: str = \"${version}\""), true)
+        let package_text = std.sys.Fs.read_text("package.blood")?
+        std.test.assert_eq("package.blood version line", package_text.contains("version: \"${version}\""), true)
+        let sim_text = std.sys.Fs.read_text("ci/windows-app-sim/package.blood")?
+        std.test.assert_eq("ci/windows-app-sim/package.blood version line", sim_text.contains("version: \"${version}\""), true)
+        let plist = std.sys.Fs.read_text("install/app/Info.plist")?
+        std.test.assert_eq("Info.plist CFBundleShortVersionString",
+            line_after(plist, "<key>CFBundleShortVersionString</key>"),
+            "<string>${version}</string>")
+    }
+}
