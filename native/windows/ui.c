@@ -1483,6 +1483,8 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 g_inter.focused = WF_CTRL_NONE;
                 g_mouse_down = 0;
                 g_layout_valid = 0;
+                g_hidden_by_focus = 0;
+                g_hidden_focus_tick = 0;
                 if (!g_cleanup_destroying) {
                     /* Unexpected destruction: remove the tray registration that
                      * pointed at the old window, then recreate the window and
