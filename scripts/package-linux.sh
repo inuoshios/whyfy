@@ -39,8 +39,10 @@ for file in \
     "$ROOT/packaging/linux/whyfy.svg" \
     "$ROOT/packaging/linux/whyfy.png" \
     "$ROOT/packaging/linux/README.txt" \
+    "$ROOT/packaging/linux/README.deb.txt" \
     "$ROOT/packaging/linux/copyright" \
     "$ROOT/packaging/linux/whyfy.1" \
+    "$ROOT/packaging/linux/whyfy.deb.1" \
     "$ROOT/packaging/linux/install.sh" \
     "$ROOT/packaging/linux/uninstall.sh" \
     "$ROOT/install/config.example.json"; do
@@ -106,9 +108,9 @@ install -m 0644 "$ROOT/packaging/linux/whyfy.svg" \
     "$debroot/usr/share/icons/hicolor/scalable/apps/whyfy.svg"
 install -m 0644 "$ROOT/packaging/linux/whyfy.png" \
     "$debroot/usr/share/icons/hicolor/256x256/apps/whyfy.png"
-gzip -9n -c "$ROOT/packaging/linux/whyfy.1" > "$debroot/usr/share/man/man1/whyfy.1.gz"
+gzip -9n -c "$ROOT/packaging/linux/whyfy.deb.1" > "$debroot/usr/share/man/man1/whyfy.1.gz"
 chmod 0644 "$debroot/usr/share/man/man1/whyfy.1.gz"
-sed "s/@VERSION@/${version}/g" "$ROOT/packaging/linux/README.txt" > \
+sed "s/@VERSION@/${version}/g" "$ROOT/packaging/linux/README.deb.txt" > \
     "$debroot/usr/share/doc/whyfy/README.txt"
 install -m 0644 "$ROOT/packaging/linux/copyright" \
     "$debroot/usr/share/doc/whyfy/copyright"

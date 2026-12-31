@@ -1,0 +1,51 @@
+.TH WHYFY 1 "2026-12-31" "Whyfy" "User Commands"
+.SH NAME
+whyfy \- Wi-Fi switcher that moves to stronger saved networks
+.SH SYNOPSIS
+.B /usr/bin/whyfy
+.RI [ option ]
+.SH DESCRIPTION
+Whyfy lives in the system tray, watches the current Wi-Fi connection, switches
+to a stronger saved network when reception gets weak, and reconnects when the
+connection drops. On Linux it uses NetworkManager. Run
+.B /usr/bin/whyfy
+with no arguments to start the tray app.
+.SH OPTIONS
+.TP
+.B \-\-status
+Print the status file written by the running app.
+.TP
+.B \-\-scan
+Ask the running app to scan and print nearby networks.
+.TP
+.B \-\-enable\-login
+Enable starting Whyfy at login through an XDG autostart entry.
+.TP
+.B \-\-disable\-login
+Disable the XDG autostart entry.
+.TP
+.B \-\-help
+Show usage text.
+.TP
+.B \-\-version
+Show the Whyfy version.
+.SH FILES
+.TP
+.I ~/.config/whyfy/config.json
+Optional configuration file. See the example at
+.IR /usr/share/doc/whyfy/config.example.json .
+.TP
+.I ~/.local/state/whyfy/logs/whyfy.log
+Application log.
+.TP
+.I ~/.config/autostart/whyfy.desktop
+Start at login entry created by
+.BR \-\-enable\-login ;
+it carries TryExec so desktops skip it while
+.B /usr/bin/whyfy
+is not installed.
+.SH REMOVAL
+Quit Whyfy, then remove the package with
+.BR "sudo apt remove whyfy" .
+.SH SEE ALSO
+The Whyfy project page: https://github.com/inuoshios/whyfy

@@ -280,6 +280,23 @@ fi
 cat "$WORK/lintian.out"
 say "lintian: clean (no errors or warnings)"
 
+say "== .deb: deb-specific readme and man page paths =="
+dpkg-deb -x "$DEB" "$WORK/deb-extracted"
+deb_readme="$WORK/deb-extracted/usr/share/doc/whyfy/README.txt"
+deb_man_gz="$WORK/deb-extracted/usr/share/man/man1/whyfy.1.gz"
+deb_man="$WORK/deb-man.txt"
+expect_present "$deb_readme" "deb archive contains README.txt"
+expect_present "$deb_man_gz" "deb archive contains man page"
+gzip -dc "$deb_man_gz" > "$deb_man"
+grep -qF '/usr/bin/whyfy' "$deb_readme" || fail "deb readme does not name /usr/bin/whyfy"
+grep -qF '/usr/share/doc/whyfy/config.example.json' "$deb_readme" || fail "deb readme does not name its config example path"
+grep -qF 'apt remove' "$deb_readme" || fail "deb readme does not mention apt remove"
+grep -qF '~/.local/bin/whyfy' "$deb_readme" && fail "deb readme still has the tarball binary path"
+grep -qF '/usr/bin/whyfy' "$deb_man" || fail "deb man page does not name /usr/bin/whyfy"
+grep -qF '/usr/share/doc/whyfy/config.example.json' "$deb_man" || fail "deb man page does not name its config example path"
+grep -qF 'apt remove' "$deb_man" || fail "deb man page does not mention apt remove"
+say "-- deb README and man page use the installed /usr/bin, /usr/share/doc and apt paths"
+
 exercise_app deb /usr/bin/whyfy "$DEB_HOME" 1
 autostart_deb="$DEB_HOME/.config/autostart/whyfy.desktop"
 expect_present "$autostart_deb" "start at login entry exists before remove"
