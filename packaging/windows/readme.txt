@@ -58,11 +58,30 @@ On Windows 11 24H2 and later, Windows may ask you to allow Location access
 before Whyfy can read Wi-Fi network names. If the popover shows a Location
 button, click it and allow Location access for Whyfy.
 
-From a terminal (Command Prompt or PowerShell), in the folder with whyfy.exe:
+From a terminal in the folder with whyfy.exe, run the commands below.
+In Command Prompt:
   whyfy --status    show the running app's status
   whyfy --scan      ask the running app to scan nearby networks
   whyfy --help      show usage
   whyfy --version   show the version
+
+In PowerShell, programs in the current folder need .\ in front:
+  .\whyfy.exe --status    show the running app's status
+  .\whyfy.exe --scan      ask the running app to scan nearby networks
+  .\whyfy.exe --help      show usage
+  .\whyfy.exe --version   show the version
+
+When Whyfy says "Wi-Fi unavailable"
+------------------------------------
+"Wi-Fi unavailable" (with "No adapter or service" under it) means Windows
+reported no usable Wi-Fi radio: either there is no Wi-Fi adapter, or the
+WLAN AutoConfig service is not running. Whyfy does not guess which one.
+While this lasts Whyfy does not scan or reconnect, Auto switch pauses, and
+--scan fails with "Scan failed: Wi-Fi unavailable: no adapter found or the
+Wi-Fi service is not running". Check that a Wi-Fi adapter is enabled and
+that the WLAN AutoConfig service is running; Whyfy picks the radio up again
+on its own. This is different from "Wi-Fi is off", which means a radio is
+present but switched off.
 
 Configuration and logs
 ----------------------
@@ -78,8 +97,9 @@ Or in PowerShell:
   New-Item -ItemType Directory -Force "$env:APPDATA\Whyfy"
   Copy-Item .\config.example.json "$env:APPDATA\Whyfy\config.json"
 Edit that file to change the scan interval, signal threshold, cooldown,
-whitelist or number of confirmations. If the file is missing or invalid,
-Whyfy uses its defaults and shows a notice.
+whitelist or number of confirmations. If the file is missing, Whyfy silently
+uses its defaults. If the file exists but is invalid, Whyfy still uses its
+defaults and shows a notice in the popover saying what was wrong.
 
 Logs and running state are kept in %LOCALAPPDATA%\Whyfy (the log file is
 %LOCALAPPDATA%\Whyfy\Logs\whyfy.log). The Logs button in the popover opens it.
