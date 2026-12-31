@@ -241,7 +241,7 @@ for line in text:
     if not line.startswith("scan[") or "." not in line:
         continue
     left, value = line.split("=", 1)
-    idx, key = left[5:-1].split("].", 1)
+    idx, key = left[5:].split("].", 1)
     entries.setdefault(idx, {})[key] = value
 assert len(entries) == 2, entries
 by_ssid = {e.get("ssid"): e for e in entries.values()}
