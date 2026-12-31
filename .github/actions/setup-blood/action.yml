@@ -1,0 +1,13 @@
+name: Setup Blood
+description: Install the pinned Blood 0.0.27 toolchain and verify its SHA-256 checksum.
+runs:
+  using: composite
+  steps:
+    - name: Install Blood (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+    - name: Install Blood (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: "& \"$env:GITHUB_ACTION_PATH\\install.ps1\""
