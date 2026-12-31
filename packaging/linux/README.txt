@@ -27,10 +27,14 @@ It installs under ~/.local:
   ~/.local/share/whyfy/config.example.json
   ~/.local/share/man/man1/whyfy.1
 
-Run install.sh again to upgrade in place. Run ./uninstall.sh to remove those
-files, the autostart entry (~/.config/autostart/whyfy.desktop), and nothing
-else. It is safe to run twice. Your configuration in ~/.config/whyfy and your
-status and logs in ~/.local/state/whyfy are kept as user data.
+Run install.sh again to upgrade in place. Quit Whyfy from its popover or tray
+menu before upgrading, then start it again afterwards. Quit it before running
+./uninstall.sh as well; Whyfy still running after an upgrade or uninstall is
+normal for a desktop app, but quitting first lets the old copy exit cleanly.
+Run ./uninstall.sh to remove those files, the autostart entry
+(~/.config/autostart/whyfy.desktop), and nothing else. It is safe to run twice.
+Your configuration in ~/.config/whyfy and your status and logs in
+~/.local/state/whyfy are kept as user data.
 
 Install from the .deb (Ubuntu 24.04 / Debian, system-wide)
 ----------------------------------------------------------

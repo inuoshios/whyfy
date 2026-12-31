@@ -747,6 +747,39 @@ static char *wf_exec_quote(const char *path) {
     return out;
 }
 
+/* Escape a plain path for a Desktop Entry string value (TryExec): only the
+ * backslash needs Desktop Entry string escaping; the path stays unquoted. */
+static char *wf_desktop_string_escape(const char *path) {
+    if (path == NULL) {
+        return NULL;
+    }
+    size_t len = strlen(path);
+    if (len == 0 || len > 65536u) {
+        return NULL;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c < 0x20u || c == 0x7fu) {
+            return NULL;
+        }
+    }
+    char *out = malloc(len * 2u + 1u);
+    if (out == NULL) {
+        return NULL;
+    }
+    size_t p = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (path[i] == '\\') {
+            out[p++] = '\\';
+            out[p++] = '\\';
+        } else {
+            out[p++] = path[i];
+        }
+    }
+    out[p] = '\0';
+    return out;
+}
+
 int32_t wf_login_item_set(int32_t on) {
     char *path = wf_autostart_path();
     if (path == NULL) {
@@ -772,8 +805,11 @@ int32_t wf_login_item_set(int32_t on) {
         return -1;
     }
     char *quoted = wf_exec_quote(exe);
+    char *try_exec = wf_desktop_string_escape(exe);
     free(exe);
-    if (quoted == NULL) {
+    if (quoted == NULL || try_exec == NULL) {
+        free(quoted);
+        free(try_exec);
         free(path);
         return -1;
     }
@@ -783,19 +819,24 @@ int32_t wf_login_item_set(int32_t on) {
                        "Name=Whyfy\n"
                        "Comment=Switches to the strongest saved Wi-Fi network\n"
                        "Exec=";
+    const char *middle = "\nTryExec=";
     const char *tail = "\n"
                        "Terminal=false\n"
                        "Hidden=false\n"
                        "X-GNOME-Autostart-enabled=true\n";
-    size_t total = strlen(head) + strlen(quoted) + strlen(tail) + 1u;
+    size_t total = strlen(head) + strlen(quoted) + strlen(middle) +
+                   strlen(try_exec) + strlen(tail) + 1u;
     char *content = malloc(total);
     if (content == NULL) {
         free(quoted);
+        free(try_exec);
         free(path);
         return -1;
     }
-    int written = snprintf(content, total, "%s%s%s", head, quoted, tail);
+    int written = snprintf(content, total, "%s%s%s%s%s", head, quoted, middle,
+                           try_exec, tail);
     free(quoted);
+    free(try_exec);
     if (written < 0 || (size_t)written >= total) {
         free(content);
         free(path);

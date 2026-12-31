@@ -8,8 +8,21 @@ from gi.repository import Gio, GLib
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--missing":
+        desktop = sys.argv[2]
+        try:
+            info = Gio.DesktopAppInfo.new_from_filename(desktop)
+        except TypeError:
+            info = None
+        if info is not None:
+            raise SystemExit("GIO accepted desktop entry with missing TryExec")
+        print("GIO skips desktop entry with missing TryExec", flush=True)
+        return 0
     if len(sys.argv) != 4:
-        raise SystemExit("usage: check_desktop_entry.py <desktop-file> <exec-path> <tryexec-path>")
+        raise SystemExit(
+            "usage: check_desktop_entry.py <desktop-file> <exec-path> <tryexec-path>\n"
+            "       check_desktop_entry.py --missing <desktop-file>"
+        )
     desktop, want_exec, want_try = sys.argv[1:4]
     info = Gio.DesktopAppInfo.new_from_filename(desktop)
     if info is None:

@@ -59,6 +59,41 @@ static int write_exec_file(const char *path) {
     return rc;
 }
 
+static int write_text_file(const char *path, const char *text) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return -1;
+    }
+    size_t len = strlen(text);
+    ssize_t n = write(fd, text, len);
+    int rc = (n == (ssize_t)len) ? 0 : -1;
+    if (close(fd) != 0) {
+        rc = -1;
+    }
+    return rc;
+}
+
+static char *strip_tryexec_line(const char *content) {
+    size_t cap = strlen(content) + 1u;
+    char *out = malloc(cap);
+    if (out == NULL) {
+        return NULL;
+    }
+    size_t pos = 0;
+    const char *p = content;
+    while (*p != '\0') {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl != NULL ? (size_t)(nl - p + 1) : strlen(p);
+        if (!(len >= 9u && strncmp(p, "TryExec=", 8u) == 0)) {
+            memcpy(out + pos, p, len);
+            pos += len;
+        }
+        p += len;
+    }
+    out[pos] = '\0';
+    return out;
+}
+
 static int run_desktop_file_validate(const char *path) {
     pid_t pid = fork();
     if (pid < 0) {
@@ -173,8 +208,39 @@ int main(void) {
         if (argv != NULL) {
             g_strfreev(argv);
         }
+        char *tryexec = g_desktop_app_info_get_string(info, "TryExec");
+        CHECK(tryexec != NULL && strcmp(tryexec, target) == 0);
+        if (tryexec == NULL || strcmp(tryexec, target) != 0) {
+            fprintf(stderr, "GIO TryExec: '%s', expected '%s'\n",
+                    tryexec != NULL ? tryexec : "(null)", target);
+        }
+        g_free(tryexec);
         CHECK(!g_desktop_app_info_get_is_hidden(info));
         g_object_unref(info);
+    }
+
+    /* Existing autostart entries without TryExec still work. */
+    content = read_file(desktop);
+    CHECK(content != NULL);
+    if (content != NULL) {
+        CHECK(strstr(content, "\nTryExec=") != NULL);
+        char *without = strip_tryexec_line(content);
+        free(content);
+        CHECK(without != NULL);
+        if (without != NULL) {
+            CHECK(write_text_file(desktop, without) == 0);
+            free(without);
+            CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
+            CHECK(run_desktop_file_validate(desktop) == 0);
+            GDesktopAppInfo *old_info = g_desktop_app_info_new_from_filename(desktop);
+            CHECK(old_info != NULL);
+            if (old_info != NULL) {
+                g_object_unref(old_info);
+            }
+            /* Regenerate the current entry with TryExec for the rest of the test. */
+            CHECK(wf_login_item_set(1) == 0);
+            CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
+        }
     }
 
     /* Another existing target path is not the enabled target. */
@@ -198,7 +264,11 @@ int main(void) {
     CHECK(wf_login_item_set(1) == 0);
     CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
 
-    /* Missing target is not enabled either. */
+    /* Missing target is not enabled; restoring it makes the entry work again. */
+    CHECK(unlink(target) == 0);
+    CHECK(wf_login_item_status() == WF_LOGIN_NOT_REGISTERED);
+    CHECK(write_exec_file(target) == 0);
+    CHECK(wf_login_item_status() == WF_LOGIN_ENABLED);
     CHECK(unlink(target) == 0);
     CHECK(wf_login_item_status() == WF_LOGIN_NOT_REGISTERED);
     CHECK(wf_login_item_set(1) != 0);

@@ -131,7 +131,7 @@ stop_mock() {
 # Exercise the installed binary under Xvfb/session bus with the MOCKED
 # NetworkManager: --status, --scan, second start, start at login on and off.
 exercise_app() {
-    local label=$1 bin=$2 home=$3
+    local label=$1 bin=$2 home=$3 leave_login_on=${4:-0}
     local run="$WORK/run-$label"
     mkdir -p "$home/.config/whyfy" "$home/.local/state" "$run/cache"
     chmod 700 "$run"
@@ -209,6 +209,10 @@ JSON
     "${cli[@]}" --disable-login > "$run/login-off.out"
     cat "$run/login-off.out"
     expect_absent "$autostart" "[$label] --disable-login removes autostart entry"
+    if [ "$leave_login_on" = "1" ]; then
+        "${cli[@]}" --enable-login > "$run/login-final-on.out"
+        expect_present "$autostart" "[$label] start at login left on for removal check"
+    fi
     say "-- [$label] start at login on and off work"
 
     expect_present "$log_file" "[$label] log written under state dir"
@@ -276,20 +280,46 @@ fi
 cat "$WORK/lintian.out"
 say "lintian: clean (no errors or warnings)"
 
-exercise_app deb /usr/bin/whyfy "$DEB_HOME"
-# exercise_app seeded config but login on/off removed autostart.
+exercise_app deb /usr/bin/whyfy "$DEB_HOME" 1
+autostart_deb="$DEB_HOME/.config/autostart/whyfy.desktop"
+expect_present "$autostart_deb" "start at login entry exists before remove"
+grep -qF 'TryExec=/usr/bin/whyfy' "$autostart_deb" || {
+    cat "$autostart_deb" >&2
+    fail "autostart entry before remove has no TryExec"
+}
 
-say "== .deb: apt remove leaves only user data =="
+say "== .deb: apt remove keeps start at login entry valid for skip/reinstall =="
 run_sudo apt-get remove -y whyfy
 expect_absent /usr/bin/whyfy "apt remove removes binary"
 expect_absent /usr/share/applications/whyfy.desktop "apt remove removes desktop entry"
 expect_absent /usr/share/icons/hicolor/scalable/apps/whyfy.svg "apt remove removes scalable icon"
 expect_absent /usr/share/icons/hicolor/256x256/apps/whyfy.png "apt remove removes PNG icon"
 expect_absent /usr/share/man/man1/whyfy.1.gz "apt remove removes man page"
-expect_absent "$DEB_HOME/.config/autostart/whyfy.desktop" "autostart entry removed by disable-login"
+expect_present "$autostart_deb" "apt remove leaves the user autostart entry in place"
+grep -qF 'TryExec=/usr/bin/whyfy' "$autostart_deb" || fail "autostart entry lost TryExec after remove"
+python3 "$HERE/check_desktop_entry.py" --missing "$autostart_deb"
 cmp -s "$DEB_HOME/.config/whyfy/config.json" "$WORK/deb-config.before" || \
     fail "apt remove changed user config"
 expect_present "$DEB_HOME/.local/state/whyfy/logs/whyfy.log" "apt remove kept user logs"
+say "-- .deb removed while start at login is on: TryExec makes GIO skip the entry"
+
+say "== .deb: reinstall makes the start at login entry work again =="
+run_sudo apt-get install -y "$DEB"
+expect_present /usr/bin/whyfy "reinstall restores /usr/bin/whyfy"
+/usr/bin/whyfy --version | grep -qF "whyfy ${VERSION} (Blood)" || fail "reinstalled --version mismatch"
+python3 "$HERE/check_desktop_entry.py" "$autostart_deb" /usr/bin/whyfy /usr/bin/whyfy
+env HOME="$DEB_HOME" XDG_CONFIG_HOME="$DEB_HOME/.config" \
+    XDG_STATE_HOME="$DEB_HOME/.local/state" XDG_RUNTIME_DIR="$WORK/deb-run" \
+    XDG_CACHE_HOME="$WORK/deb-cache" /usr/bin/whyfy --disable-login > "$WORK/login-off2.out"
+expect_absent "$autostart_deb" "reinstalled --disable-login removes autostart entry"
+say "-- reinstall restored the autostart entry; start at login can be turned off again"
+
+say "== .deb: final apt remove leaves only user data =="
+run_sudo apt-get remove -y whyfy
+expect_absent /usr/bin/whyfy "final apt remove removes binary"
+cmp -s "$DEB_HOME/.config/whyfy/config.json" "$WORK/deb-config.before" || \
+    fail "final apt remove changed user config"
+expect_present "$DEB_HOME/.local/state/whyfy/logs/whyfy.log" "final apt remove kept user logs"
 # Anything left in the test home must be user data under .config/whyfy or .local/state/whyfy.
 unexpected="$(find "$DEB_HOME" -type f | grep -Ev "^${DEB_HOME}/\.config/whyfy/|^${DEB_HOME}/\.local/state/whyfy/" || true)"
 [ -z "$unexpected" ] || { echo "$unexpected" >&2; fail "unexpected files left after .deb remove"; }
