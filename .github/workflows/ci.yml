@@ -106,6 +106,25 @@ jobs:
       - name: Build release
         shell: bash
         run: blood build whyfy.main --release --target ${{ matrix.target }} -o ${{ matrix.binary }}
+      - name: Check Windows PE resources, VERSION and runtime imports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ci/windows-ui/check_pe.ps1 -Path build/whyfy.exe
+      - name: Prove check_pe failure reaches its caller
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $caught = $false
+          try {
+            ./ci/windows-ui/check_pe.ps1 -Path build/whyfy.exe -ExpectedVersion 0.0.0
+          } catch {
+            $caught = $true
+            $msg = $_.Exception.Message
+            if ($msg -notmatch '^FAIL: FileVersion') { throw "unexpected failure message: $msg" }
+            Write-Host "PASS: deliberately wrong VERSION threw to its caller: $msg"
+          }
+          if (-not $caught) { throw 'check_pe.ps1 did not throw on a deliberately wrong VERSION' }
       - name: Check --version
         shell: bash
         run: |
@@ -131,6 +150,45 @@ jobs:
               exit 1
               ;;
           esac
+      - name: Package Windows download
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Exe build/whyfy.exe -OutDir dist
+      - name: Verify Windows zip and SHA-256 file
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content -Raw VERSION).Trim()
+          $leaf = "whyfy-$version-windows-x64.zip"
+          $zip = Join-Path 'dist' $leaf
+          $sha = "$zip.sha256"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "missing $zip" }
+          if (-not (Test-Path -LiteralPath $sha)) { throw "missing $sha" }
+          $line = (Get-Content -Raw -LiteralPath $sha).Trim()
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($line -ne "$actual  $leaf") { throw "sha256 file '$line' does not match $actual  $leaf" }
+          $expand = Join-Path (Get-Location) 'build\win-pkg-check'
+          if (Test-Path -LiteralPath $expand) { Remove-Item -LiteralPath $expand -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $expand
+          if (-not (Test-Path -LiteralPath (Join-Path $expand 'THIRD-PARTY-NOTICES.txt'))) {
+            throw 'packaged zip is missing THIRD-PARTY-NOTICES.txt'
+          }
+          $notices = Get-Content -Raw -LiteralPath (Join-Path $expand 'THIRD-PARTY-NOTICES.txt')
+          if ($notices -notmatch 'Microsoft Visual C\+\+ Runtime' -or $notices -notmatch 'Visual Studio redistributable terms') {
+            throw 'THIRD-PARTY-NOTICES.txt is missing required Microsoft runtime notice text'
+          }
+          ./ci/windows-ui/check_pe.ps1 -Path (Join-Path $expand 'whyfy.exe') -RequireBundledRuntime -BundleDir $expand
+          Write-Host "PASS: $leaf SHA-256 $actual and extracted exe is self-contained with its bundled runtime DLLs"
+      - name: Upload Windows download artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: whyfy-windows-x64
+          path: |
+            dist/whyfy-*-windows-x64.zip
+            dist/whyfy-*-windows-x64.zip.sha256
+          if-no-files-found: error
 
   linux-ui:
     name: Linux UI (Xvfb, D-Bus, screenshots)
@@ -275,4 +333,120 @@ jobs:
         with:
           name: windows-ui-artifacts
           path: build/ui-artifacts/
+          if-no-files-found: warn
+
+  windows-app-integration:
+    name: Windows release app integration (release exe, no adapter)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Build release binary
+        shell: bash
+        run: blood build whyfy.main --release --target windows-x64 -o build/whyfy.exe
+      - name: Run release app integration tests
+        shell: pwsh
+        run: ./ci/windows-app/test_app.ps1 -Exe build/whyfy.exe -SoakSeconds 180
+      - name: Upload release app report and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-app-integration-artifacts
+          path: build/win-app-run/
+          if-no-files-found: warn
+
+  windows-sim-app:
+    name: Windows simulated WLAN app loop (test build)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Stage simulated app-loop test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=build/win-app-sim
+          rm -rf "$pkg"
+          mkdir -p "$pkg/native/windows"
+          cp ci/windows-app-sim/package.blood "$pkg/"
+          cp ci/windows-app-sim/sim_main.blood "$pkg/main.blood"
+          cp app.blood core.blood config.blood paths.blood platform.blood protocol.blood "$pkg/"
+          cp native/whyfy.h "$pkg/native/"
+          cp native/windows/wifi.c native/windows/sys.c \
+             native/windows/ui.c native/windows/ui_json.c native/windows/ui_json.h \
+             native/windows/ui_render.c native/windows/ui_render.h \
+             native/windows/ui_d2d.h native/windows/ui_debug.h \
+             native/windows/wifi_internal.h "$pkg/native/windows/"
+          cp ci/windows-app-sim/sim_wlan.c "$pkg/native/windows/sim_wlan.c"
+      - name: Build simulated app-loop test build
+        shell: bash
+        working-directory: build/win-app-sim
+        run: blood build whyfy_sim.main --target windows-x64 -o ../win-app-sim.exe
+      - name: Run simulated WLAN app loop cases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path (Get-Location) 'build\win-sim-run'
+          if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          $exe = Join-Path (Get-Location) 'build\win-app-sim.exe'
+          function Invoke-SimCase {
+            param([string]$Name, [string]$Scenario, [string]$Mutation, [bool]$ExpectPass)
+            $root = Join-Path $base $Name
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            $simPsi = [System.Diagnostics.ProcessStartInfo]::new()
+            $simPsi.FileName = $exe
+            $simPsi.UseShellExecute = $false
+            $simPsi.WorkingDirectory = (Get-Location).Path
+            $simPsi.Environment['WF_SIM_ROOT'] = $root
+            $simPsi.Environment['WF_SIM_SCENARIO'] = $Scenario
+            if ($Mutation) {
+              $simPsi.Environment['WF_SIM_MUTATE_CONFIRM_SCANS'] = $Mutation
+            } else {
+              [void]$simPsi.Environment.Remove('WF_SIM_MUTATE_CONFIRM_SCANS')
+            }
+            $simProc = [System.Diagnostics.Process]::Start($simPsi)
+            if (-not $simProc.WaitForExit(60000)) {
+              try { $simProc.Kill($true) } catch {}
+              throw "$Name did not exit within 60 seconds"
+            }
+            $status = $simProc.ExitCode
+            $reportPath = Join-Path $root 'report.txt'
+            if (-not (Test-Path -LiteralPath $reportPath)) {
+              throw "$Name did not write report.txt (exit $status)"
+            }
+            $report = Get-Content -LiteralPath $reportPath -Raw
+            Write-Host "=== simulated case: $Name (scenario=$Scenario, mutation='$Mutation', exit=$status) ==="
+            Get-Content -LiteralPath $reportPath | ForEach-Object { Write-Host $_ }
+            if ($report -notmatch 'NOTE: WLAN API calls were simulated') {
+              throw "$Name report is missing the simulated disclaimer"
+            }
+            if ($ExpectPass) {
+              if ($status -ne 0) { throw "$Name expected pass but exited $status" }
+              if ($report -notmatch 'RESULT PASS') { throw "$Name expected a PASS report" }
+            } else {
+              if ($status -eq 0) { throw "$Name mutation unexpectedly passed" }
+              if ($report -notmatch 'RESULT FAIL') { throw "$Name mutation did not report FAIL" }
+              if ($report -notmatch '(?m)^FAIL .*confirm') {
+                throw "$Name mutation did not fail the confirmation checks"
+              }
+            }
+          }
+          Invoke-SimCase 'switch' 'switch' '' $true
+          Invoke-SimCase 'switch_mut_confirm_2' 'switch' '2' $false
+          Invoke-SimCase 'switch_mut_confirm_4' 'switch' '4' $false
+          Invoke-SimCase 'vanish_after_two_scans' 'vanish' '' $true
+          Invoke-SimCase 'below_threshold' 'below-threshold' '' $true
+      - name: Upload simulated app-loop report and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-sim-app-artifacts
+          path: build/win-sim-run/
           if-no-files-found: warn

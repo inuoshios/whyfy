@@ -164,6 +164,20 @@ static const char JSON_LIVE_OFF[] =
     "\"permission_button\":\"\",\"notice\":\"\""
     "}";
 
+static const char JSON_LIVE_UNAVAILABLE[] =
+    "{"
+    "\"mode\":\"live\",\"menu_title\":\"\342\210\236 ?\","
+    "\"chip\":\"Wi-Fi unavailable\",\"chip_tone\":\"muted\","
+    "\"ssid\":\"Wi-Fi unavailable\",\"meta\":\"No adapter or service\","
+    "\"rssi\":\"\342\200\224\",\"rssi_unit\":\"\",\"mood\":\"weak\","
+    "\"spark\":[],"
+    "\"auto_on\":true,\"auto_caption\":\"On \302\267 paused until Wi-Fi is available\","
+    "\"nearby_chip\":\"None nearby\","
+    "\"rows\":[],"
+    "\"login_on\":true,\"permission_title\":\"\",\"permission_body\":\"\","
+    "\"permission_button\":\"\",\"notice\":\"\""
+    "}";
+
 static const char JSON_PERMISSION_WAIT[] =
     "{"
     "\"mode\":\"permission\",\"menu_title\":\"\342\210\236 ?\","
@@ -211,6 +225,12 @@ static const char JSON_LONG_NONLATIN[] =
     "\"permission_button\":\"\",\"notice\":\"A very long notice that should truncate with an ellipsis instead of overflowing the pill\""
     "}";
 
+/* Tall scripts: Thai, Devanagari, Tibetan and Arabic with stacked marks and
+ * diacritics in the hero, nearby chip and rows. Their ink must stay inside
+ * each line's box and never overlap the line below. */
+static const char JSON_TALL_SCRIPTS[] =
+    "{\"mode\":\"live\",\"menu_title\":\"\342\210\236 \342\210\22262\",\"chip\":\"Watching\",\"chip_tone\":\"accent\",\"ssid\":\"\340\270\243\340\271\211\340\270\262\340\270\231\340\270\201\340\270\262\340\271\201\340\270\237\340\271\203\340\270\201\340\270\245\340\271\211\340\270\232\340\271\211\340\270\262\340\270\231\",\"meta\":\"Cozy \302\267 WPA2 \302\267 802.11ax\",\"rssi\":\"\342\210\22262\",\"rssi_unit\":\"dBm\",\"mood\":\"good\",\"spark\":[-60,-61,-62,-63,-62,-61],\"auto_on\":true,\"auto_caption\":\"On \302\267 watching saved networks\",\"nearby_chip\":\"\340\244\266\340\245\215\340\244\260\340\245\200\340\244\260\340\244\276\340\244\256 \340\244\250\340\245\207\340\244\237\340\244\265\340\244\260\340\245\215\340\244\225 is stronger\",\"rows\":[{\"ssid\":\"\340\270\243\340\271\211\340\270\262\340\270\231\340\270\201\340\270\262\340\271\201\340\270\237\340\271\203\340\270\201\340\270\245\340\271\211\340\270\232\340\271\211\340\270\262\340\270\231\",\"sub\":\"Strongest saved network\",\"badge\":\"Connected\",\"rssi\":\"\342\210\22262\",\"rssi_unit\":\"dBm\",\"bars\":3,\"tone\":\"accent\",\"current\":true,\"best\":false},{\"ssid\":\"\340\244\266\340\245\215\340\244\260\340\245\200\340\244\260\340\244\276\340\244\256 \340\244\256\340\245\213\340\244\254\340\244\276\340\244\207\340\244\262 \340\244\250\340\245\207\340\244\237\340\244\265\340\244\260\340\245\215\340\244\225\",\"sub\":\"Saved network\",\"badge\":\"Best\",\"rssi\":\"\342\210\22255\",\"rssi_unit\":\"dBm\",\"bars\":4,\"tone\":\"accent\",\"current\":false,\"best\":true},{\"ssid\":\"\340\275\226\340\275\274\340\275\221\340\274\213\340\275\200\340\276\261\340\275\262\340\274\213\340\275\221\340\276\262\340\274\213\340\275\242\340\276\222\340\276\261\340\274\213\340\275\226\340\275\274\340\275\221\340\274\213\340\275\241\340\275\262\340\275\202\",\"sub\":\"Saved network\",\"badge\":\"\",\"rssi\":\"\342\210\22271\",\"rssi_unit\":\"dBm\",\"bars\":2,\"tone\":\"normal\",\"current\":false,\"best\":false},{\"ssid\":\"\330\264\331\216\330\250\331\216\331\203\331\216\330\251\331\217 \330\247\331\204\331\204\331\216\331\221\330\247\330\263\331\220\331\204\331\222\331\203\331\220\331\212\331\216\331\221\330\251\331\220 \330\247\331\204\331\222\330\271\331\216\330\261\331\216\330\250\331\220\331\212\331\216\331\221\330\251\",\"sub\":\"Saved network\",\"badge\":\"\",\"rssi\":\"\342\210\22276\",\"rssi_unit\":\"dBm\",\"bars\":1,\"tone\":\"weak\",\"current\":false,\"best\":false}],\"login_on\":false,\"permission_title\":\"\",\"permission_body\":\"\",\"permission_button\":\"\",\"notice\":\"\"}";
+
 typedef struct {
     const char *name;
     const char *json;
@@ -221,9 +241,11 @@ static const SnapshotState STATES[] = {
     {"live_weak", JSON_LIVE_WEAK},
     {"live_empty", JSON_LIVE_EMPTY},
     {"live_off", JSON_LIVE_OFF},
+    {"live_unavailable", JSON_LIVE_UNAVAILABLE},
     {"permission_wait", JSON_PERMISSION_WAIT},
     {"permission_denied", JSON_PERMISSION_DENIED},
     {"long_nonlatin", JSON_LONG_NONLATIN},
+    {"tall_scripts", JSON_TALL_SCRIPTS},
 };
 
 /* ---- Helpers for controls, metrics, console probe -------------------- */
@@ -686,13 +708,52 @@ static void test_work_area_bounds(void) {
           (long)(wr.bottom - wr.top));
     char path[1200];
     join_out_u8(path, sizeof(path), "bounded_rows_200.png");
+    int shown_rows = wf_ui_debug_visible_rows();
     wf_render_debug_reset_clip();
     int ok = wf_ui_debug_render_png(path, (const uint8_t *)big, (uint64_t)strlen(big), 192, 0, 0,
                                     0, 0, 0, limit);
     check(ok && wf_render_debug_clip_violations() == 0,
           "bounded 60-row snapshot renders%s%s", wf_render_debug_clip_violations() ? ": " : "",
           wf_render_debug_clip_violations() ? wf_render_debug_clip_note() : "");
+    char expected_note[64];
+    snprintf(expected_note, sizeof(expected_note), "Showing %d of 60", shown_rows);
+    check(strcmp(wf_render_debug_list_note(), expected_note) == 0,
+          "bounded list says '%s' instead of claiming all 60 rows are shown (got '%s')",
+          expected_note, wf_render_debug_list_note());
     wf_ui_debug_close();
+
+    /* Even when no row fits at all, the popover says 0 of 60 are shown. */
+    RECT tiny = {0, 0, 1280, 400};
+    wf_ui_debug_set_work_area(&tiny, 96);
+    float tiny_limit = wf_ui_debug_body_height_limit(1280, 400, 96);
+    run_update(big);
+    wf_ui_debug_open();
+    check(wf_ui_debug_show_list() == 0 && wf_ui_debug_visible_rows() == 0 &&
+          wf_ui_debug_body_height() <= tiny_limit + 0.01f,
+          "tiny work area hides the list and still fits the body (%.1f <= %.1f DIP)",
+          wf_ui_debug_body_height(), tiny_limit);
+    join_out_u8(path, sizeof(path), "bounded_rows_hidden_100.png");
+    wf_render_debug_reset_clip();
+    ok = wf_ui_debug_render_png(path, (const uint8_t *)big, (uint64_t)strlen(big), 96, 0, 0,
+                                0, 0, 0, tiny_limit);
+    check(strcmp(wf_render_debug_list_note(), "Showing 0 of 60") == 0,
+          "hidden list still says 'Showing 0 of 60' (got '%s')", wf_render_debug_list_note());
+    check(ok && wf_render_debug_clip_violations() == 0,
+          "hidden-list snapshot renders with the truncation note%s%s",
+          wf_render_debug_clip_violations() ? ": " : "",
+          wf_render_debug_clip_violations() ? wf_render_debug_clip_note() : "");
+    wf_ui_debug_close();
+    wf_ui_debug_set_work_area(NULL, 0);
+    run_update(JSON_LIVE_GOOD);
+    join_out_u8(path, sizeof(path), "bounded_rows_untruncated_100.png");
+    wf_render_debug_reset_clip();
+    ok = wf_ui_debug_render_png(path, (const uint8_t *)JSON_LIVE_GOOD,
+                                (uint64_t)strlen(JSON_LIVE_GOOD), 96, 0, 0, 0, 0, 0, 2000.0f);
+    check(ok && wf_render_debug_list_note()[0] == '\0',
+          "untruncated list keeps the model chip and adds no truncation note (got '%s')",
+          wf_render_debug_list_note());
+    wf_ui_debug_set_work_area(&work, 192);
+    run_update(JSON_LIVE_GOOD);
 
     char perm[8192];
     size_t pu = (size_t)snprintf(perm, sizeof(perm),

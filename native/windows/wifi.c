@@ -80,7 +80,9 @@ static const WfWlanOps g_real_ops = {
     WlanConnect,
 };
 
+#ifdef WF_WIFI_TEST
 static const WfWlanOps *volatile g_ops_override = NULL;
+#endif
 static SRWLOCK g_config_lock = SRWLOCK_INIT;
 static uint32_t g_scan_timeout_ms = WF_SCAN_TIMEOUT_MS;
 static uint32_t g_join_timeout_ms = WF_JOIN_TIMEOUT_MS;
@@ -88,8 +90,17 @@ static uint32_t g_join_poll_ms = WF_JOIN_POLL_MS;
 static uint32_t g_location_recheck_ms = WF_LOCATION_RECHECK_MS;
 
 static const WfWlanOps *current_ops(void) {
+#ifdef WF_WIFI_TEST
     const WfWlanOps *ops = g_ops_override;
     return ops != NULL ? ops : &g_real_ops;
+#else
+    return &g_real_ops;
+#endif
+}
+
+#ifdef WF_WIFI_TEST
+const WfWlanOps *wf_wifi_test_real_ops(void) {
+    return &g_real_ops;
 }
 
 void wf_wifi_test_set_ops(const WfWlanOps *ops) {
@@ -105,6 +116,7 @@ void wf_wifi_test_set_timeouts(uint32_t scan_timeout_ms, uint32_t join_timeout_m
     g_location_recheck_ms = location_recheck_ms;
     ReleaseSRWLockExclusive(&g_config_lock);
 }
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                              */
@@ -750,7 +762,9 @@ static ULONGLONG g_loc_last_probe = 0;
 static uint64_t g_loc_generation = 0;
 static int g_loc_probe_wanted = 0;
 static int g_loc_probe_running = 0;
+#ifdef WF_WIFI_TEST
 static int g_test_fail_probe_thread = 0;
+#endif
 static HANDLE g_loc_probe_thread = NULL;
 
 typedef struct {
@@ -842,11 +856,15 @@ static void location_maybe_start_probe_locked(uint32_t recheck_ms) {
     ctx->generation = g_loc_generation;
     g_loc_probe_running = 1;
     HANDLE thread = NULL;
+#ifdef WF_WIFI_TEST
     if (g_test_fail_probe_thread > 0) {
         g_test_fail_probe_thread--;
     } else {
         thread = CreateThread(NULL, 0, location_probe_worker, ctx, 0, NULL);
     }
+#else
+    thread = CreateThread(NULL, 0, location_probe_worker, ctx, 0, NULL);
+#endif
     if (thread == NULL) {
         /* Keep a pending request so the next status call tries again. */
         free(ctx);
@@ -877,11 +895,13 @@ static void location_note_allowed(void) {
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
 
+#ifdef WF_WIFI_TEST
 void wf_wifi_test_fail_probe_thread(int fail_next) {
     AcquireSRWLockExclusive(&g_loc_lock);
     g_test_fail_probe_thread = fail_next;
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
+#endif
 
 void wf_location_note_settings_opened(void) {
     AcquireSRWLockExclusive(&g_loc_lock);
@@ -2570,6 +2590,7 @@ void wf_join_release(uint64_t handle) {
 /* Test state reset                                                           */
 /* ------------------------------------------------------------------------- */
 
+#ifdef WF_WIFI_TEST
 void wf_wifi_test_reset_state(void) {
     wf_wifi_test_set_timeouts(WF_SCAN_TIMEOUT_MS, WF_JOIN_TIMEOUT_MS, WF_JOIN_POLL_MS,
                               WF_LOCATION_RECHECK_MS);
@@ -2598,3 +2619,4 @@ void wf_wifi_test_reset_state(void) {
     g_loc_probe_thread = NULL;
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
+#endif
