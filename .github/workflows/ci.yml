@@ -559,17 +559,35 @@ jobs:
 
   linux-distros:
     name: Linux distribution binary check (Ubuntu 22.04/24.04, Debian 12/13, Fedora containers)
+    needs: linux-packages
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build release binary on Ubuntu 22.04
+      - name: Download the uploaded Linux packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: linux-packages
+          path: dist/linux
+      - name: Verify checksums and extract the uploaded tarball binary
         shell: bash
         run: |
           set -euo pipefail
-          scripts/build-linux-release.sh build/whyfy
+          version="$(tr -d '\r\n' < VERSION)"
+          ls -l dist/linux
+          (cd dist/linux && sha256sum -c \
+            "whyfy-${version}-linux-x64.tar.gz.sha256" \
+            "whyfy_${version}_amd64.deb.sha256")
+          extract="$RUNNER_TEMP/whyfy-distro-artifact"
+          rm -rf "$extract"
+          mkdir -p "$extract" build
+          tar -xzf "dist/linux/whyfy-${version}-linux-x64.tar.gz" -C "$extract"
+          test -x "$extract/whyfy-${version}-linux-x64/bin/whyfy"
+          cp "$extract/whyfy-${version}-linux-x64/bin/whyfy" build/whyfy
+          chmod +x build/whyfy
+          ./build/whyfy --version
       - name: Require version, status and scan in five distribution containers
         shell: bash
         run: |
