@@ -532,37 +532,41 @@ check_le() {
         fail "idle limit exceeded: state=${state} ${name}=${value} limit=${limit}"
 }
 
-# Limits are set from measurements after PR #4's idle CPU fix, at about three
-# times each measured value per state (see idle-metrics.txt).
+# Limits are about three times the measured values over 120 s per state after
+# PR #4's idle CPU fix (see idle-metrics.txt in the CI artifact):
+#   connected    cpu 0.033% rss 81820 KiB session 2 sys 273 nm 113
+#   disconnected cpu 0.017% rss 81832 KiB session 2 sys 369 nm 83
+#   wifi-off     cpu 0.017% rss 81836 KiB session 2 sys 200 nm 83
+#   no-adapter   cpu 0.017% rss 81840 KiB session 2 sys 175 nm 70
 declare -A CPU_LIMIT=(
-    [connected]=1.0
-    [disconnected]=1.0
-    [wifi-off]=1.0
-    [no-adapter]=1.0
+    [connected]=0.10
+    [disconnected]=0.05
+    [wifi-off]=0.05
+    [no-adapter]=0.05
 )
 declare -A RSS_LIMIT=(
-    [connected]=262144
-    [disconnected]=262144
-    [wifi-off]=262144
-    [no-adapter]=262144
+    [connected]=245760
+    [disconnected]=245760
+    [wifi-off]=245760
+    [no-adapter]=245760
 )
 declare -A SESSION_RATE=(
-    [connected]=0.5
-    [disconnected]=0.5
-    [wifi-off]=0.5
-    [no-adapter]=0.5
+    [connected]=0.05
+    [disconnected]=0.05
+    [wifi-off]=0.05
+    [no-adapter]=0.05
 )
 declare -A SYSTEM_RATE=(
-    [connected]=10.0
-    [disconnected]=10.0
-    [wifi-off]=10.0
-    [no-adapter]=10.0
+    [connected]=6.8
+    [disconnected]=9.2
+    [wifi-off]=5.0
+    [no-adapter]=4.3
 )
 declare -A NM_RATE=(
-    [connected]=5.0
-    [disconnected]=5.0
-    [wifi-off]=5.0
-    [no-adapter]=5.0
+    [connected]=2.8
+    [disconnected]=2.0
+    [wifi-off]=2.0
+    [no-adapter]=1.7
 )
 
 measure_idle() {
