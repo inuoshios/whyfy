@@ -49,6 +49,9 @@ static WfLayout g_layout;
 static int g_layout_valid;
 static WfInteraction g_inter;
 static WfTheme g_theme;
+static float g_layout_max_body_h = 100000.0f;
+static RECT g_force_work;
+static int g_force_work_valid;
 static UINT g_dpi = 96;
 static int g_dark;
 static int g_hc;
@@ -94,6 +97,8 @@ static const wchar_t *WF_CLASS_NAME = L"WhyfyPopoverWindow";
 static int wf_present_popover_internal(int reposition);
 static void wf_tray_remove_internal(void);
 static int wf_create_popover_window(void);
+static int wf_tray_icon_rect(RECT *out);
+static UINT wf_dpi_for_monitor(HMONITOR mon);
 
 /* ---- Console attach for CLI modes ------------------------------------ */
 
@@ -240,8 +245,9 @@ static void wf_refresh_theme(void) {
 
 /* ---- Layout ---------------------------------------------------------- */
 
-static void wf_layout_model(const WfModel *m, WfLayout *l) {
+static void wf_layout_model(const WfModel *m, WfLayout *l, float max_body_h) {
     memset(l, 0, sizeof(*l));
+    if (!(max_body_h > 0.0f)) max_body_h = 1000000.0f;
     const float pad = WF_SHADOW_PAD;
     float y = pad + 15.0f;
     l->body_w = WF_DESIGN_W;
@@ -275,12 +281,37 @@ static void wf_layout_model(const WfModel *m, WfLayout *l) {
         l->section.w = WF_DESIGN_W - 32.0f;
         l->section.h = 18.0f;
         y += 18.0f + 6.0f;
-        size_t n = m->row_count;
-        float listH = n > 0 ? (8.0f + (float)n * 42.0f + (float)(n - 1) * 2.0f) : 56.0f;
-        l->list.x = pad + 16.0f;
-        l->list.y = y;
-        l->list.w = WF_DESIGN_W - 32.0f;
-        l->list.h = listH;
+        /* Fixed chrome after the list (gap, notice, footer). */
+        float tail = 12.0f + (m->notice.len > 0 ? 38.0f : 0.0f) + 48.0f;
+        float avail_list = max_body_h - (y - pad) - tail;
+        size_t n_rows = m->row_count;
+        size_t visible = 0;
+        int show = 0;
+        float listH = 0.0f;
+        if (n_rows == 0) {
+            if (avail_list >= 56.0f) {
+                show = 1;
+                listH = 56.0f;
+            }
+        } else if (avail_list >= 50.0f) {
+            long max_n = (long)((avail_list - 6.0f) / 44.0f);
+            if (max_n >= 1) {
+                visible = (size_t)max_n;
+                if (visible > n_rows) visible = n_rows;
+                show = 1;
+                listH = 6.0f + 44.0f * (float)visible;
+            }
+        }
+        l->show_list = show;
+        l->visible_rows = visible;
+        if (show) {
+            l->list.x = pad + 16.0f;
+            l->list.y = y;
+            l->list.w = WF_DESIGN_W - 32.0f;
+            l->list.h = listH;
+        } else {
+            l->section.h = 0.0f;
+        }
         y += listH + 12.0f;
     } else {
         float bodyH = m->permission_body.data
@@ -288,8 +319,12 @@ static void wf_layout_model(const WfModel *m, WfLayout *l) {
                           : 0.0f;
         if (bodyH < 18.0f) bodyH = 18.0f;
         int hasButton = m->permission_button.len > 0;
-        float cardH = 18.0f + 52.0f + 5.0f + 12.0f + 2.0f + 21.0f + 3.0f + bodyH +
-                      (hasButton ? 9.0f + 40.0f : 0.0f) + 16.0f;
+        float fixed_h = 301.0f + (hasButton ? 49.0f : 0.0f) + (m->notice.len > 0 ? 38.0f : 0.0f);
+        float cap = max_body_h - fixed_h;
+        if (cap < 18.0f) cap = 18.0f;
+        if (bodyH > cap) bodyH = cap;
+        l->perm_body_h = bodyH;
+        float cardH = 129.0f + bodyH + (hasButton ? 49.0f : 0.0f);
         l->perm_card.x = pad + 16.0f;
         l->perm_card.y = y;
         l->perm_card.w = WF_DESIGN_W - 32.0f;
@@ -334,6 +369,45 @@ static void wf_layout_model(const WfModel *m, WfLayout *l) {
     l->logs.h = 34.0f;
     y += 34.0f + 14.0f;
     l->body_h = y - pad;
+}
+
+static float wf_body_height_limit(const RECT *work, UINT dpi) {
+    float s = (float)dpi / 96.0f;
+    if (s <= 0.0f) s = 1.0f;
+    float by_work = (float)(work->bottom - work->top) / s - 16.0f; /* 8 DIP gap top/bottom */
+    float by_surface = 8192.0f / s - 2.0f * WF_SHADOW_PAD - 1.0f;
+    float lim = by_work < by_surface ? by_work : by_surface;
+    if (lim < 0.0f) lim = 0.0f;
+    return lim;
+}
+
+static void wf_current_work_area(RECT *work, UINT *out_dpi) {
+    if (g_force_work_valid) {
+        *work = g_force_work;
+        *out_dpi = g_force_dpi != 0 ? g_force_dpi : 96;
+        return;
+    }
+    RECT icon;
+    int has_icon = wf_tray_icon_rect(&icon);
+    HMONITOR mon = NULL;
+    if (has_icon) {
+        mon = MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST);
+    } else {
+        POINT pt;
+        if (GetCursorPos(&pt)) mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    }
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        *work = mi.rcWork;
+    } else {
+        work->left = 0;
+        work->top = 0;
+        work->right = GetSystemMetrics(SM_CXSCREEN);
+        work->bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    *out_dpi = g_force_dpi != 0 ? g_force_dpi : wf_dpi_for_monitor(mon);
 }
 
 /* ---- Controls and hit testing ---------------------------------------- */
@@ -525,6 +599,7 @@ static UINT wf_dpi_for_monitor(HMONITOR mon) {
 }
 
 static UINT wf_popover_dpi(void) {
+    if (g_force_work_valid) return g_force_dpi != 0 ? g_force_dpi : 96;
     if (g_force_dpi != 0) return g_force_dpi;
     RECT icon;
     HMONITOR mon = NULL;
@@ -587,7 +662,7 @@ static int wf_ensure_dib(int w, int h) {
 static int wf_present_popover_internal(int reposition) {
     if (!g_ui_ready || !g_hwnd) return 0;
     if (!g_layout_valid) {
-        wf_layout_model(&g_model, &g_layout);
+        wf_layout_model(&g_model, &g_layout, g_layout_max_body_h);
         g_layout_valid = 1;
     }
     float s = (float)g_dpi / 96.0f;
@@ -606,24 +681,12 @@ static int wf_present_popover_internal(int reposition) {
     if (reposition) {
         RECT icon;
         int has_icon = wf_tray_icon_rect(&icon);
-        HMONITOR mon = NULL;
-        if (has_icon) mon = MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST);
-        else {
-            POINT pt;
-            if (GetCursorPos(&pt)) mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        }
-        MONITORINFO mi;
-        memset(&mi, 0, sizeof(mi));
-        mi.cbSize = sizeof(mi);
-        if (mon && GetMonitorInfoW(mon, &mi)) {
-            wf_compute_position(&mi.rcWork, has_icon ? &icon : NULL, has_icon, g_dpi,
-                                g_layout.body_h, &g_win_x, &g_win_y, &g_win_w, &g_win_h);
-        } else {
-            g_win_x = 0;
-            g_win_y = 0;
-            g_win_w = w;
-            g_win_h = h;
-        }
+        RECT work;
+        UINT work_dpi = g_dpi;
+        wf_current_work_area(&work, &work_dpi);
+        if (g_dpi == 0) g_dpi = work_dpi;
+        wf_compute_position(&work, has_icon ? &icon : NULL, has_icon, g_dpi,
+                            g_layout.body_h, &g_win_x, &g_win_y, &g_win_w, &g_win_h);
         SetWindowPos(g_hwnd, HWND_TOPMOST, g_win_x, g_win_y, w, h,
                      SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         g_win_w = w;
@@ -863,6 +926,25 @@ static void wf_on_taskbar_created(void) {
     wf_tray_add();
 }
 
+static void wf_relayout_visible(void) {
+    if (!g_ui_ready || !g_visible) return;
+    RECT work;
+    UINT dpi = 96;
+    wf_current_work_area(&work, &dpi);
+    g_dpi = dpi;
+    g_layout_max_body_h = wf_body_height_limit(&work, g_dpi);
+    wf_layout_model(&g_model, &g_layout, g_layout_max_body_h);
+    g_layout_valid = 1;
+    WfControl list[6];
+    int n = focusable_controls(list);
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        if (list[i] == g_inter.focused) found = 1;
+    }
+    if (!found) g_inter.focused = WF_CTRL_NONE;
+    wf_present_popover_internal(1);
+}
+
 static void wf_on_system_change(int settings, int dpi_changed) {
     if (!g_ui_ready) return;
     int old_dark = g_theme.dark, old_hc = g_theme.high_contrast;
@@ -870,15 +952,8 @@ static void wf_on_system_change(int settings, int dpi_changed) {
     wf_refresh_theme();
     wf_update_tray_visuals(settings || old_dark != g_theme.dark || old_hc != g_theme.high_contrast ||
                            old_px != wf_tray_icon_px_size());
-    if (g_visible) {
-        if (dpi_changed) {
-            g_dpi = GetDpiForWindow(g_hwnd);
-            if (g_dpi < 48) g_dpi = 96;
-            wf_present_popover_internal(1);
-        } else {
-            wf_present_popover_internal(1);
-        }
-    }
+    if (g_visible) wf_relayout_visible();
+    (void)dpi_changed;
 }
 
 /* ---- Show/hide ------------------------------------------------------- */
@@ -921,8 +996,12 @@ static void wf_force_foreground(HWND hwnd) {
 static void wf_show_popover(void) {
     if (!g_ui_ready || g_visible) return;
     wf_refresh_theme();
-    g_dpi = wf_popover_dpi();
-    wf_layout_model(&g_model, &g_layout);
+    RECT work;
+    UINT dpi = 96;
+    wf_current_work_area(&work, &dpi);
+    g_dpi = dpi;
+    g_layout_max_body_h = wf_body_height_limit(&work, g_dpi);
+    wf_layout_model(&g_model, &g_layout, g_layout_max_body_h);
     g_layout_valid = 1;
     g_inter.hover = WF_CTRL_NONE;
     g_inter.pressed = WF_CTRL_NONE;
@@ -1599,17 +1678,14 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             UINT dpi = HIWORD(wParam);
             if (dpi >= 48) g_dpi = dpi;
             if (g_in_present) return 0;
-            if (g_visible) wf_present_popover_internal(1);
+            if (g_visible) wf_relayout_visible();
             return 0;
         }
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED: {
             if (msg == WM_DISPLAYCHANGE) {
-                if (g_visible) {
-                    g_dpi = wf_popover_dpi();
-                    wf_present_popover_internal(1);
-                }
+                if (g_visible) wf_relayout_visible();
                 if (g_ui_ready) wf_update_tray_visuals(0);
             } else {
                 wf_on_system_change(1, 0);
@@ -1809,7 +1885,7 @@ void wf_ui_update(const uint8_t *json, uint64_t len) {
     g_model = next;
     wf_update_tray_visuals(0);
     if (g_visible) {
-        wf_layout_model(&g_model, &g_layout);
+        wf_layout_model(&g_model, &g_layout, g_layout_max_body_h);
         g_layout_valid = 1;
         WfControl list[6];
         int n = focusable_controls(list);
@@ -1852,10 +1928,7 @@ void wf_ui_debug_force_theme(int dark, int high_contrast) {
 void wf_ui_debug_force_dpi(unsigned dpi) {
     g_force_dpi = dpi;
     if (!g_ui_ready) return;
-    if (g_visible) {
-        g_dpi = wf_popover_dpi();
-        wf_present_popover_internal(1);
-    }
+    if (g_visible) wf_relayout_visible();
 }
 
 HWND wf_ui_debug_hwnd(void) { return g_hwnd; }
@@ -1927,6 +2000,26 @@ void wf_ui_debug_close(void) { wf_hide_popover(0); }
 const char *wf_ui_debug_model_ssid(void) {
     return g_model.ssid.data ? g_model.ssid.data : "";
 }
+void wf_ui_debug_set_work_area(const RECT *work, unsigned dpi) {
+    if (work) {
+        g_force_work = *work;
+        g_force_work_valid = 1;
+        g_force_dpi = dpi;
+    } else {
+        g_force_work_valid = 0;
+        g_force_dpi = 0;
+    }
+    if (g_ui_ready && g_visible) wf_relayout_visible();
+}
+
+float wf_ui_debug_body_height_limit(unsigned work_w_px, unsigned work_h_px, unsigned dpi) {
+    RECT work = {0, 0, (LONG)work_w_px, (LONG)work_h_px};
+    return wf_body_height_limit(&work, dpi);
+}
+
+int wf_ui_debug_visible_rows(void) { return (int)g_layout.visible_rows; }
+int wf_ui_debug_show_list(void) { return g_layout.show_list; }
+
 int wf_ui_debug_row_bars(int idx) {
     if (idx < 0 || (size_t)idx >= g_model.row_count) return -1;
     return g_model.rows[idx].bars;
@@ -1941,7 +2034,8 @@ float wf_ui_debug_body_height(void) {
 }
 
 int wf_ui_debug_render_png(const char *path, const uint8_t *json, uint64_t len, unsigned dpi,
-                           int dark, int high_contrast, int hover, int pressed, int focused) {
+                           int dark, int high_contrast, int hover, int pressed, int focused,
+                           float max_body_h) {
     if (!path || dpi < 48) return 0;
     WfModel m;
     wf_model_init(&m);
@@ -1956,7 +2050,7 @@ int wf_ui_debug_render_png(const char *path, const uint8_t *json, uint64_t len, 
     WfTheme theme;
     wf_build_theme(dark, high_contrast, &theme);
     WfLayout layout;
-    wf_layout_model(&m, &layout);
+    wf_layout_model(&m, &layout, max_body_h);
     float s = (float)dpi / 96.0f;
     int w = (int)lroundf((WF_DESIGN_W + 2.0f * WF_SHADOW_PAD) * s);
     int h = (int)lroundf((layout.body_h + 2.0f * WF_SHADOW_PAD) * s);

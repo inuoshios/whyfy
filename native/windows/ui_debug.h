@@ -35,7 +35,12 @@ void wf_ui_debug_close(void);
 const char *wf_ui_debug_model_ssid(void);
 float wf_ui_debug_body_height(void);
 int wf_ui_debug_render_png(const char *path, const uint8_t *json, uint64_t len, unsigned dpi,
-                           int dark, int high_contrast, int hover, int pressed, int focused);
+                           int dark, int high_contrast, int hover, int pressed, int focused,
+                           float max_body_h);
+void wf_ui_debug_set_work_area(const RECT *work, unsigned dpi);
+float wf_ui_debug_body_height_limit(unsigned work_w_px, unsigned work_h_px, unsigned dpi);
+int wf_ui_debug_visible_rows(void);
+int wf_ui_debug_show_list(void);
 int wf_ui_debug_icon_png(const char *path, int size_px, int bars, int tone, int dark,
                          int high_contrast, int bg_kind);
 void wf_ui_debug_position(const RECT *work, const RECT *icon, int has_icon, unsigned dpi,

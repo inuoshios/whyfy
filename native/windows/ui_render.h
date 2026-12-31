@@ -27,6 +27,9 @@ typedef struct {
     WfRect login;
     WfRect logs;
     WfRect quit;
+    size_t visible_rows;
+    int show_list;
+    float perm_body_h;
     float body_w;
     float body_h;
 } WfLayout;

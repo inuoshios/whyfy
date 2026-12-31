@@ -410,7 +410,7 @@ static int test_snapshots(void) {
                 join_out_u8(path, sizeof(path), name);
                 int ok = wf_ui_debug_render_png(path, (const uint8_t *)STATES[i].json,
                                                 (uint64_t)strlen(STATES[i].json), dpi, dark, 0,
-                                                0, 0, 0);
+                                                0, 0, 0, 2000.0f);
                 int clips = wf_render_debug_clip_violations();
                 check(ok && clips == 0, "snapshot %s%s%s", name,
                       clips ? " (glyph clip: " : "", clips ? wf_render_debug_clip_note() : "");
@@ -437,7 +437,7 @@ static int test_snapshots(void) {
             int ok = wf_ui_debug_render_png(path, (const uint8_t *)extra[i].json,
                                             (uint64_t)strlen(extra[i].json), extra[i].dpi,
                                             extra[i].dark, extra[i].hc, extra[i].hover,
-                                            extra[i].pressed, extra[i].focused);
+                                            extra[i].pressed, extra[i].focused, 2000.0f);
             int clips = wf_render_debug_clip_violations();
             check(ok && clips == 0, "snapshot %s%s%s", extra[i].name,
                   clips ? " (glyph clip: " : "", clips ? wf_render_debug_clip_note() : "");
@@ -641,6 +641,84 @@ static void test_json_validation(void) {
     check(wf_ui_debug_body_height() >= 0.0f, "layout hook reachable");
 }
 
+static void test_work_area_bounds(void) {
+    HWND hwnd = wf_ui_debug_hwnd();
+    char big[32768];
+    size_t used = 0;
+    used += (size_t)snprintf(big + used, sizeof(big) - used,
+        "{\"mode\":\"live\",\"menu_title\":\"\342\210\236 \342\210\22246\","
+        "\"chip\":\"Watching\",\"chip_tone\":\"accent\",\"ssid\":\"Many rows\","
+        "\"meta\":\"Sparkly \302\267 WPA2 \302\267 802.11ax\",\"rssi\":\"\342\210\22246\","
+        "\"rssi_unit\":\"dBm\",\"mood\":\"good\",\"spark\":[-46,-45],\"auto_on\":true,"
+        "\"auto_caption\":\"On \302\267 watching saved networks\",\"nearby_chip\":\"60 in range\","
+        "\"rows\":[");
+    for (int i = 0; i < 60 && used + 200 < sizeof(big); i++) {
+        used += (size_t)snprintf(big + used, sizeof(big) - used,
+            "%s{\"ssid\":\"Saved row %d with a long name that truncates\",\"sub\":\"Saved network\","
+            "\"badge\":\"\",\"rssi\":\"\342\210\22260\",\"rssi_unit\":\"dBm\",\"bars\":3,"
+            "\"tone\":\"normal\",\"current\":false,\"best\":false}",
+            i ? "," : "", i);
+    }
+    snprintf(big + used, sizeof(big) - used,
+        "],\"login_on\":true,\"permission_title\":\"\",\"permission_body\":\"\","
+        "\"permission_button\":\"\",\"notice\":\"\"}");
+
+    RECT work = {0, 0, 1280, 900};
+    wf_ui_debug_set_work_area(&work, 192);
+    float limit = wf_ui_debug_body_height_limit(1280, 900, 192);
+    check(limit > 100.0f && limit < 450.0f, "work-area body height limit computed (%.1f DIP)", limit);
+    run_update(big);
+    wf_ui_debug_open();
+    check(wf_ui_is_open() == 1 && IsWindowVisible(hwnd),
+          "60-row model still opens under a 900px work area at 200%%");
+    check(wf_ui_debug_show_list() == 1 && wf_ui_debug_visible_rows() > 0 &&
+          wf_ui_debug_visible_rows() < 60,
+          "rows are bounded to what fits the work area (showing %d)", wf_ui_debug_visible_rows());
+    check(wf_ui_debug_body_height() <= limit + 0.01f,
+          "bounded layout fits work area (%.1f <= %.1f DIP)", wf_ui_debug_body_height(), limit);
+    RECT wr;
+    GetWindowRect(hwnd, &wr);
+    check((wr.bottom - wr.top) <= 8192, "bounded window height stays below 8192px (%ld)",
+          (long)(wr.bottom - wr.top));
+    char path[1200];
+    join_out_u8(path, sizeof(path), "bounded_rows_200.png");
+    wf_render_debug_reset_clip();
+    int ok = wf_ui_debug_render_png(path, (const uint8_t *)big, (uint64_t)strlen(big), 192, 0, 0,
+                                    0, 0, 0, limit);
+    check(ok && wf_render_debug_clip_violations() == 0,
+          "bounded 60-row snapshot renders%s%s", wf_render_debug_clip_violations() ? ": " : "",
+          wf_render_debug_clip_violations() ? wf_render_debug_clip_note() : "");
+    wf_ui_debug_close();
+
+    char perm[8192];
+    size_t pu = (size_t)snprintf(perm, sizeof(perm),
+        "{\"mode\":\"permission\",\"menu_title\":\"\342\210\236 ?\",\"chip\":\"Permission\","
+        "\"chip_tone\":\"warn\",\"permission_title\":\"Location access is needed\","
+        "\"permission_body\":\"");
+    for (int i = 0; i < 250 && pu + 30 < sizeof(perm); i++) {
+        pu += (size_t)snprintf(perm + pu, sizeof(perm) - pu, "word%d ", i);
+    }
+    snprintf(perm + pu, sizeof(perm) - pu,
+        "\",\"permission_button\":\"Open Location Settings\342\200\246\","
+        "\"login_on\":true,\"auto_on\":false,\"spark\":[],\"rows\":[],\"notice\":\"\"}");
+    run_update(perm);
+    wf_ui_debug_open();
+    check(wf_ui_is_open() == 1 && IsWindowVisible(hwnd), "huge permission paragraph still opens");
+    check(wf_ui_debug_body_height() <= limit + 0.01f,
+          "permission view text is bounded to work area (%.1f <= %.1f DIP)",
+          wf_ui_debug_body_height(), limit);
+    join_out_u8(path, sizeof(path), "bounded_permission_200.png");
+    wf_render_debug_reset_clip();
+    ok = wf_ui_debug_render_png(path, (const uint8_t *)perm, (uint64_t)strlen(perm), 192, 0, 0,
+                                0, 0, 0, limit);
+    check(ok && wf_render_debug_clip_violations() == 0,
+          "bounded huge-permission snapshot renders%s%s", wf_render_debug_clip_violations() ? ": " : "",
+          wf_render_debug_clip_violations() ? wf_render_debug_clip_note() : "");
+    wf_ui_debug_close();
+    wf_ui_debug_set_work_area(NULL, 0);
+    run_update(JSON_LIVE_GOOD);
+}
+
 static void test_window_lifecycle(void) {
     run_update(JSON_LIVE_GOOD);
     wf_ui_debug_open();
@@ -735,7 +813,7 @@ static void test_numeric_bounds(void) {
     join_out_u8(path, sizeof(path), "spark_extreme_light_100.png");
     wf_render_debug_reset_clip();
     int ok = wf_ui_debug_render_png(path, (const uint8_t *)json, (uint64_t)strlen(json), 96, 0, 0,
-                                    0, 0, 0);
+                                    0, 0, 0, 2000.0f);
     int clips = wf_render_debug_clip_violations();
     check(ok && clips == 0, "extreme finite spark renders without overflow%s%s", clips ? ": " : "",
           clips ? wf_render_debug_clip_note() : "");
@@ -1178,6 +1256,7 @@ int wf_test_run(void) {
     test_live_placement();
     test_json_validation();
     test_numeric_bounds();
+    test_work_area_bounds();
     test_window_lifecycle();
     test_mouse_controls();
     test_context_click();

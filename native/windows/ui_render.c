@@ -815,6 +815,7 @@ static void ascii_upper(const WfStr *src, char **out, size_t *out_len) {
 
 static void draw_net_list(ID2D1RenderTarget *rt, const WfModel *m, const WfLayout *l,
                           const WfTheme *t) {
+    if (!l->show_list || rect_empty(l->list)) return;
     WfRect list = l->list;
     fill_stroke_rr(rt, list, 22.0f, t->card, t->card_border, 1.0f);
     if (m->row_count == 0) {
@@ -822,7 +823,9 @@ static void draw_net_list(ID2D1RenderTarget *rt, const WfModel *m, const WfLayou
                      (WfRect){list.x + 12.0f, list.y + 20.0f, list.w - 24.0f, 16.0f}, 1, 1);
         return;
     }
-    for (size_t i = 0; i < m->row_count; i++) {
+    size_t shown = l->visible_rows;
+    if (shown > m->row_count) shown = m->row_count;
+    for (size_t i = 0; i < shown; i++) {
         const WfRow *row = &m->rows[i];
         WfRect r = {list.x + 4.0f, list.y + 4.0f + (float)i * 44.0f, list.w - 8.0f, 42.0f};
         if (i > 0) {
@@ -937,9 +940,11 @@ static void draw_live(ID2D1RenderTarget *rt, const WfModel *m, const WfLayout *l
     draw_auto_card(rt, m, l, t, in, 0);
 
     WfRect section = l->section;
-    draw_literal(rt, "SAVED NEARBY", 9.5f, 3, t->faint,
-                 (WfRect){section.x + 4.0f, section.y + 2.5f, 140.0f, 13.0f}, 0, 0);
-    if (m->nearby_chip.len > 0) {
+    if (l->show_list) {
+        draw_literal(rt, "SAVED NEARBY", 9.5f, 3, t->faint,
+                     (WfRect){section.x + 4.0f, section.y + 2.5f, 140.0f, 13.0f}, 0, 0);
+    }
+    if (l->show_list && m->nearby_chip.len > 0) {
         float tw = measure_wfstr(&m->nearby_chip, 10.0f, 2);
         float cw = tw + 16.0f;
         if (cw > 190.0f) cw = 190.0f;
@@ -972,8 +977,7 @@ static void draw_permission(ID2D1RenderTarget *rt, const WfModel *m, const WfLay
     draw_text_box(rt, &m->permission_title, 16.0f, 2, t->ink,
                   (WfRect){card.x + 16.0f, y, 292.0f, 21.0f}, 1, 1);
     y += 24.0f;
-    float bodyH = wf_paragraph_height(m->permission_body.data ? m->permission_body.data : "", 11.5f,
-                                      1, 268.0f);
+    float bodyH = l->perm_body_h;
     if (bodyH < 18.0f) bodyH = 18.0f;
     draw_paragraph(rt, &m->permission_body, 11.5f, 1, t->muted,
                    (WfRect){cx - 134.0f, y, 268.0f, bodyH});
