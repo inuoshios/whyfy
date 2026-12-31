@@ -717,6 +717,7 @@ static void test_work_area_bounds(void) {
           wf_ui_debug_body_height() <= tiny_limit + 0.01f,
           "tiny work area hides the list and still fits the body (%.1f <= %.1f DIP)",
           wf_ui_debug_body_height(), tiny_limit);
+    join_out_u8(path, sizeof(path), "bounded_rows_hidden_100.png");
     wf_render_debug_reset_clip();
     ok = wf_ui_debug_render_png(path, (const uint8_t *)big, (uint64_t)strlen(big), 96, 0, 0,
                                 0, 0, 0, tiny_limit);
@@ -729,6 +730,7 @@ static void test_work_area_bounds(void) {
     wf_ui_debug_close();
     wf_ui_debug_set_work_area(NULL, 0);
     run_update(JSON_LIVE_GOOD);
+    join_out_u8(path, sizeof(path), "bounded_rows_untruncated_100.png");
     wf_render_debug_reset_clip();
     ok = wf_ui_debug_render_png(path, (const uint8_t *)JSON_LIVE_GOOD,
                                 (uint64_t)strlen(JSON_LIVE_GOOD), 96, 0, 0, 0, 0, 0, 2000.0f);
