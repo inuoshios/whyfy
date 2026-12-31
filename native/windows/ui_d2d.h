@@ -188,6 +188,13 @@ typedef struct {
     UINT32 lineCount;
 } DWRITE_TEXT_METRICS;
 
+typedef struct {
+    float left;
+    float top;
+    float right;
+    float bottom;
+} DWRITE_OVERHANG_METRICS;
+
 /* ---- WIC value types ------------------------------------------------ */
 
 typedef struct { INT x, y, width, height; } WICRect;
@@ -330,6 +337,7 @@ typedef struct IDWriteTextLayoutVtbl {
     WF_COM_UNKNOWN
     void *reserved3_59[57]; /* slots 3..59 */
     void (STDMETHODCALLTYPE *GetMetrics)(IDWriteTextLayout *, DWRITE_TEXT_METRICS *); /* 60 */
+    void (STDMETHODCALLTYPE *GetOverhangMetrics)(IDWriteTextLayout *, DWRITE_OVERHANG_METRICS *); /* 61 */
 } IDWriteTextLayoutVtbl;
 struct IDWriteTextLayout { const IDWriteTextLayoutVtbl *lpVtbl; };
 

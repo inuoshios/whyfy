@@ -8,6 +8,7 @@
 
 #include "ui_d2d.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +29,34 @@ static ID2D1Factory *g_d2d = NULL;
 static IDWriteFactory *g_dwrite = NULL;
 static IWICImagingFactory *g_wic = NULL;
 static ID2D1StrokeStyle *g_round_stroke = NULL;
+
+#ifdef WF_UI_TEST
+static int g_clip_violations = 0;
+static char g_clip_note[256];
+
+void wf_render_debug_reset_clip(void) {
+    g_clip_violations = 0;
+    g_clip_note[0] = 0;
+}
+
+int wf_render_debug_clip_violations(void) { return g_clip_violations; }
+
+const char *wf_render_debug_clip_note(void) { return g_clip_note; }
+
+static void debug_check_overhang(IDWriteTextLayout *layout, const char *where, WfRect rect) {
+    DWRITE_OVERHANG_METRICS ov;
+    memset(&ov, 0, sizeof(ov));
+    layout->lpVtbl->GetOverhangMetrics(layout, &ov);
+    if (ov.left > 0.75f || ov.top > 0.75f || ov.right > 0.75f || ov.bottom > 0.75f) {
+        g_clip_violations++;
+        if (g_clip_note[0] == 0) {
+            snprintf(g_clip_note, sizeof(g_clip_note),
+                     "%s box %.1fx%.1f overhang l=%.2f t=%.2f r=%.2f b=%.2f",
+                     where, rect.w, rect.h, ov.left, ov.top, ov.right, ov.bottom);
+        }
+    }
+}
+#endif
 
 static D2D1_COLOR_F d2c(WfColor c) {
     D2D1_COLOR_F out = {c.r, c.g, c.b, c.a};
@@ -387,9 +416,15 @@ static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int
             fmt->lpVtbl->SetTrimming(fmt, &tr, NULL);
         }
     }
+    /* Give the layout box vertical slack so DirectWrite's clip does not cut
+     * descenders that the macOS point-sized rects did not anticipate for
+     * Segoe UI's slightly taller line box. */
     IDWriteTextLayout *layout = NULL;
     if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
-                                                     rect.w, rect.h, &layout))) {
+                                                     rect.w, rect.h + 4.0f, &layout))) {
+#ifdef WF_UI_TEST
+        debug_check_overhang(layout, "text", rect);
+#endif
         ID2D1SolidColorBrush *b = make_brush(rt, color);
         if (b) {
             rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x, rect.y},
@@ -419,7 +454,10 @@ static void draw_paragraph(ID2D1RenderTarget *rt, const WfStr *s, float size, in
     }
     IDWriteTextLayout *layout = NULL;
     if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
-                                                     rect.w, rect.h, &layout))) {
+                                                     rect.w, rect.h + 2.0f, &layout))) {
+#ifdef WF_UI_TEST
+        debug_check_overhang(layout, "paragraph", rect);
+#endif
         ID2D1SolidColorBrush *b = make_brush(rt, color);
         if (b) {
             rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x, rect.y},

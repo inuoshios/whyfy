@@ -411,32 +411,37 @@ static int test_snapshots(void) {
                 int ok = wf_ui_debug_render_png(path, (const uint8_t *)STATES[i].json,
                                                 (uint64_t)strlen(STATES[i].json), dpi, dark, 0,
                                                 0, 0, 0);
-                check(ok, "snapshot %s", name);
-                if (ok) count++;
+                int clips = wf_render_debug_clip_violations();
+                check(ok && clips == 0, "snapshot %s%s%s", name,
+                      clips ? " (glyph clip: " : "", clips ? wf_render_debug_clip_note() : "");
+                if (ok && clips == 0) count++;
             }
         }
     }
     /* High contrast, hover/pressed and keyboard focus renders. */
     {
-        char path[1200];
-        join_out_u8(path, sizeof(path), "hc_light_live.png");
-        check(wf_ui_debug_render_png(path, (const uint8_t *)JSON_LIVE_GOOD,
-                                     (uint64_t)strlen(JSON_LIVE_GOOD), 96, 0, 1, 0, 0, 0),
-              "snapshot hc_light_live.png");
-        join_out_u8(path, sizeof(path), "hc_dark_permission.png");
-        check(wf_ui_debug_render_png(path, (const uint8_t *)JSON_PERMISSION_DENIED,
-                                     (uint64_t)strlen(JSON_PERMISSION_DENIED), 96, 1, 1, 0, 0, 0),
-              "snapshot hc_dark_permission.png");
-        join_out_u8(path, sizeof(path), "focus_live_light.png");
-        check(wf_ui_debug_render_png(path, (const uint8_t *)JSON_LIVE_GOOD,
-                                     (uint64_t)strlen(JSON_LIVE_GOOD), 192, 0, 0,
-                                     WF_CTRL_SCAN, WF_CTRL_SCAN, WF_CTRL_SCAN),
-              "snapshot focus_live_light.png");
-        join_out_u8(path, sizeof(path), "focus_permission_dark.png");
-        check(wf_ui_debug_render_png(path, (const uint8_t *)JSON_PERMISSION_WAIT,
-                                     (uint64_t)strlen(JSON_PERMISSION_WAIT), 192, 1, 0,
-                                     WF_CTRL_LOCATION, 0, WF_CTRL_LOCATION),
-              "snapshot focus_permission_dark.png");
+        struct {
+            const char *name;
+            const char *json;
+            unsigned dpi;
+            int dark, hc, hover, pressed, focused;
+        } extra[] = {
+            {"hc_light_live.png", JSON_LIVE_GOOD, 96, 0, 1, 0, 0, 0},
+            {"hc_dark_permission.png", JSON_PERMISSION_DENIED, 96, 1, 1, 0, 0, 0},
+            {"focus_live_light.png", JSON_LIVE_GOOD, 192, 0, 0, WF_CTRL_SCAN, WF_CTRL_SCAN, WF_CTRL_SCAN},
+            {"focus_permission_dark.png", JSON_PERMISSION_WAIT, 192, 1, 0, WF_CTRL_LOCATION, 0, WF_CTRL_LOCATION},
+        };
+        for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); i++) {
+            char path[1200];
+            join_out_u8(path, sizeof(path), extra[i].name);
+            int ok = wf_ui_debug_render_png(path, (const uint8_t *)extra[i].json,
+                                            (uint64_t)strlen(extra[i].json), extra[i].dpi,
+                                            extra[i].dark, extra[i].hc, extra[i].hover,
+                                            extra[i].pressed, extra[i].focused);
+            int clips = wf_render_debug_clip_violations();
+            check(ok && clips == 0, "snapshot %s%s%s", extra[i].name,
+                  clips ? " (glyph clip: " : "", clips ? wf_render_debug_clip_note() : "");
+        }
     }
     return count;
 }

@@ -1906,7 +1906,9 @@ int wf_ui_debug_render_png(const char *path, const uint8_t *json, uint64_t len, 
     in.hover = (WfControl)hover;
     in.pressed = (WfControl)pressed;
     in.focused = (WfControl)focused;
+    wf_render_debug_reset_clip();
     int ok = wf_surface_render_popover(surf, &m, &layout, &theme, &in, 1);
+    if (ok && wf_render_debug_clip_violations() > 0) ok = 0;
     if (ok) ok = wf_surface_save_png(surf, path);
     wf_surface_destroy(surf);
     wf_model_free(&m);
