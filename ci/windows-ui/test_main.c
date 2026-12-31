@@ -164,6 +164,20 @@ static const char JSON_LIVE_OFF[] =
     "\"permission_button\":\"\",\"notice\":\"\""
     "}";
 
+static const char JSON_LIVE_UNAVAILABLE[] =
+    "{"
+    "\"mode\":\"live\",\"menu_title\":\"\342\210\236 ?\","
+    "\"chip\":\"Wi-Fi unavailable\",\"chip_tone\":\"muted\","
+    "\"ssid\":\"Wi-Fi unavailable\",\"meta\":\"No adapter or service\","
+    "\"rssi\":\"\342\200\224\",\"rssi_unit\":\"\",\"mood\":\"weak\","
+    "\"spark\":[],"
+    "\"auto_on\":true,\"auto_caption\":\"On \302\267 paused until Wi-Fi is available\","
+    "\"nearby_chip\":\"None nearby\","
+    "\"rows\":[],"
+    "\"login_on\":true,\"permission_title\":\"\",\"permission_body\":\"\","
+    "\"permission_button\":\"\",\"notice\":\"\""
+    "}";
+
 static const char JSON_PERMISSION_WAIT[] =
     "{"
     "\"mode\":\"permission\",\"menu_title\":\"\342\210\236 ?\","
@@ -227,6 +241,7 @@ static const SnapshotState STATES[] = {
     {"live_weak", JSON_LIVE_WEAK},
     {"live_empty", JSON_LIVE_EMPTY},
     {"live_off", JSON_LIVE_OFF},
+    {"live_unavailable", JSON_LIVE_UNAVAILABLE},
     {"permission_wait", JSON_PERMISSION_WAIT},
     {"permission_denied", JSON_PERMISSION_DENIED},
     {"long_nonlatin", JSON_LONG_NONLATIN},
