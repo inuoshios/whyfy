@@ -596,8 +596,8 @@ measure_idle() {
     session_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-${state}-session-dbus.log" || true)"
     system_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-${state}-system-dbus.log" || true)"
     nm_calls="$(grep -E '^method call ' "$OUT/idle-${state}-system-dbus.log" | grep -c 'destination=org.freedesktop.NetworkManager' || true)"
-    nm_request_scan="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*member=RequestScan$' "$OUT/idle-${state}-system-dbus.log" | wc -l | tr -d ' ')"
-    nm_ap_props="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*path=/org/freedesktop/NetworkManager/AccessPoint/.*member=(Get|GetAll)$' "$OUT/idle-${state}-system-dbus.log" | wc -l | tr -d ' ')"
+    nm_request_scan="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*member=RequestScan$' "$OUT/idle-${state}-system-dbus.log" | wc -l | tr -d ' ' || true)"
+    nm_ap_props="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*path=/org/freedesktop/NetworkManager/AccessPoint/.*member=(Get|GetAll)$' "$OUT/idle-${state}-system-dbus.log" | wc -l | tr -d ' ' || true)"
     nm_other=$((nm_calls - nm_request_scan - nm_ap_props))
     session_limit="$(awk -v r="${SESSION_RATE[$state]}" -v t="$elapsed" 'BEGIN { printf "%.0f", r * t }')"
     system_limit="$(awk -v r="${SYSTEM_RATE[$state]}" -v t="$elapsed" 'BEGIN { printf "%.0f", r * t }')"
