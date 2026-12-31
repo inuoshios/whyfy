@@ -1,7 +1,7 @@
 Package {
     name: "whyfy_sim"
     version: "1.0.6"
-    entry: "whyfy.sim.main"
+    entry: "whyfy_sim.main"
     ffi: Ffi {
         symbols: ["wf_*"]
         windows: Link {

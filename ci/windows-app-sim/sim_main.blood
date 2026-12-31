@@ -1,6 +1,6 @@
 /// Separate test build entry: drives the real whyfy.app.run() loop against the
 /// simulated WLAN function table (never compiled into the shipped binary).
-namespace whyfy.sim
+namespace whyfy_sim
 
 extern service Sim {
     fn prepare() = "wf_sim_prepare"

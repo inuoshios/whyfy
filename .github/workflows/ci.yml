@@ -282,7 +282,8 @@ jobs:
           pkg=build/win-app-sim
           rm -rf "$pkg"
           mkdir -p "$pkg/native/windows"
-          cp ci/windows-app-sim/package.blood ci/windows-app-sim/sim_main.blood "$pkg/"
+          cp ci/windows-app-sim/package.blood "$pkg/"
+          cp ci/windows-app-sim/sim_main.blood "$pkg/main.blood"
           cp app.blood core.blood config.blood paths.blood platform.blood protocol.blood "$pkg/"
           cp native/whyfy.h "$pkg/native/"
           cp native/windows/wifi.c native/windows/sys.c \

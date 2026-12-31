@@ -24,7 +24,7 @@ Package {
             c_sources: ["native/windows/wifi.c", "native/windows/sys.c", "native/windows/ui.c", "native/windows/ui_json.c", "native/windows/ui_render.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN"]
             libs: ["wlanapi", "shell32", "user32", "gdi32", "ole32", "advapi32", "d2d1", "dwrite", "windowscodecs", "shcore", "oleacc", "oleaut32", "libcmt", "libvcruntime", "libucrt"]
-            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/NODEFAULTLIB:msvcrt.lib", "-Wl,/NODEFAULTLIB:ucrt.lib", "-Wl,/NODEFAULTLIB:vcruntime.lib"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
 }
