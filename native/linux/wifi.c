@@ -560,6 +560,8 @@ typedef struct {
     char **saved;
     size_t *saved_len;
     size_t saved_count;
+    uint64_t last_state_answer_ms;
+    int stale;
 } WFSnapshot;
 
 static pthread_mutex_t g_snap_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -589,6 +591,35 @@ static void wf_snapshot_reset(WFSnapshot *snap) {
     memset(snap, 0, sizeof(*snap));
     snap->power_state = -1;
     snap->current_rc = -1;
+}
+
+static uint64_t wf_boot_ms(void) {
+    int64_t v = 0;
+    if (wf_boottime_ms64(&v) == 0 && v > 0) {
+        return (uint64_t)v;
+    }
+    return wf_now_ms();
+}
+
+static void wf_snapshot_mark_stale_locked(WFSnapshot *snap) {
+    snap->power_state = -1;
+    snap->iface_len = 0;
+    snap->iface[0] = '\0';
+    snap->current_rc = -1;
+    memset(&snap->current, 0, sizeof(snap->current));
+    wf_snapshot_clear_lists(snap);
+    snap->stale = 1;
+}
+
+static void wf_snapshot_check_stale_locked(WFSnapshot *snap) {
+    if (snap->stale || snap->last_state_answer_ms == 0) {
+        return;
+    }
+    uint64_t now = wf_boot_ms();
+    if (now > snap->last_state_answer_ms &&
+        now - snap->last_state_answer_ms >= 30000ULL) {
+        wf_snapshot_mark_stale_locked(snap);
+    }
 }
 
 static int wf_timeout_error(int r) {
@@ -906,6 +937,8 @@ static void *wf_snapshot_thread(void *arg) {
         if (r == 1) {
             wf_snapshot_clear_lists(&g_snap);
             g_snap = next;
+            g_snap.last_state_answer_ms = wf_boot_ms();
+            g_snap.stale = 0;
             memset(&next, 0, sizeof(next));
         } else if (r < 0) {
             wf_snapshot_clear_lists(&g_snap);
@@ -916,6 +949,7 @@ static void *wf_snapshot_thread(void *arg) {
         }
         g_snap_attempt_seq++;
         pthread_cond_broadcast(&g_snap_cond);
+        wf_snapshot_check_stale_locked(&g_snap);
 
         if (g_refresh_request_gen == req_before) {
             struct timespec ts = wf_realtime_after_ms(WF_SNAPSHOT_INTERVAL_MS);
@@ -971,7 +1005,8 @@ int32_t wf_wifi_power(void) {
     wf_snapshot_ensure_started();
     wf_snapshot_wait_first();
     pthread_mutex_lock(&g_snap_mutex);
-    int32_t rc = g_snap.power_state;
+    wf_snapshot_check_stale_locked(&g_snap);
+    int32_t rc = g_snap.stale ? -1 : g_snap.power_state;
     pthread_mutex_unlock(&g_snap_mutex);
     return rc;
 }
@@ -980,8 +1015,9 @@ int32_t wf_wifi_iface(uint8_t *out, uint64_t cap) {
     wf_snapshot_ensure_started();
     wf_snapshot_wait_first();
     pthread_mutex_lock(&g_snap_mutex);
+    wf_snapshot_check_stale_locked(&g_snap);
     int32_t rc = -1;
-    if (g_snap.iface_len > 0) {
+    if (!g_snap.stale && g_snap.iface_len > 0) {
         if ((uint64_t)g_snap.iface_len > cap) {
             rc = -2;
         } else if (out == NULL) {
@@ -1021,7 +1057,8 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
     wf_snapshot_ensure_started();
     wf_snapshot_wait_first();
     pthread_mutex_lock(&g_snap_mutex);
-    int32_t rc = g_snap.current_rc;
+    wf_snapshot_check_stale_locked(&g_snap);
+    int32_t rc = g_snap.stale ? -1 : g_snap.current_rc;
     if (rc == 1) {
         const WFCurrentSnap *cur = &g_snap.current;
         if (cur->ssid_len == 0 || (uint64_t)cur->ssid_len > ssid_cap) {
@@ -2066,14 +2103,20 @@ int32_t wf_preferred_refresh(void) {
             break;
         }
     }
-    int32_t rc = g_snap.saved_valid ? (int32_t)g_snap.saved_count : -1;
+    wf_snapshot_check_stale_locked(&g_snap);
+    int32_t rc = (!g_snap.stale && g_snap.saved_valid)
+                     ? (int32_t)g_snap.saved_count
+                     : -1;
     pthread_mutex_unlock(&g_snap_mutex);
     return rc;
 }
 
 int32_t wf_preferred_count(void) {
     pthread_mutex_lock(&g_snap_mutex);
-    int32_t count = g_snap.saved_valid ? (int32_t)g_snap.saved_count : 0;
+    wf_snapshot_check_stale_locked(&g_snap);
+    int32_t count = (!g_snap.stale && g_snap.saved_valid)
+                        ? (int32_t)g_snap.saved_count
+                        : 0;
     pthread_mutex_unlock(&g_snap_mutex);
     return count;
 }
@@ -2086,7 +2129,8 @@ int32_t wf_preferred_at(int32_t idx, uint8_t *out, uint64_t cap, uint64_t *out_l
         return -1;
     }
     pthread_mutex_lock(&g_snap_mutex);
-    if (!g_snap.saved_valid || (size_t)idx >= g_snap.saved_count) {
+    wf_snapshot_check_stale_locked(&g_snap);
+    if (g_snap.stale || !g_snap.saved_valid || (size_t)idx >= g_snap.saved_count) {
         pthread_mutex_unlock(&g_snap_mutex);
         return -1;
     }

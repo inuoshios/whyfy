@@ -411,4 +411,30 @@ cat "$WORK/current_takeover.txt"
 test "$current_c" -eq 1
 echo "takeover.kept=whyfy-test-c"
 
+echo "-- hung NetworkManager expires cached connected state after about 30 s"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jstale.txt"
+cat "$WORK/jstale.txt"
+expect_line "$WORK/jstale.txt" "join.ssid.result=1"
+rm -f "$WORK/trigger-stale"
+"$PROBE_BIN" stale "$WORK/trigger-stale" 40000 > "$WORK/stale.txt" &
+SPID=$!
+for _ in $(seq 1 200); do
+    grep -q '^stale.ready=1$' "$WORK/stale.txt" 2>/dev/null && break
+    sleep 0.05
+done
+echo 5000 > "$WF_MOCK_DELAY_FILE"
+touch "$WORK/trigger-stale"
+wait "$SPID"
+cat "$WORK/stale.txt"
+expect_line "$WORK/stale.txt" "stale.current_rc=-1"
+expect_line "$WORK/stale.txt" "stale.power=-1"
+expect_line "$WORK/stale.txt" "stale.iface_rc=-1"
+expect_line "$WORK/stale.txt" "stale.preferred_count=0"
+expect_line "$WORK/stale.txt" "stale.preferred_refresh=-1"
+stale_ms=$(sed -n 's/^stale\.ms=//p' "$WORK/stale.txt")
+echo "stale.ms=$stale_ms"
+test "$stale_ms" -ge 28000
+test "$stale_ms" -le 35000
+echo 0 > "$WF_MOCK_DELAY_FILE"
+
 echo "MOCKED NetworkManager D-Bus proof passed"

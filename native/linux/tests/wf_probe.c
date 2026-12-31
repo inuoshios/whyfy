@@ -410,6 +410,62 @@ static void wait_preferred_cmd(uint64_t timeout_ms, int32_t min_count) {
     printf("wait.preferred_power=%d\n", (int)wf_wifi_power());
 }
 
+static int file_exists(const char *path) {
+    return path != NULL && path[0] != '\0' && access(path, F_OK) == 0;
+}
+
+static void stale_cmd(const char *trigger, uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (int i = 0; i < 200; i++) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        if (rc == 1 && wf_wifi_power() == 1) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("stale.ready=1\nstale.ssid=%s\n", text);
+    fflush(stdout);
+    for (int i = 0; i < 1000 && !file_exists(trigger); i++) {
+        sleep_ms(10);
+    }
+    uint64_t t0 = mono_us();
+    for (;;) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        int32_t pw = wf_wifi_power();
+        if (rc != 1 || pw != 1) {
+            break;
+        }
+        if ((mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(250);
+    }
+    uint8_t iface[WF_IFACE_CAP];
+    int32_t iface_rc = wf_wifi_iface(iface, sizeof(iface));
+    printf("stale.ms=%llu\n", (unsigned long long)((mono_us() - t0) / 1000u));
+    printf("stale.current_rc=%d\n", (int)rc);
+    printf("stale.power=%d\n", (int)wf_wifi_power());
+    printf("stale.iface_rc=%d\n", (int)iface_rc);
+    printf("stale.preferred_count=%d\n", (int)wf_preferred_count());
+    printf("stale.preferred_refresh=%d\n", (int)wf_preferred_refresh());
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: wf_probe snapshot|scan|current|preferred|power|join <ssid>|join-invalid\n");
@@ -462,6 +518,11 @@ int main(int argc, char **argv) {
         uint64_t timeout_ms = argc >= 4 ? (uint64_t)strtoull(argv[2], NULL, 10) : 5000u;
         int32_t min_count = argc >= 4 ? atoi(argv[3]) : 1;
         wait_preferred_cmd(timeout_ms, min_count);
+    } else if (strcmp(argv[1], "stale") == 0) {
+        if (argc < 4) {
+            return 2;
+        }
+        stale_cmd(argv[2], (uint64_t)strtoull(argv[3], NULL, 10));
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;
