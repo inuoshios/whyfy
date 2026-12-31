@@ -46,10 +46,6 @@ chmod 0644 "$tmp_desktop"
 mv -f "$tmp_desktop" "$APPS_DIR/whyfy.desktop"
 trap - EXIT HUP INT TERM
 
-command -v update-desktop-database >/dev/null 2>&1 && \
-    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
-command -v gtk-update-icon-cache >/dev/null 2>&1 && \
-    gtk-update-icon-cache -q -t -f "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
 
 say "Installed Whyfy to $BIN_DIR/whyfy"
 say "Desktop entry: $APPS_DIR/whyfy.desktop"

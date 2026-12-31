@@ -47,11 +47,5 @@ rmdir "$DATA_DIR/applications" 2>/dev/null || true
 rmdir "$BIN_DIR" 2>/dev/null || true
 rmdir "$CONFIG_DIR/autostart" 2>/dev/null || true
 
-if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$DATA_DIR/applications" ]; then
-    update-desktop-database "$DATA_DIR/applications" >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d "$DATA_DIR/icons/hicolor" ]; then
-    gtk-update-icon-cache -q -t -f "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
-fi
 
 say "Removed Whyfy. Kept user data in $CONFIG_DIR/whyfy and $STATE_DIR/whyfy."
