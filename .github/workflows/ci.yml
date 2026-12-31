@@ -129,3 +129,84 @@ jobs:
       - name: Run Windows native tests
         shell: pwsh
         run: pwsh -File native/windows/tests/run_tests.ps1
+
+  windows-ui:
+    name: Windows UI proof (tray, popover, console, leaks)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Build release binary
+        shell: bash
+        run: blood build whyfy.main --release --target windows-x64 -o build/whyfy.exe
+      - name: Check PE subsystem, resources and manifest
+        shell: pwsh
+        run: ./ci/windows-ui/check_pe.ps1 -Path build/whyfy.exe
+      - name: Check CLI output through a pipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="whyfy $(tr -d '\r\n' < VERSION) (Blood)"
+          status=0
+          out=$(./build/whyfy.exe --version) || status=$?
+          printf '%s\n' "$out"
+          test "$status" -eq 0
+          test "$out" = "$expected"
+          status=0
+          out=$(./build/whyfy.exe --help) || status=$?
+          printf '%s\n' "$out"
+          test "$status" -eq 0
+          case "$out" in
+            usage:\ whyfy*) ;;
+            *)
+              echo "unexpected --help output" >&2
+              exit 1
+              ;;
+          esac
+          status=0
+          out=$(./build/whyfy.exe --status) || status=$?
+          printf '%s\n' "$out"
+          test "$status" -eq 1
+          case "$out" in
+            *"Whyfy is not running"*) ;;
+            *)
+              echo "unexpected --status output" >&2
+              exit 1
+              ;;
+          esac
+      - name: Stage Windows UI test harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=build/win-ui-test
+          rm -rf "$pkg"
+          mkdir -p "$pkg/native/windows"
+          cp ci/windows-ui/package.blood ci/windows-ui/main.blood "$pkg/"
+          cp native/whyfy.h "$pkg/native/"
+          cp native/windows/ui.c native/windows/ui_json.c native/windows/ui_json.h \
+             native/windows/ui_render.c native/windows/ui_render.h native/windows/ui_d2d.h \
+             native/windows/ui_debug.h "$pkg/native/windows/"
+          cp ci/windows-ui/test_main.c "$pkg/native/windows/test_main.c"
+      - name: Build Windows UI test harness
+        shell: bash
+        working-directory: build/win-ui-test
+        run: blood build windows_ui_test.main --target windows-x64 -o ../win-ui-test.exe
+      - name: Run Windows UI proof harness
+        shell: bash
+        env:
+          WF_TEST_OUT: build/ui-artifacts
+          WF_WHYFY_EXE: build/whyfy.exe
+        run: |
+          set -euo pipefail
+          mkdir -p build/ui-artifacts
+          ./build/win-ui-test.exe
+      - name: Upload Windows UI screenshots and report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-ui-artifacts
+          path: build/ui-artifacts/
+          if-no-files-found: warn
