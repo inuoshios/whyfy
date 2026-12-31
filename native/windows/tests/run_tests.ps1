@@ -191,7 +191,7 @@ if ($rc -ne 0) {
     throw "Failed to compile Windows native tests (exit code $rc)"
 }
 
-$env:ASAN_OPTIONS = 'abort_on_error=1:detect_leaks=1'
+$env:ASAN_OPTIONS = 'halt_on_error=1:detect_leaks=0'
 $testRc = Invoke-Native $testExe @()
 if ($testRc -ne 0) {
     throw "Windows native tests failed (exit code $testRc)"

@@ -2015,27 +2015,34 @@ static void test_real_wlan_api_no_adapter(void) {
 /* Entry point                                                                */
 /* ------------------------------------------------------------------------- */
 
+#define RUN_TEST(fn)                                                           \
+    do {                                                                       \
+        printf("test: %s\n", #fn);                                             \
+        fn();                                                                  \
+    } while (0)
+
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1 && strcmp(argv[1], "--single-instance-child") == 0) {
         return wf_single_instance() == 0 ? 0 : 2;
     }
 
-    test_scan_results_dbm_and_security();
-    test_scan_errors_power_and_timeout();
-    test_scan_start_is_async();
-    test_current_power_iface();
-    test_current_security_mapping();
-    test_location_consent_flow();
-    test_preferred_networks_and_profiles();
-    test_join_profile_matching_success();
-    test_join_failures_and_limits();
-    test_duplicates_and_stress();
+    RUN_TEST(test_scan_results_dbm_and_security);
+    RUN_TEST(test_scan_errors_power_and_timeout);
+    RUN_TEST(test_scan_start_is_async);
+    RUN_TEST(test_current_power_iface);
+    RUN_TEST(test_current_security_mapping);
+    RUN_TEST(test_location_consent_flow);
+    RUN_TEST(test_preferred_networks_and_profiles);
+    RUN_TEST(test_join_profile_matching_success);
+    RUN_TEST(test_join_failures_and_limits);
+    RUN_TEST(test_duplicates_and_stress);
 
     /* Real Windows functions: keep these last. */
-    test_real_process_and_mutex();
-    test_real_login_item();
-    test_real_logs_and_settings();
-    test_real_wlan_api_no_adapter();
+    RUN_TEST(test_real_process_and_mutex);
+    RUN_TEST(test_real_login_item);
+    RUN_TEST(test_real_logs_and_settings);
+    RUN_TEST(test_real_wlan_api_no_adapter);
 
     printf("windows native tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
