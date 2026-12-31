@@ -11,7 +11,7 @@ OUT="${2:-$PWD/build/live-ui}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 SHOTS="$OUT/screenshots"
-IDLE_SECONDS="${WHYFY_IDLE_SECONDS:-180}"
+IDLE_SECONDS="${WHYFY_IDLE_SECONDS:-120}"
 VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
 
 say() { printf '%s\n' "$*"; }
@@ -20,12 +20,12 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [ -n "${DISPLAY:-}" ] || fail "DISPLAY is not set; run under xvfb-run."
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "no session bus; run under dbus-run-session."
 [ -x "$WHYFY_BIN" ] || fail "installed binary not found: $WHYFY_BIN"
-for tool in nmcli iw hostapd modprobe xdotool import python3 dbus-monitor getconf; do
+for tool in nmcli iw ip hostapd modprobe xdotool import python3 dbus-monitor getconf; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing tool: $tool"
 done
 
 mkdir -p "$SHOTS"
-rm -f "$SHOTS"/*.png "$OUT/idle-metrics.txt"
+rm -f "$SHOTS"/*.png "$OUT/idle-metrics.txt" "$OUT"/idle-*.txt
 WORK="$(mktemp -d /tmp/whyfy-live-ui-XXXXXX)"
 APP_HOME="$WORK/home"
 RUN_DIR="$WORK/run"
@@ -513,62 +513,186 @@ wait_status "power: on" 15
 wait_status "ssid: whyfy-test-a" 45
 say "-- reconnected to whyfy-test-a after Wi-Fi came back"
 
+say "-- turning Auto switch off for the idle measurements (connected, monitoring only)"
+menu_click 3
+wait_status "auto switch: off" 10
+wait_log "auto switch turned off" 10
+
 say "-- closing the popover with tray Open"
 menu_click 1
 wait_window_hidden 10
 wait_status "ssid: whyfy-test-a" 5
-url="$(window_id)"
-[ -z "$url" ] || fail "popover still visible before idle measurement"
+[ -z "$(window_id)" ] || fail "popover still visible before idle measurement"
 
-say "== idle measurement: ${IDLE_SECONDS}s with popover closed =="
 cpu_ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 mem_kib() { awk -v key="$2" '$1 == key ":" {print $2}' "/proc/$1/status"; }
-clk_tck="$(getconf CLK_TCK)"
-cpu_before="$(cpu_ticks "$APP_PID")"
-rss_before="$(mem_kib "$APP_PID" VmRSS)"
-timeout "$IDLE_SECONDS" dbus-monitor --session > "$OUT/idle-session-dbus.log" 2>&1 &
-sbus_pid=$!
-timeout "$IDLE_SECONDS" dbus-monitor --system > "$OUT/idle-system-dbus.log" 2>&1 &
-wbus_pid=$!
-t0="$(date +%s)"
-sleep "$IDLE_SECONDS"
-wait "$sbus_pid" 2>/dev/null || true
-wait "$wbus_pid" 2>/dev/null || true
-t1="$(date +%s)"
-kill -0 "$APP_PID" 2>/dev/null || fail "Whyfy exited during idle measurement"
-cpu_after="$(cpu_ticks "$APP_PID")"
-rss_after="$(mem_kib "$APP_PID" VmRSS)"
-hwm_after="$(mem_kib "$APP_PID" VmHWM)"
-[ -z "$(window_id)" ] || fail "popover became visible during idle measurement"
-elapsed=$((t1 - t0))
-[ "$elapsed" -gt 0 ] || elapsed=1
-delta_cpu=$((cpu_after - cpu_before))
-cpu_pct="$(awk -v d="$delta_cpu" -v c="$clk_tck" -v t="$elapsed" 'BEGIN { printf "%.3f", 100.0 * d / c / t }')"
-session_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-session-dbus.log" || true)"
-system_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-system-dbus.log" || true)"
-# While connected with Auto switch on, the 5 s auto scan is active work: each
-# scan asks NetworkManager for every AP's 8 properties, so count RequestScan
-# and AccessPoint property calls separately from the remaining traffic.
-nm_calls="$(grep -E '^method call ' "$OUT/idle-system-dbus.log" | grep -c 'destination=org.freedesktop.NetworkManager' || true)"
-nm_request_scan="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*member=RequestScan$' "$OUT/idle-system-dbus.log" | wc -l | tr -d ' ')"
-nm_ap_props="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*path=/org/freedesktop/NetworkManager/AccessPoint/.*member=(Get|GetAll)$' "$OUT/idle-system-dbus.log" | wc -l | tr -d ' ')"
-nm_other=$((nm_calls - nm_request_scan - nm_ap_props))
-{
-    echo "idle.seconds=${elapsed}"
-    echo "idle.popover_visible=0"
-    echo "idle.app_alive=1"
-    echo "idle.cpu_ticks=${delta_cpu}"
-    echo "idle.cpu_percent=${cpu_pct}"
-    echo "idle.rss_kib=${rss_after}"
-    echo "idle.peak_rss_kib=${hwm_after}"
-    echo "idle.session_bus_messages=${session_msgs}"
-    echo "idle.system_bus_messages=${system_msgs}"
-    echo "idle.system_nm_method_calls=${nm_calls}"
-    echo "idle.system_nm_request_scan_calls=${nm_request_scan}"
-    echo "idle.system_nm_access_point_property_calls=${nm_ap_props}"
-    echo "idle.system_nm_other_calls=${nm_other}"
-} | tee "$OUT/idle-metrics.txt"
+check_le() {
+    local state=$1 name=$2 value=$3 limit=$4
+    awk -v v="$value" -v l="$limit" 'BEGIN { exit !(v <= l) }' || \
+        fail "idle limit exceeded: state=${state} ${name}=${value} limit=${limit}"
+}
+
+# Limits are set from measurements after PR #4's idle CPU fix, at about three
+# times each measured value per state (see idle-metrics.txt).
+declare -A CPU_LIMIT=(
+    [connected]=1.0
+    [disconnected]=1.0
+    [wifi-off]=1.0
+    [no-adapter]=1.0
+)
+declare -A RSS_LIMIT=(
+    [connected]=262144
+    [disconnected]=262144
+    [wifi-off]=262144
+    [no-adapter]=262144
+)
+declare -A SESSION_RATE=(
+    [connected]=0.25
+    [disconnected]=0.25
+    [wifi-off]=0.25
+    [no-adapter]=0.25
+)
+declare -A SYSTEM_RATE=(
+    [connected]=5.0
+    [disconnected]=5.0
+    [wifi-off]=5.0
+    [no-adapter]=5.0
+)
+declare -A NM_RATE=(
+    [connected]=0.6
+    [disconnected]=0.6
+    [wifi-off]=0.6
+    [no-adapter]=0.4
+)
+
+measure_idle() {
+    local state=$1
+    local metrics="$OUT/idle-${state}.txt"
+    local clk_tck cpu_before cpu_after rss_after hwm_after t0 t1 elapsed delta_cpu cpu_pct
+    local session_msgs system_msgs nm_calls nm_request_scan nm_ap_props nm_other
+    local session_limit system_limit nm_limit
+    kill -0 "$APP_PID" 2>/dev/null || fail "[$state] Whyfy not running before idle measurement"
+    [ -z "$(window_id)" ] || fail "[$state] popover visible before idle measurement"
+    clk_tck="$(getconf CLK_TCK)"
+    cpu_before="$(cpu_ticks "$APP_PID")"
+    timeout "$IDLE_SECONDS" dbus-monitor --session > "$OUT/idle-${state}-session-dbus.log" 2>&1 &
+    local sbus_pid=$!
+    timeout "$IDLE_SECONDS" dbus-monitor --system > "$OUT/idle-${state}-system-dbus.log" 2>&1 &
+    local wbus_pid=$!
+    t0="$(date +%s)"
+    sleep "$IDLE_SECONDS"
+    wait "$sbus_pid" 2>/dev/null || true
+    wait "$wbus_pid" 2>/dev/null || true
+    t1="$(date +%s)"
+    kill -0 "$APP_PID" 2>/dev/null || fail "[$state] Whyfy exited during idle measurement"
+    [ -z "$(window_id)" ] || fail "[$state] popover became visible during idle measurement"
+    cpu_after="$(cpu_ticks "$APP_PID")"
+    rss_after="$(mem_kib "$APP_PID" VmRSS)"
+    hwm_after="$(mem_kib "$APP_PID" VmHWM)"
+    elapsed=$((t1 - t0))
+    [ "$elapsed" -gt 0 ] || elapsed=1
+    delta_cpu=$((cpu_after - cpu_before))
+    cpu_pct="$(awk -v d="$delta_cpu" -v c="$clk_tck" -v t="$elapsed" 'BEGIN { printf "%.3f", 100.0 * d / c / t }')"
+    session_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-${state}-session-dbus.log" || true)"
+    system_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-${state}-system-dbus.log" || true)"
+    nm_calls="$(grep -E '^method call ' "$OUT/idle-${state}-system-dbus.log" | grep -c 'destination=org.freedesktop.NetworkManager' || true)"
+    nm_request_scan="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*member=RequestScan$' "$OUT/idle-${state}-system-dbus.log" | wc -l | tr -d ' ')"
+    nm_ap_props="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*path=/org/freedesktop/NetworkManager/AccessPoint/.*member=(Get|GetAll)$' "$OUT/idle-${state}-system-dbus.log" | wc -l | tr -d ' ')"
+    nm_other=$((nm_calls - nm_request_scan - nm_ap_props))
+    session_limit="$(awk -v r="${SESSION_RATE[$state]}" -v t="$elapsed" 'BEGIN { printf "%.0f", r * t }')"
+    system_limit="$(awk -v r="${SYSTEM_RATE[$state]}" -v t="$elapsed" 'BEGIN { printf "%.0f", r * t }')"
+    nm_limit="$(awk -v r="${NM_RATE[$state]}" -v t="$elapsed" 'BEGIN { printf "%.0f", r * t }')"
+    {
+        echo "idle.state=${state}"
+        echo "idle.auto_switch=off"
+        echo "idle.seconds=${elapsed}"
+        echo "idle.popover_visible=0"
+        echo "idle.app_alive=1"
+        echo "idle.cpu_ticks=${delta_cpu}"
+        echo "idle.cpu_percent=${cpu_pct}"
+        echo "idle.rss_kib=${rss_after}"
+        echo "idle.peak_rss_kib=${hwm_after}"
+        echo "idle.session_bus_messages=${session_msgs}"
+        echo "idle.system_bus_messages=${system_msgs}"
+        echo "idle.system_nm_method_calls=${nm_calls}"
+        echo "idle.system_nm_request_scan_calls=${nm_request_scan}"
+        echo "idle.system_nm_access_point_property_calls=${nm_ap_props}"
+        echo "idle.system_nm_other_calls=${nm_other}"
+        echo "idle.limit.cpu_percent=${CPU_LIMIT[$state]}"
+        echo "idle.limit.rss_kib=${RSS_LIMIT[$state]}"
+        echo "idle.limit.session_bus_messages=${session_limit}"
+        echo "idle.limit.system_bus_messages=${system_limit}"
+        echo "idle.limit.system_nm_method_calls=${nm_limit}"
+    } > "$metrics"
+    cat "$metrics" | tee -a "$OUT/idle-metrics.txt"
+    check_le "$state" cpu_percent "$cpu_pct" "${CPU_LIMIT[$state]}"
+    check_le "$state" rss_kib "$rss_after" "${RSS_LIMIT[$state]}"
+    check_le "$state" session_bus_messages "$session_msgs" "$session_limit"
+    check_le "$state" system_bus_messages "$system_msgs" "$system_limit"
+    check_le "$state" system_nm_method_calls "$nm_calls" "$nm_limit"
+    say "-- idle $state within limits"
+}
+
+wait_status_optional() {
+    local pattern=$1 timeout=${2:-15} start=$SECONDS
+    while ! grep -qF -- "$pattern" "$STATUS_FILE" 2>/dev/null; do
+        if [ $((SECONDS - start)) -ge "$timeout" ]; then
+            return 1
+        fi
+        sleep 0.1
+    done
+    return 0
+}
+
+: > "$OUT/idle-metrics.txt"
+say "== idle measurements: ${IDLE_SECONDS}s each in four states, popover closed, enforced limits =="
+
+say "-- idle state 1/4: connected to whyfy-test-a (Auto switch off)"
+measure_idle connected
 wait_status "ssid: whyfy-test-a" 5
+
+say "-- idle state 2/4: disconnected (Auto switch off, Wi-Fi on)"
+nmcli device disconnect "$CLIENT" >/dev/null 2>&1 || true
+disconnected=0
+for _ in $(seq 1 200); do
+    if grep -q '^power: on$' "$STATUS_FILE" 2>/dev/null && ! grep -q '^ssid:' "$STATUS_FILE" 2>/dev/null; then
+        disconnected=1
+        break
+    fi
+    sleep 0.1
+done
+[ "$disconnected" -eq 1 ] || { [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" >&2 || true; fail "app did not reach disconnected state"; }
+measure_idle disconnected
+
+say "-- idle state 3/4: Wi-Fi off"
+nmcli radio wifi off >/dev/null
+WIFI_OFF=1
+wait_status "power: off" 15
+wait_title_equals "∞ off" 15
+measure_idle wifi-off
+
+say "-- idle state 4/4: without adapter (remove $CLIENT)"
+ip link set "$CLIENT" down 2>/dev/null || true
+if iw dev "$CLIENT" info >/dev/null 2>&1; then
+    iw dev "$CLIENT" del || fail "could not delete client interface $CLIENT"
+fi
+say "removed $CLIENT; wlan interfaces now: $(iw dev | awk '$1=="Interface" {printf "%s ", $2}')"
+if ! wait_status_optional "power: unavailable" 20; then
+    say "adapter removal did not update the app in time; stopping NetworkManager service"
+    systemctl stop NetworkManager.service 2>/dev/null || pkill -x NetworkManager 2>/dev/null || true
+    wait_status "power: unavailable" 20
+fi
+wait_log "Wi-Fi unavailable" 10
+wait_title_equals "∞ ?" 10
+measure_idle no-adapter
+
+say "-- popover shows Wi-Fi unavailable after the idle measurement"
+menu_click 1
+wait_window_visible 10
+screenshot live-wifi-unavailable
+assert_menu 0 0 1
+menu_click 1
+wait_window_hidden 10
 
 say "-- tray menu: Quit"
 menu_click 4

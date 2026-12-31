@@ -376,9 +376,10 @@ jobs:
       - name: Run installed app on simulated radios (Xvfb, tray host, screenshots, idle)
         shell: bash
         env:
-          WHYFY_IDLE_SECONDS: "180"
+          WHYFY_IDLE_SECONDS: "120"
         run: |
           set -euo pipefail
+          mkdir -p build
           sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             WHYFY_IDLE_SECONDS="$WHYFY_IDLE_SECONDS" \
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
@@ -391,6 +392,7 @@ jobs:
           path: |
             build/live-ui/screenshots
             build/live-ui/idle-metrics.txt
+            build/live-ui/idle-*.txt
             build/live-ui/idle-*-dbus.log
             build/live-ui/app.log
             build/live-ui.log
