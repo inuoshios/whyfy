@@ -70,9 +70,7 @@ if (-not [WhyfyConsoleProbe]::AllocHidden()) {
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = 'cmd.exe'
 $psi.UseShellExecute = $false
-$psi.ArgumentList.Add('/d')
-$psi.ArgumentList.Add('/c')
-$psi.ArgumentList.Add("call `"$Batch`"")
+$psi.Arguments = '/d /s /c ""' + $Batch + '""'
 $p = [System.Diagnostics.Process]::Start($psi)
 if (-not $p.WaitForExit(30000)) {
     try { $p.Kill($true) } catch {}
