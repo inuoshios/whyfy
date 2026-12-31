@@ -53,9 +53,8 @@ def obj(value):
     return dbus.ObjectPath(value)
 
 
-def mock_delay():
-    """Optional artificial delay for the slow-NetworkManager regression test."""
-    path = os.environ.get("WF_MOCK_DELAY_FILE", "")
+def mock_delay_from(env_name):
+    path = os.environ.get(env_name, "")
     if not path:
         return
     try:
@@ -66,6 +65,11 @@ def mock_delay():
         return
     if ms > 0:
         time.sleep(ms / 1000.0)
+
+
+def mock_delay():
+    """Optional artificial delay for the slow-NetworkManager regression test."""
+    mock_delay_from("WF_MOCK_DELAY_FILE")
 
 
 def boot_ms():
@@ -133,6 +137,7 @@ class Manager(PropsObject):
     @dbus.service.method(NM_IFACE, in_signature="ooo", out_signature="o")
     def ActivateConnection(self, connection, device, specific_object):
         mock_delay()
+        mock_delay_from("WF_MOCK_ACTIVATE_DELAY_FILE")
         return self.state.activate(str(connection), str(device), str(specific_object))
 
     @dbus.service.method(NM_IFACE, in_signature="", out_signature="")

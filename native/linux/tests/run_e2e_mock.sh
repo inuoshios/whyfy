@@ -59,6 +59,8 @@ export WF_MOCK_SCAN_CONTROL="$WORK/mock-scan"
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
 export WF_MOCK_ACTIVATION_LOG="$WORK/activations.log"
 : > "$WF_MOCK_ACTIVATION_LOG"
+export WF_MOCK_ACTIVATE_DELAY_FILE="$WORK/mock-activate-delay"
+echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -241,5 +243,16 @@ if grep -qxF 'Profile BSSID Wrong' "$WF_MOCK_ACTIVATION_LOG"; then
     echo "FAIL: mismatched-BSSID profile was activated" >&2
     exit 1
 fi
+
+echo "-- activation D-Bus timeout maps to timeout code (-14), not no-adapter"
+echo 5000 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
+t0=$(date +%s%3N)
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jtimeout.txt"
+cat "$WORK/jtimeout.txt"
+expect_line "$WORK/jtimeout.txt" "join.ssid.result=-14"
+elapsed=$(( $(date +%s%3N) - t0 ))
+echo "join.timeout_ms=$elapsed"
+test "$elapsed" -ge 3000
+echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
 
 echo "MOCKED NetworkManager D-Bus proof passed"

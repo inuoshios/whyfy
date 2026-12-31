@@ -14,7 +14,10 @@
  * - Only an already-saved NetworkManager connection whose 802-11-wireless
  *   "ssid" byte array equals the requested SSID bytes is activated. Connections
  *   are matched by SSID, never by profile name. No connection is created and no
- *   secret is supplied or requested.
+ *   secret is supplied by Whyfy. NetworkManager's ActivateConnection has no
+ *   non-interactive flag: on an authentication failure it requests new secrets
+ *   from secret agents with ALLOW_INTERACTION, so a desktop secret agent may
+ *   still show a password prompt even though Whyfy registers none.
  * - The target must be present in current scan results, otherwise -12.
  * - Success is reported only when the activated connection and its device are
  *   ACTIVATED and the device's ActiveAccessPoint SSID equals the target SSID.
@@ -2154,8 +2157,11 @@ static void wf_join_worker(WFJoinJob *job) {
     int enabled = 0;
     int hardware = 0;
 
-    if (wf_enumerate_wifi(bus, &devs) < 0) {
-        result = WF_JOIN_ERR_NO_INTERFACE;
+    int r = wf_enumerate_wifi(bus, &devs);
+    if (r < 0) {
+        result = wf_timeout_error(r) ? WF_JOIN_ERR_ACCEPTED_NO_CONNECT
+                                     : WF_JOIN_ERR_NO_INTERFACE;
+        detail = r;
         goto cleanup;
     }
     int32_t idx = wf_primary_device_index(&devs);
@@ -2164,8 +2170,11 @@ static void wf_join_worker(WFJoinJob *job) {
         goto cleanup;
     }
     dev = &devs.items[idx];
-    if (wf_read_power(bus, &enabled, &hardware) < 0) {
-        result = WF_JOIN_ERR_NO_INTERFACE;
+    r = wf_read_power(bus, &enabled, &hardware);
+    if (r < 0) {
+        result = wf_timeout_error(r) ? WF_JOIN_ERR_ACCEPTED_NO_CONNECT
+                                     : WF_JOIN_ERR_NO_INTERFACE;
+        detail = r;
         goto cleanup;
     }
     if (!enabled || !hardware) {
@@ -2175,7 +2184,8 @@ static void wf_join_worker(WFJoinJob *job) {
 
     int sr = wf_find_saved_for_ssid(bus, target, target_len, dev->iface, &saved);
     if (sr < 0) {
-        result = WF_JOIN_ERR_NO_INTERFACE;
+        result = wf_timeout_error(sr) ? WF_JOIN_ERR_ACCEPTED_NO_CONNECT
+                                      : WF_JOIN_ERR_NO_INTERFACE;
         detail = sr;
         goto cleanup;
     }
@@ -2188,7 +2198,8 @@ static void wf_join_worker(WFJoinJob *job) {
 
     int tr = wf_find_target_ap(bus, dev->path, target, target_len, &target_bssids);
     if (tr < 0) {
-        result = WF_JOIN_ERR_NOT_CONNECTED;
+        result = wf_timeout_error(tr) ? WF_JOIN_ERR_ACCEPTED_NO_CONNECT
+                                      : WF_JOIN_ERR_NOT_CONNECTED;
         detail = tr;
         goto cleanup;
     }
@@ -2317,9 +2328,14 @@ static void wf_join_worker(WFJoinJob *job) {
 
         uint64_t deadline = wf_now_ms() + WF_JOIN_TIMEOUT_MS;
         for (;;) {
-            if (wf_read_power(bus, &enabled, &hardware) != 0) {
-                last_result = WF_JOIN_ERR_NOT_CONNECTED;
-                last_detail = -EIO;
+            int pr = wf_read_power(bus, &enabled, &hardware);
+            if (pr != 0) {
+                last_result = wf_timeout_error(pr) ? WF_JOIN_ERR_ACCEPTED_NO_CONNECT
+                                                   : WF_JOIN_ERR_NOT_CONNECTED;
+                last_detail = pr;
+                if (last_result == WF_JOIN_ERR_ACCEPTED_NO_CONNECT) {
+                    stop_candidates = 1;
+                }
                 break;
             }
             if (!enabled || !hardware) {
