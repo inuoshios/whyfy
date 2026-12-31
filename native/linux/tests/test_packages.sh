@@ -339,6 +339,29 @@ say "desktop-file-validate (installed tarball entry): clean"
 "$TAR_HOME/.local/bin/whyfy" --version | grep -qF "whyfy ${VERSION} (Blood)" || fail "installed tarball --version mismatch"
 say "-- tarball install.sh ran twice as non-root; files and user config intact"
 
+say "== tarball: desktop entry with space, &, |, $ and quotes =="
+special_home="$WORK/tar home & | \$ 'q' \"dq\""
+(
+    export HOME="$special_home"
+    export XDG_CONFIG_HOME="$special_home/.config"
+    export XDG_DATA_HOME="$special_home/.local/share"
+    export XDG_STATE_HOME="$special_home/.local/state"
+    "$tar_dir/install.sh"
+)
+special_desktop="$special_home/.local/share/applications/whyfy.desktop"
+desktop-file-validate "$special_desktop"
+python3 "$HERE/check_desktop_entry.py" "$special_desktop" \
+    "$special_home/.local/bin/whyfy" "$special_home/.local/bin/whyfy"
+(
+    export HOME="$special_home"
+    export XDG_CONFIG_HOME="$special_home/.config"
+    export XDG_DATA_HOME="$special_home/.local/share"
+    export XDG_STATE_HOME="$special_home/.local/state"
+    "$tar_dir/uninstall.sh" >/dev/null
+)
+expect_absent "$special_desktop" "special-path uninstall removes desktop entry"
+say "-- GIO parsed the quoted Exec and plain TryExec for a path with space, &, |, $ and quotes"
+
 exercise_app tarball "$TAR_HOME/.local/bin/whyfy" "$TAR_HOME"
 
 say "== tarball: uninstall twice leaves only user data =="

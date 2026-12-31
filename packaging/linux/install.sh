@@ -6,6 +6,30 @@ set -eu
 say() { printf '%s\n' "$*"; }
 die() { printf 'whyfy-install: %s\n' "$*" >&2; exit 1; }
 
+# Quote a path for the Desktop Entry Exec key: Exec double-quote escaping
+# first (\", \\, \`, \$ and %% for literal percent), then Desktop Entry string
+# escaping (every backslash doubled).
+desktop_exec_quote() {
+    EXEC_PATH="$1" awk 'BEGIN {
+        s = ENVIRON["EXEC_PATH"];
+        out = "\"";
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1);
+            if (c == "\\") {
+                out = out "\\\\\\\\";
+            } else if (c == "\"" || c == "$" || c == "`") {
+                out = out "\\\\" c;
+            } else if (c == "%") {
+                out = out "%%";
+            } else {
+                out = out c;
+            }
+        }
+        out = out "\"";
+        print out;
+    }'
+}
+
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 [ -x "$HERE/bin/whyfy" ] || die "bin/whyfy is missing; run install.sh from the extracted archive."
 [ -f "$HERE/share/applications/whyfy.desktop" ] || die "whyfy.desktop is missing from the archive."
@@ -36,12 +60,23 @@ install -m 0644 "$HERE/share/man/man1/whyfy.1" "$MAN_DIR/whyfy.1"
 install -m 0644 "$HERE/share/doc/whyfy/config.example.json" "$SHARE_DIR/config.example.json"
 
 # Point the desktop entry at the user-local binary; GUI launchers often do not
-# have ~/.local/bin on PATH.
+# have ~/.local/bin on PATH. Generate the entry with Desktop Entry escaping
+# rather than substituting with sed, so paths with spaces or shell characters
+# stay valid; TryExec stays a plain path so GIO can test it directly.
+exec_value="$(desktop_exec_quote "$BIN_DIR/whyfy")"
+case "$exec_value" in
+    *"
+"*) die "the install path must not contain a newline." ;;
+esac
 tmp_desktop="$APPS_DIR/.whyfy.desktop.$$"
 trap 'rm -f "$tmp_desktop"' EXIT HUP INT TERM
-sed -e "s|^Exec=whyfy\$|Exec=$BIN_DIR/whyfy|" \
-    -e "s|^TryExec=whyfy\$|TryExec=$BIN_DIR/whyfy|" \
-    "$HERE/share/applications/whyfy.desktop" > "$tmp_desktop"
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+        Exec=*) printf 'Exec=%s\n' "$exec_value" ;;
+        TryExec=*) printf 'TryExec=%s\n' "$BIN_DIR/whyfy" ;;
+        *) printf '%s\n' "$line" ;;
+    esac
+done < "$HERE/share/applications/whyfy.desktop" > "$tmp_desktop"
 chmod 0644 "$tmp_desktop"
 mv -f "$tmp_desktop" "$APPS_DIR/whyfy.desktop"
 trap - EXIT HUP INT TERM
