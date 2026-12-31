@@ -1654,6 +1654,119 @@ static int wf_active_connection_ssid(sd_bus *bus, const char *dev_path,
     return r;
 }
 
+static int wf_active_connection_info(sd_bus *bus, const char *dev_path,
+                                     char **conn_path_out,
+                                     uint8_t *ssid, size_t ssid_cap,
+                                     size_t *ssid_len_out) {
+    if (conn_path_out != NULL) {
+        *conn_path_out = NULL;
+    }
+    if (ssid_len_out != NULL) {
+        *ssid_len_out = 0;
+    }
+    uint32_t dstate = 0;
+    if (wf_get_uint32(bus, dev_path, WF_NM_IFACE_DEVICE, "State", &dstate) < 0 ||
+        dstate != WF_NM_DEVICE_STATE_ACTIVATED) {
+        return -1;
+    }
+    char *active_path = wf_get_path_dup(bus, dev_path, WF_NM_IFACE_DEVICE, "ActiveConnection");
+    if (active_path == NULL || strcmp(active_path, "/") == 0) {
+        free(active_path);
+        return -1;
+    }
+    char *conn_path = wf_get_path_dup(bus, active_path, WF_NM_IFACE_ACTIVE, "Connection");
+    free(active_path);
+    if (conn_path == NULL || strcmp(conn_path, "/") == 0) {
+        free(conn_path);
+        return -1;
+    }
+    int is_wifi = 0;
+    uint8_t tmp[WF_SSID_CAP];
+    size_t tmp_len = 0;
+    int r = wf_connection_settings(bus, conn_path, &is_wifi, tmp, sizeof(tmp), &tmp_len,
+                                   NULL, 0);
+    if (r < 0 || !is_wifi || tmp_len == 0 || tmp_len > ssid_cap) {
+        free(conn_path);
+        return -1;
+    }
+    if (ssid != NULL && ssid_len_out != NULL) {
+        memcpy(ssid, tmp, tmp_len);
+        *ssid_len_out = tmp_len;
+    } else if (ssid_len_out != NULL) {
+        *ssid_len_out = tmp_len;
+    }
+    if (conn_path_out != NULL) {
+        *conn_path_out = conn_path;
+    } else {
+        free(conn_path);
+    }
+    return 0;
+}
+
+static void wf_rollback_previous(sd_bus *bus, const char *dev_path,
+                                 const char *prev_conn_path) {
+    if (bus == NULL || dev_path == NULL || prev_conn_path == NULL) {
+        return;
+    }
+    /* If the previous connection is still active, nothing was dropped. */
+    uint32_t dstate_now = 0;
+    if (wf_get_uint32(bus, dev_path, WF_NM_IFACE_DEVICE, "State", &dstate_now) == 0 &&
+        dstate_now == WF_NM_DEVICE_STATE_ACTIVATED) {
+        char *ac = wf_get_path_dup(bus, dev_path, WF_NM_IFACE_DEVICE, "ActiveConnection");
+        if (ac != NULL && strcmp(ac, "/") != 0) {
+            char *cp = wf_get_path_dup(bus, ac, WF_NM_IFACE_ACTIVE, "Connection");
+            int same = cp != NULL && strcmp(cp, prev_conn_path) == 0;
+            free(cp);
+            free(ac);
+            if (same) {
+                return;
+            }
+        } else {
+            free(ac);
+        }
+    }
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_call_method(bus, WF_NM_SERVICE, WF_NM_PATH, WF_NM_IFACE,
+                               "ActivateConnection", &err, &reply, "ooo",
+                               prev_conn_path, dev_path, "/");
+    sd_bus_error_free(&err);
+    if (r < 0) {
+        if (reply != NULL) {
+            sd_bus_message_unref(reply);
+        }
+        return;
+    }
+    const char *active = NULL;
+    r = reply != NULL ? sd_bus_message_read(reply, "o", &active) : -EIO;
+    char *rollback_path = (r >= 0 && active != NULL) ? strdup(active) : NULL;
+    if (reply != NULL) {
+        sd_bus_message_unref(reply);
+    }
+    if (rollback_path == NULL) {
+        return;
+    }
+    uint64_t deadline = wf_now_ms() + WF_ROLLBACK_TIMEOUT_MS;
+    while (wf_now_ms() < deadline) {
+        uint32_t astate = 0;
+        uint32_t dstate = 0;
+        if (wf_get_uint32(bus, rollback_path, WF_NM_IFACE_ACTIVE, "State", &astate) == 0 &&
+            wf_get_uint32(bus, dev_path, WF_NM_IFACE_DEVICE, "State", &dstate) == 0 &&
+            astate == WF_NM_ACTIVE_STATE_ACTIVATED &&
+            dstate == WF_NM_DEVICE_STATE_ACTIVATED) {
+            char *dac = wf_get_path_dup(bus, dev_path, WF_NM_IFACE_DEVICE,
+                                        "ActiveConnection");
+            int belongs = dac != NULL && strcmp(dac, rollback_path) == 0;
+            free(dac);
+            if (belongs) {
+                break;
+            }
+        }
+        wf_sleep_ms(100u);
+    }
+    free(rollback_path);
+}
+
 static int wf_list_connection_paths(sd_bus *bus, sd_bus_message **out_reply) {
     int br = wf_budget_arm(bus);
     if (br < 0) {
@@ -1901,6 +2014,11 @@ static void wf_join_worker(WFJoinJob *job) {
     WFDeviceList devs = {0};
     WFSavedConnList saved = {0};
     char *active_path = NULL;
+    char *prev_conn_path = NULL;
+    uint8_t prev_ssid[WF_SSID_CAP];
+    size_t prev_ssid_len = 0;
+    int activation_attempted = 0;
+    const WFDevice *dev = NULL;
     int32_t result = WF_JOIN_ERR_NOT_CONNECTED;
     int32_t detail = 0;
     int enabled = 0;
@@ -1915,7 +2033,7 @@ static void wf_join_worker(WFJoinJob *job) {
         result = WF_JOIN_ERR_NO_INTERFACE;
         goto cleanup;
     }
-    const WFDevice *dev = &devs.items[idx];
+    dev = &devs.items[idx];
     if (wf_read_power(bus, &enabled, &hardware) < 0) {
         result = WF_JOIN_ERR_NO_INTERFACE;
         goto cleanup;
@@ -1977,6 +2095,9 @@ static void wf_join_worker(WFJoinJob *job) {
         }
     }
 
+    (void)wf_active_connection_info(bus, dev->path, &prev_conn_path,
+                                    prev_ssid, sizeof(prev_ssid), &prev_ssid_len);
+    activation_attempted = 1;
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
     int r = sd_bus_call_method(bus, WF_NM_SERVICE, WF_NM_PATH, WF_NM_IFACE,
@@ -2105,6 +2226,12 @@ static void wf_join_worker(WFJoinJob *job) {
     }
 
 cleanup:
+    if (result != WF_JOIN_OK && activation_attempted && dev != NULL &&
+        prev_conn_path != NULL && result != WF_JOIN_ERR_POWER_OFF &&
+        result != WF_JOIN_ERR_NO_INTERFACE) {
+        wf_rollback_previous(bus, dev->path, prev_conn_path);
+    }
+    free(prev_conn_path);
     free(active_path);
     wf_saved_free(&saved);
     wf_devices_free(&devs);

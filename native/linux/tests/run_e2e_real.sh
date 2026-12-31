@@ -340,6 +340,24 @@ if grep -q 'current.rc=0\|current.rc=-1\|current.rc=-2' "$WORK/watch.txt"; then
     exit 1
 fi
 
+echo "-- wrong-password join fails and restores previous network B"
+nmcli connection modify "Profile One" wifi-sec.psk "whyfy-test-wrong-pass"
+sleep 0.5
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jroll.txt"
+cat "$WORK/jroll.txt"
+if grep -qxF 'join.ssid.result=1' "$WORK/jroll.txt"; then
+    echo "FAIL: wrong-password join unexpectedly succeeded" >&2
+    dump_net_state
+    exit 1
+fi
+expect_regex "$WORK/jroll.txt" '^join\.ssid\.result=-(12|14|23|24)$'
+"$PROBE_BIN" current > "$WORK/current_rollback.txt"
+cat "$WORK/current_rollback.txt"
+expect_line "$WORK/current_rollback.txt" "current.result=1"
+expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
+nmcli connection modify "Profile One" wifi-sec.psk "whyfy-test-pass-a"
+sleep 0.5
+
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
 

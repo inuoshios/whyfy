@@ -183,6 +183,15 @@ expect_line "$WORK/latency.txt" "latency.ok=1"
 expect_line "$WORK/latency.txt" "latency.current_same_ssid=1"
 sleep 1.3
 
+echo "-- failed join restores the previous network"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/jroll.txt"
+cat "$WORK/jroll.txt"
+expect_line "$WORK/jroll.txt" "join.ssid.result=-24"
+"$PROBE_BIN" current > "$WORK/current_rollback.txt"
+cat "$WORK/current_rollback.txt"
+expect_line "$WORK/current_rollback.txt" "current.result=1"
+expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
+
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
 
