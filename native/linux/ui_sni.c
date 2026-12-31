@@ -35,6 +35,7 @@ typedef struct WfSni {
     guint host_sub;
     char *bus_name;
     char *title;
+    char *activation_token;
     gboolean dark;
     gboolean name_owned;
     gboolean watcher_present;
@@ -74,6 +75,9 @@ static const char sni_xml[] =
     "  <method name='ContextMenu'>"
     "   <arg name='x' type='i' direction='in'/>"
     "   <arg name='y' type='i' direction='in'/>"
+    "  </method>"
+    "  <method name='ProvideXdgActivationToken'>"
+    "   <arg name='token' type='s' direction='in'/>"
     "  </method>"
     "  <method name='Activate'>"
     "   <arg name='x' type='i' direction='in'/>"
@@ -317,10 +321,14 @@ static GVariant *build_menu_node(WfSni *sni, int id, int depth) {
     return g_variant_new("(i@a{sv}@av)", id, props, children_v);
 }
 
+static char *take_activation_token(WfSni *sni);
+
 static void menu_dispatch_click(WfSni *sni, int id) {
+    char *token = take_activation_token(sni);
     if (id >= WF_SNI_MENU_OPEN && id <= WF_SNI_MENU_QUIT && sni->on_menu != NULL) {
-        sni->on_menu(sni->user, id);
+        sni->on_menu(sni->user, id, token);
     }
+    g_free(token);
 }
 
 static void menu_handle_event(WfSni *sni, int id, const char *event_id) {
@@ -471,10 +479,18 @@ static const GDBusInterfaceVTable menu_vtable = {
     { 0 }
 };
 
+static char *take_activation_token(WfSni *sni) {
+    char *token = sni->activation_token;
+    sni->activation_token = NULL;
+    return token;
+}
+
 static void activate_from_tray(WfSni *sni, WfSniClickKind kind, int x, int y) {
+    char *token = take_activation_token(sni);
     if (sni->on_activate != NULL) {
-        sni->on_activate(sni->user, kind, x, y);
+        sni->on_activate(sni->user, kind, x, y, token);
     }
+    g_free(token);
 }
 
 static void method_call_cb(GDBusConnection *conn, const char *sender,
@@ -495,6 +511,14 @@ static void method_call_cb(GDBusConnection *conn, const char *sender,
         if (strcmp(method_name, "SecondaryActivate") == 0) kind = WF_SNI_CLICK_SECONDARY;
         else if (strcmp(method_name, "ContextMenu") == 0) kind = WF_SNI_CLICK_CONTEXT;
         activate_from_tray(sni, kind, (int)x, (int)y);
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        return;
+    }
+    if (strcmp(method_name, "ProvideXdgActivationToken") == 0) {
+        const char *token = NULL;
+        g_variant_get(parameters, "(&s)", &token);
+        g_free(sni->activation_token);
+        sni->activation_token = g_strdup(token != NULL ? token : "");
         g_dbus_method_invocation_return_value(invocation, NULL);
         return;
     }

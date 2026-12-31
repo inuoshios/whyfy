@@ -21,8 +21,9 @@ enum {
 };
 
 typedef void (*WfSniTrayFn)(void *user, gboolean available);
-typedef void (*WfSniActivateFn)(void *user, WfSniClickKind kind, int x, int y);
-typedef void (*WfSniMenuFn)(void *user, int menu_id);
+typedef void (*WfSniActivateFn)(void *user, WfSniClickKind kind, int x, int y,
+                                const char *activation_token);
+typedef void (*WfSniMenuFn)(void *user, int menu_id, const char *activation_token);
 
 WfSni *wf_sni_new(GDBusConnection *conn, WfSniTrayFn on_tray,
                   WfSniActivateFn on_activate, WfSniMenuFn on_menu, void *user);

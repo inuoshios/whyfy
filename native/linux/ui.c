@@ -18,6 +18,9 @@
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +59,7 @@ typedef struct {
     gboolean syncing;
     gboolean keyboard_nav;
     guint fallback_timer;
+    gint64 last_auto_hide_us;
     gboolean fallback_auto_opened;
     gboolean window_user_used;
 } WfUi;
@@ -339,7 +343,33 @@ static void cancel_fallback_timer(WfUi *ui) {
     }
 }
 
-static void show_popover(WfUi *ui, int x, int y, gboolean from_tray) {
+#ifdef WF_UI_DEBUG_HOOKS
+static char *g_test_last_token = NULL;
+#endif
+
+static void apply_activation_token(const char *token) {
+    if (token == NULL || token[0] == '\0') {
+        return;
+    }
+#ifdef WF_UI_DEBUG_HOOKS
+    g_free(g_test_last_token);
+    g_test_last_token = g_strdup(token);
+#endif
+    GdkDisplay *display = gdk_display_get_default();
+    if (display == NULL) {
+        return;
+    }
+#ifdef GDK_WINDOWING_WAYLAND
+    if (GDK_IS_WAYLAND_DISPLAY(display)) {
+        gdk_wayland_display_set_startup_notification_id(display, token);
+    }
+#else
+    (void)display;
+#endif
+}
+
+static void show_popover(WfUi *ui, int x, int y, gboolean from_tray,
+                         const char *activation_token) {
     if (!ui->initialized || !ui->has_model) {
         if (from_tray) {
             ui->pending_show_from_tray = TRUE;
@@ -362,6 +392,7 @@ static void show_popover(WfUi *ui, int x, int y, gboolean from_tray) {
     int px = from_tray ? x : ui->anchor_x;
     int py = from_tray ? y : ui->anchor_y;
     place_window(ui, px, py, have_coords);
+    apply_activation_token(activation_token);
     gtk_widget_show(ui->window);
     gtk_window_present(GTK_WINDOW(ui->window));
     gtk_widget_queue_draw(ui->canvas);
@@ -377,7 +408,7 @@ static void activation_show(void) {
     g_ui->fallback_auto_opened = FALSE;
     g_ui->window_user_used = TRUE;
     if (!gtk_widget_get_visible(g_ui->window)) {
-        show_popover(g_ui, 0, 0, FALSE);
+        show_popover(g_ui, 0, 0, FALSE, NULL);
     } else {
         gtk_window_present(GTK_WINDOW(g_ui->window));
         gtk_widget_queue_draw(g_ui->canvas);
@@ -389,6 +420,7 @@ static gboolean hide_timer_cb(gpointer data) {
     WfUi *ui = data;
     ui->hide_timer = 0;
     if (ui->initialized && ui->tray_available && !ui->no_tray_mode) {
+        ui->last_auto_hide_us = g_get_monotonic_time();
         hide_popover(ui);
         g_pump_wake = TRUE;
     }
@@ -405,7 +437,7 @@ static gboolean fallback_timer_cb(gpointer data) {
         !gtk_widget_get_visible(ui->window)) {
         ui->fallback_auto_opened = TRUE;
         ui->window_user_used = FALSE;
-        show_popover(ui, 0, 0, FALSE);
+        show_popover(ui, 0, 0, FALSE, NULL);
     }
     return G_SOURCE_REMOVE;
 }
@@ -458,7 +490,8 @@ static void on_tray_available(void *user, gboolean available) {
     g_pump_wake = TRUE;
 }
 
-static void ui_toggle_from_tray(WfUi *ui, int x, int y, gboolean from_tray) {
+static void ui_toggle_from_tray(WfUi *ui, int x, int y, gboolean from_tray,
+                                const char *activation_token) {
     if (!ui->initialized) {
         return;
     }
@@ -473,48 +506,61 @@ static void ui_toggle_from_tray(WfUi *ui, int x, int y, gboolean from_tray) {
     if (gtk_widget_get_visible(ui->window)) {
         hide_popover(ui);
     } else {
+        gint64 now = g_get_monotonic_time();
+        if (ui->last_auto_hide_us != 0 &&
+            now - ui->last_auto_hide_us < 400000) {
+            /* Focus-out auto-hid the popover because this tray/menu click
+             * moved focus away; treat the click as closing, not reopening. */
+            ui->last_auto_hide_us = 0;
+            return;
+        }
+        ui->last_auto_hide_us = 0;
         ui->fallback_auto_opened = FALSE;
         ui->window_user_used = TRUE;
-        show_popover(ui, x, y, from_tray);
+        show_popover(ui, x, y, from_tray, activation_token);
     }
 }
 
-static void ui_present_from_tray(WfUi *ui, int x, int y, gboolean from_tray) {
+static void ui_present_from_tray(WfUi *ui, int x, int y, gboolean from_tray,
+                                 const char *activation_token) {
     if (!ui->initialized) {
         return;
     }
     cancel_fallback_timer(ui);
     cancel_hide_timer(ui);
     if (!gtk_widget_get_visible(ui->window)) {
+        ui->last_auto_hide_us = 0;
         ui->fallback_auto_opened = FALSE;
         ui->window_user_used = TRUE;
-        show_popover(ui, x, y, from_tray);
+        show_popover(ui, x, y, from_tray, activation_token);
     } else {
+        apply_activation_token(activation_token);
         gtk_window_present(GTK_WINDOW(ui->window));
     }
 }
 
-static void on_sni_activate(void *user, WfSniClickKind kind, int x, int y) {
+static void on_sni_activate(void *user, WfSniClickKind kind, int x, int y,
+                            const char *activation_token) {
     WfUi *ui = user;
     if (ui == NULL) {
         return;
     }
     g_pump_wake = TRUE;
     if (kind == WF_SNI_CLICK_ACTIVATE) {
-        ui_toggle_from_tray(ui, x, y, TRUE);
+        ui_toggle_from_tray(ui, x, y, TRUE, activation_token);
     } else {
-        ui_present_from_tray(ui, x, y, TRUE);
+        ui_present_from_tray(ui, x, y, TRUE, activation_token);
     }
 }
 
-static void on_sni_menu(void *user, int menu_id) {
+static void on_sni_menu(void *user, int menu_id, const char *activation_token) {
     WfUi *ui = user;
     if (ui == NULL || !ui->initialized) {
         return;
     }
     switch (menu_id) {
         case WF_SNI_MENU_OPEN:
-            ui_toggle_from_tray(ui, 0, 0, FALSE);
+            ui_toggle_from_tray(ui, 0, 0, FALSE, activation_token);
             break;
         case WF_SNI_MENU_SCAN:
             ui->clicks |= WF_CLICK_SCAN;
@@ -630,13 +676,13 @@ static void apply_model(WfUi *ui, WfUiModel *incoming) {
     if (g_activation_pending) {
         g_activation_pending = FALSE;
         cancel_hide_timer(ui);
-        show_popover(ui, 0, 0, FALSE);
+        show_popover(ui, 0, 0, FALSE, NULL);
     }
     if (ui->pending_show_from_tray) {
         ui->pending_show_from_tray = FALSE;
         ui->fallback_auto_opened = FALSE;
         ui->window_user_used = TRUE;
-        show_popover(ui, ui->pending_x, ui->pending_y, TRUE);
+        show_popover(ui, ui->pending_x, ui->pending_y, TRUE, NULL);
     } else if (ui->tray_known && !ui->tray_available) {
         ui->no_tray_mode = TRUE;
         if (!gtk_widget_get_visible(ui->window)) {
@@ -1318,6 +1364,22 @@ void wf_ui_test_set_tray_grace_ms(int ms) {
 
 int wf_ui_test_tray_grace_ms(void) {
     return g_tray_grace_ms;
+}
+
+const char *wf_ui_test_last_activation_token(void) {
+    return g_test_last_token;
+}
+
+int wf_ui_test_is_wayland(void) {
+    GdkDisplay *display = gdk_display_get_default();
+    if (display == NULL) {
+        return 0;
+    }
+#ifdef GDK_WINDOWING_WAYLAND
+    return GDK_IS_WAYLAND_DISPLAY(display) ? 1 : 0;
+#else
+    return 0;
+#endif
 }
 
 int wf_ui_test_model_spark(void) {

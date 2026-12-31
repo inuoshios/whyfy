@@ -898,7 +898,14 @@ static void test_behavior(void) {
     CHECK(title != NULL && strcmp(title, "∞") == 0, "initial tray title is '%s'",
           title != NULL ? title : "(null)");
     g_free(title);
-
+    {
+        GError *tok_err = NULL;
+        GVariant *tok = fake_item_call(&fw, "ProvideXdgActivationToken",
+                                       g_variant_new("(s)", "test-token"), &tok_err);
+        CHECK(tok != NULL && tok_err == NULL, "ProvideXdgActivationToken accepted");
+        if (tok != NULL) g_variant_unref(tok);
+        if (tok_err != NULL) g_error_free(tok_err);
+    }
 
     update_fixture("live.json");
     pump_for_ms(50);
@@ -915,6 +922,9 @@ static void test_behavior(void) {
 
     tray_activate(&fw, 1000, 12);
     CHECK(wf_ui_is_open() == 1, "Activate opens the popover");
+    CHECK(wf_ui_test_last_activation_token() != NULL &&
+              strcmp(wf_ui_test_last_activation_token(), "test-token") == 0,
+          "activation token reaches present path");
     pump_for_ms(80);
     GtkWidget *window = wf_ui_test_window();
     CHECK(gtk_widget_get_visible(window), "GTK window is visible");
@@ -1036,7 +1046,14 @@ static void test_behavior(void) {
     CHECK(wf_ui_is_open() == 1, "focus-out waits briefly before hiding");
     pump_for_ms(200);
     CHECK(wf_ui_is_open() == 0, "focus-out hides the popover");
+    /* A tray click right after the focus-out hide is the click that moved
+     * focus away, so it must not reopen the popover. */
     tray_activate(&fw, 1000, 12);
+    pump_for_ms(40);
+    CHECK(wf_ui_is_open() == 0, "tray click right after focus-out hide stays closed");
+    pump_for_ms(420);
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 1, "tray click opens again after the suppression window");
     refocus_popover();
     synth_focus_out(window);
     pump_for_ms(20);
@@ -1591,6 +1608,36 @@ static void test_menu(void) {
     tray_activate(&fw, 1000, 12);
     CHECK(wf_ui_is_open() == 0, "Activate toggles it closed again");
 
+    /* Unfocused popover closes from tray icon, menu and focused Escape. */
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "menu opens unfocused popover");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "menu-open popover is visible (unfocused)");
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 0, "unfocused popover closes from the tray icon");
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 1, "tray opens popover again");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "menu closes unfocused popover");
+    pump_for_ms(60);
+    CHECK(wf_ui_is_open() == 0, "unfocused popover closes from the menu");
+    {
+        GError *tok_err = NULL;
+        GVariant *tok = fake_item_call(&fw, "ProvideXdgActivationToken",
+                                       g_variant_new("(s)", "menu-token"), &tok_err);
+        CHECK(tok != NULL && tok_err == NULL, "ProvideXdgActivationToken before menu Open");
+        if (tok != NULL) g_variant_unref(tok);
+        if (tok_err != NULL) g_error_free(tok_err);
+    }
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "menu Open with activation token");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "tokenized menu Open opens the popover");
+    CHECK(wf_ui_test_last_activation_token() != NULL &&
+              strcmp(wf_ui_test_last_activation_token(), "menu-token") == 0,
+          "menu activation token reaches present path");
+    /* Escape once focused closes it. */
+    focus_window(wf_ui_test_window());
+    synth_key(wf_ui_test_window(), GDK_KEY_Escape);
+    pump_for_ms(40);
+    CHECK(wf_ui_is_open() == 0, "Escape closes the focused popover");
     CHECK(g_failures == 0, "menu suite has no failures");
 }
 
@@ -1841,6 +1888,39 @@ static void test_fuzz(void) {
     CHECK(g_failures == 0, "fuzz suite has no failures");
 }
 
+static void test_wayland(void) {
+    FakeWatcher fw;
+    CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for Wayland test");
+    wf_app_init();
+    wf_ui_init();
+    CHECK(wf_ui_test_is_wayland() == 1, "harness is running on a Wayland display");
+    update_fixture("live.json");
+    CHECK(wait_tray_state(2, 3000), "tray registered on Wayland");
+    GError *error = NULL;
+    GVariant *tok = fake_item_call(&fw, "ProvideXdgActivationToken",
+                                   g_variant_new("(s)", "wayland-activation-token"),
+                                   &error);
+    CHECK(tok != NULL && error == NULL, "ProvideXdgActivationToken on Wayland");
+    if (tok != NULL) g_variant_unref(tok);
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    tray_activate(&fw, 0, 0);
+    pump_for_ms(200);
+    CHECK(wf_ui_is_open() == 1, "Wayland popover opens after token + Activate");
+    CHECK(wf_ui_test_last_activation_token() != NULL &&
+              strcmp(wf_ui_test_last_activation_token(), "wayland-activation-token") == 0,
+          "Wayland activation token reaches present path");
+    tray_activate(&fw, 0, 0);
+    pump_for_ms(120);
+    CHECK(wf_ui_is_open() == 0, "Wayland popover closes from tray icon");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "Wayland menu Open");
+    pump_for_ms(200);
+    CHECK(wf_ui_is_open() == 1, "Wayland popover opens from menu");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "Wayland menu close");
+    pump_for_ms(120);
+    CHECK(wf_ui_is_open() == 0, "Wayland popover closes from menu");
+    CHECK(g_failures == 0, "Wayland suite has no failures");
+}
+
 static void test_app_init_no_display(void) {
     wf_app_init();
     fprintf(stderr, "FAIL: wf_app_init should not succeed without a display\n");
@@ -1897,6 +1977,8 @@ int main(int argc, char **argv) {
         test_idle();
     } else if (strcmp(mode, "menu") == 0) {
         test_menu();
+    } else if (strcmp(mode, "wayland") == 0) {
+        test_wayland();
     } else if (strcmp(mode, "grace") == 0) {
         test_grace();
     } else if (strcmp(mode, "retry") == 0) {
