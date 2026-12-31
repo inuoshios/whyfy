@@ -606,37 +606,43 @@ static int decode_xml_text(const wchar_t *s, const wchar_t *e, wchar_t *out, siz
     return (int)n;
 }
 
-/* Extract the SSID bytes and BSS type from a WLAN profile XML string. */
-static int parse_profile_ssid(const wchar_t *xml, uint8_t *out, size_t *out_len,
-                              DOT11_BSS_TYPE *bss_type) {
-    if (xml == NULL) {
-        return 0;
-    }
-    const wchar_t *end = xml + wcslen(xml);
-    const wchar_t *cfg_s = NULL, *cfg_e = NULL;
-    if (!element_content(xml, end, L"SSIDConfig", &cfg_s, &cfg_e)) {
-        return 0;
-    }
-    const wchar_t *ssid_s = NULL, *ssid_e = NULL;
-    if (!element_content(cfg_s, cfg_e, L"SSID", &ssid_s, &ssid_e)) {
-        return 0;
-    }
-    DOT11_BSS_TYPE type = dot11_BSS_type_infrastructure;
-    const wchar_t *ct_s = NULL, *ct_e = NULL;
-    if (element_content(xml, end, L"connectionType", &ct_s, &ct_e)) {
-        while (ct_s < ct_e && is_ws(*ct_s)) {
-            ++ct_s;
+/* Iterate sibling elements named `name` inside [start, end). */
+static int next_element_content(const wchar_t *start, const wchar_t *end, const wchar_t *name,
+                                const wchar_t **content_start, const wchar_t **content_end,
+                                const wchar_t **after) {
+    const wchar_t *p = start;
+    while (p < end) {
+        const wchar_t *open = find_tag_open(p, end, name);
+        if (open == NULL) {
+            return 0;
         }
-        while (ct_e > ct_s && is_ws(ct_e[-1])) {
-            --ct_e;
+        const wchar_t *gt = wmemchr(open, L'>', (size_t)(end - open));
+        if (gt == NULL) {
+            return 0;
         }
-        if ((size_t)(ct_e - ct_s) == 4 && wmemcmp(ct_s, L"IBSS", 4) == 0) {
-            type = dot11_BSS_type_independent;
+        if (gt > open && gt[-1] == L'/') {
+            p = gt + 1;
+            continue;
         }
+        const wchar_t *close = find_tag_close(gt + 1, end, name);
+        if (close == NULL) {
+            return 0;
+        }
+        const wchar_t *close_gt = wmemchr(close, L'>', (size_t)(end - close));
+        if (close_gt == NULL) {
+            return 0;
+        }
+        *content_start = gt + 1;
+        *content_end = close;
+        *after = close_gt + 1;
+        return 1;
     }
-    if (bss_type != NULL) {
-        *bss_type = type;
-    }
+    return 0;
+}
+
+/* Extract one SSID element's bytes (hex first, then name). Max 32 bytes. */
+static int parse_ssid_element(const wchar_t *ssid_s, const wchar_t *ssid_e,
+                              uint8_t *out, size_t *out_len) {
     const wchar_t *hex_s = NULL, *hex_e = NULL;
     if (element_content(ssid_s, ssid_e, L"hex", &hex_s, &hex_e)) {
         while (hex_s < hex_e && is_ws(*hex_s)) {
@@ -674,7 +680,8 @@ static int parse_profile_ssid(const wchar_t *xml, uint8_t *out, size_t *out_len,
         char utf8[WF_SSID_CAP];
         int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, wlen, utf8,
                                     (int)sizeof(utf8), NULL, NULL);
-        if (n <= 0 || n >= (int)WF_SSID_CAP) {
+        /* Windows SSIDs are at most 32 bytes, including name-only profiles. */
+        if (n <= 0 || n > 32) {
             return 0;
         }
         memcpy(out, utf8, (size_t)n);
@@ -682,6 +689,48 @@ static int parse_profile_ssid(const wchar_t *xml, uint8_t *out, size_t *out_len,
         return 1;
     }
     return 0;
+}
+
+static DOT11_BSS_TYPE parse_profile_connection_type(const wchar_t *xml, const wchar_t *end) {
+    DOT11_BSS_TYPE type = dot11_BSS_type_infrastructure;
+    const wchar_t *ct_s = NULL, *ct_e = NULL;
+    if (element_content(xml, end, L"connectionType", &ct_s, &ct_e)) {
+        while (ct_s < ct_e && is_ws(*ct_s)) {
+            ++ct_s;
+        }
+        while (ct_e > ct_s && is_ws(ct_e[-1])) {
+            --ct_e;
+        }
+        if ((size_t)(ct_e - ct_s) == 4 && wmemcmp(ct_s, L"IBSS", 4) == 0) {
+            type = dot11_BSS_type_independent;
+        }
+    }
+    return type;
+}
+
+/* Visit every usable SSID in every SSIDConfig element of a profile.
+ * SSIDPrefix entries are intentionally not supported. */
+static void parse_profile_ssids(const wchar_t *xml, const wchar_t *end,
+                                int (*cb)(void *ctx, const uint8_t *ssid, size_t len),
+                                void *cbctx) {
+    const wchar_t *cfg_cursor = xml;
+    const wchar_t *cfg_s = NULL, *cfg_e = NULL, *cfg_after = NULL;
+    while (next_element_content(cfg_cursor, end, L"SSIDConfig", &cfg_s, &cfg_e, &cfg_after)) {
+        const wchar_t *ssid_cursor = cfg_s;
+        const wchar_t *ssid_s = NULL, *ssid_e = NULL, *ssid_after = NULL;
+        while (next_element_content(ssid_cursor, cfg_e, L"SSID", &ssid_s, &ssid_e,
+                                    &ssid_after)) {
+            uint8_t ssid[WF_SSID_CAP];
+            size_t len = 0;
+            if (parse_ssid_element(ssid_s, ssid_e, ssid, &len) && ssid_usable(ssid, len)) {
+                if (cb(cbctx, ssid, len) != 0) {
+                    return;
+                }
+            }
+            ssid_cursor = ssid_after;
+        }
+        cfg_cursor = cfg_after;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1693,6 +1742,23 @@ static int add_saved_name(SavedName **names, size_t *count, size_t *cap,
 typedef int (*ProfileVisitor)(void *ctx, const uint8_t *ssid, uint32_t len,
                               const wchar_t *profile_name, DOT11_BSS_TYPE bss_type);
 
+typedef struct {
+    ProfileVisitor visitor;
+    void *ctx;
+    const wchar_t *profile_name;
+    DOT11_BSS_TYPE bss_type;
+    int stop;
+} VisitDispatch;
+
+static int visit_ssid_dispatch(void *vctx, const uint8_t *ssid, size_t len) {
+    VisitDispatch *d = (VisitDispatch *)vctx;
+    if (d->visitor(d->ctx, ssid, (uint32_t)len, d->profile_name, d->bss_type) != 0) {
+        d->stop = 1;
+        return 1;
+    }
+    return 0;
+}
+
 static int visit_profiles_on_interface(const WfWlanOps *ops, HANDLE handle, const GUID *guid,
                                        ProfileVisitor visitor, void *visitor_ctx,
                                        int *list_ok_out) {
@@ -1733,14 +1799,16 @@ static int visit_profiles_on_interface(const WfWlanOps *ops, HANDLE handle, cons
             }
             continue;
         }
-        uint8_t ssid[WF_SSID_CAP];
-        size_t ssid_len = 0;
-        DOT11_BSS_TYPE bss_type = dot11_BSS_type_infrastructure;
-        if (parse_profile_ssid(xml, ssid, &ssid_len, &bss_type) &&
-            ssid_usable(ssid, ssid_len)) {
-            if (visitor(visitor_ctx, ssid, (uint32_t)ssid_len, profile_name, bss_type) != 0) {
-                stop = 1;
-            }
+        const wchar_t *xml_end = xml + wcslen(xml);
+        VisitDispatch dispatch;
+        dispatch.visitor = visitor;
+        dispatch.ctx = visitor_ctx;
+        dispatch.profile_name = profile_name;
+        dispatch.bss_type = parse_profile_connection_type(xml, xml_end);
+        dispatch.stop = 0;
+        parse_profile_ssids(xml, xml_end, visit_ssid_dispatch, &dispatch);
+        if (dispatch.stop) {
+            stop = 1;
         }
         ops->free_memory(xml);
     }

@@ -798,6 +798,28 @@ static void make_profile_xml_name(wchar_t *out, size_t cap, const wchar_t *raw_x
     out[cap - 1] = L'\0';
 }
 
+static void make_profile_xml_multi(wchar_t *out, size_t cap,
+                                   const uint8_t *a, size_t alen,
+                                   const uint8_t *b, size_t blen,
+                                   const uint8_t *c, size_t clen) {
+    wchar_t ha[80], hb[80], hc[80];
+    ssid_hex(a, alen, ha, 80);
+    ssid_hex(b, blen, hb, 80);
+    ssid_hex(c, clen, hc, 80);
+    _snwprintf(out, cap,
+               L"<WLANProfile><SSIDConfig>"
+               L"<SSID><hex>%ls</hex></SSID>"
+               L"<SSID><hex>%ls</hex></SSID>"
+               L"</SSIDConfig>"
+               L"<SSIDConfig>"
+               L"<SSID><hex>%ls</hex></SSID>"
+               L"<SSIDPrefix><hex>505245464958</hex></SSIDPrefix>"
+               L"</SSIDConfig>"
+               L"<MSM><connectionType>ESS</connectionType></MSM></WLANProfile>",
+               ha, hb, hc);
+    out[cap - 1] = L'\0';
+}
+
 static void make_rsn_ie_psk(uint8_t *ie, size_t *len) {
     static const uint8_t v[] = {
         48, 18, 1, 0, 0x00, 0x0F, 0xAC, 0x04, 1, 0, 0x00, 0x0F, 0xAC, 0x04,
@@ -1429,6 +1451,78 @@ static void test_preferred_networks_and_profiles(void) {
     fake.open_error = ERROR_SERVICE_NOT_ACTIVE;
     CHECK(wf_preferred_refresh() < 0);
     CHECK_I(wf_preferred_count(), 0);
+}
+
+static void test_profiles_multiple_ssids_and_name_length(void) {
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_connected, 1, L"Wi-Fi");
+    wchar_t xml[FAKE_XML_CHARS];
+    const uint8_t one[] = "MultiOne";
+    const uint8_t two[] = "MultiTwo";
+    const uint8_t three[] = "MultiThree";
+    make_profile_xml_multi(xml, FAKE_XML_CHARS, one, sizeof(one) - 1, two,
+                           sizeof(two) - 1, three, sizeof(three) - 1);
+    fake_add_profile(0, L"Multi Profile", xml, ERROR_SUCCESS);
+    CHECK_I(wf_preferred_refresh(), 3);
+    CHECK_I(wf_preferred_count(), 3);
+    uint8_t buf[WF_NAME_CAP];
+    uint64_t len = 0;
+    CHECK_I(wf_preferred_at(0, buf, sizeof(buf), &len), 0);
+    CHECK(len == sizeof(one) - 1 && memcmp(buf, one, len) == 0);
+    CHECK_I(wf_preferred_at(1, buf, sizeof(buf), &len), 0);
+    CHECK(len == sizeof(two) - 1 && memcmp(buf, two, len) == 0);
+    CHECK_I(wf_preferred_at(2, buf, sizeof(buf), &len), 0);
+    CHECK(len == sizeof(three) - 1 && memcmp(buf, three, len) == 0);
+
+    /* Every SSID in every SSIDConfig can be joined through the same profile. */
+    const uint8_t *targets[3] = {one, two, three};
+    const size_t target_lens[3] = {sizeof(one) - 1, sizeof(two) - 1, sizeof(three) - 1};
+    for (int i = 0; i < 3; ++i) {
+        reset_all();
+        wf_wifi_test_set_timeouts(500, 1500, 10, 1000);
+        fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+        make_profile_xml_multi(xml, FAKE_XML_CHARS, one, sizeof(one) - 1, two,
+                               sizeof(two) - 1, three, sizeof(three) - 1);
+        fake_add_profile(0, L"Multi Profile", xml, ERROR_SUCCESS);
+        fake_add_bss(targets[i], target_lens[i], -50, dot11_phy_type_ht, 0);
+        fake.scan_mode = FAKE_SCAN_COMPLETE;
+        fake.connect_mode = FAKE_CONNECT_OK;
+        uint64_t h = wf_join_start(targets[i], target_lens[i]);
+        CHECK(h != 0);
+        CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+        CHECK(wcscmp(fake.last_connect_profile, L"Multi Profile") == 0);
+        CHECK(fake.last_connect_ssid_len == target_lens[i] &&
+              memcmp(fake.last_connect_ssid, targets[i], target_lens[i]) == 0);
+        wf_join_release(h);
+    }
+
+    /* Name-only profiles are limited to 32 UTF-8 bytes (not 32 characters). */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_connected, 1, L"Wi-Fi");
+    wchar_t long_name[32];
+    for (int i = 0; i < 17; ++i) {
+        long_name[i] = (wchar_t)0x00E9;
+    }
+    long_name[17] = L'\0';
+    make_profile_xml_name(xml, FAKE_XML_CHARS, long_name);
+    fake_add_profile(0, L"NameTooLong", xml, ERROR_SUCCESS);
+    CHECK_I(wf_preferred_refresh(), 0);
+    CHECK_I(wf_preferred_count(), 0);
+
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_connected, 1, L"Wi-Fi");
+    for (int i = 0; i < 16; ++i) {
+        long_name[i] = (wchar_t)0x00E9;
+    }
+    long_name[16] = L'\0';
+    make_profile_xml_name(xml, FAKE_XML_CHARS, long_name);
+    fake_add_profile(0, L"NameExactly32", xml, ERROR_SUCCESS);
+    CHECK_I(wf_preferred_refresh(), 1);
+    CHECK_I(wf_preferred_at(0, buf, sizeof(buf), &len), 0);
+    CHECK_I(len, 32);
+    for (int i = 0; i < 16; ++i) {
+        CHECK(buf[i * 2] == 0xC3 && buf[i * 2 + 1] == 0xA9);
+    }
 }
 
 static void prepare_join_ok(const uint8_t *ssid, size_t len, int ibss) {
@@ -2066,6 +2160,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_current_security_mapping);
     RUN_TEST(test_location_consent_flow);
     RUN_TEST(test_preferred_networks_and_profiles);
+    RUN_TEST(test_profiles_multiple_ssids_and_name_length);
     RUN_TEST(test_join_profile_matching_success);
     RUN_TEST(test_join_failures_and_limits);
     RUN_TEST(test_duplicates_and_stress);
