@@ -131,8 +131,13 @@ PHY_B="$(basename "$(readlink -f "/sys/class/net/${AP_B}/phy80211")")"
 RX_A="/sys/kernel/debug/ieee80211/${PHY_A}/hwsim/rx_rssi"
 RX_B="/sys/kernel/debug/ieee80211/${PHY_B}/hwsim/rx_rssi"
 if [ -w "$RX_A" ] && [ -w "$RX_B" ]; then
-    echo -70 > "$RX_A"
-    echo -95 > "$RX_B"
+    # hwsim's debugfs parser reads an unsigned 64-bit value and casts to int.
+    python3 - "$RX_A" -70 "$RX_B" -95 <<'PY'
+import sys
+for path, value in zip(sys.argv[1::2], sys.argv[2::2]):
+    with open(path, "w", encoding="ascii") as f:
+        f.write(str(int(value) % (1 << 64)))
+PY
     echo "hwsim rx_rssi: A=-70 B=-95 ($RX_A, $RX_B)"
 else
     echo "FAIL: hwsim rx_rssi debugfs not writable ($RX_A, $RX_B)" >&2
