@@ -976,6 +976,114 @@ test "removing and plugging in an adapter updates state without a restart" {
     }
 }
 
+test "a manual scan finishing after Wi-Fi becomes unavailable notes unavailable" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        for os in [std.os.Os.Linux, std.os.Os.Windows] {
+            FakePlatformControl.set_power(1i32)
+            FakePlatformControl.set_iface("wlan0")
+            FakePlatformControl.set_scan(1i32, 0u64, vec_entries([]))
+            let r = test_runtime(os)
+            r.update_location(1_000u64)
+            r.sync_wifi(1_000u64)
+            r.handle_clicks(whyfy.platform.CLICK_SCAN, 1_000u64)
+            r.schedule(1_000u64)
+            let starts = FakePlatformControl.scan_starts()
+
+            FakePlatformControl.set_power(-1i32)
+            FakePlatformControl.set_iface("")
+            r.sync_wifi(2_000u64)
+            r.poll_job(2_000u64)
+            assert FakePlatformControl.scan_starts() == starts
+            assert r.build_ui_model(2_000u64).notice == "Wi-Fi unavailable"
+        }
+    }
+}
+
+test "a manual reconnect finishing after Wi-Fi becomes unavailable notes unavailable" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        for os in [std.os.Os.Linux, std.os.Os.Windows] {
+            FakePlatformControl.set_power(1i32)
+            FakePlatformControl.set_iface("wlan0")
+            FakePlatformControl.set_scan(1i32, 0u64, vec_entries([]))
+            let r = test_runtime(os)
+            r.update_location(1_000u64)
+            r.sync_wifi(1_000u64)
+            r.handle_clicks(whyfy.platform.CLICK_RECONNECT, 1_000u64)
+            r.schedule(1_000u64)
+            let starts = FakePlatformControl.scan_starts()
+
+            FakePlatformControl.set_power(-1i32)
+            FakePlatformControl.set_iface("")
+            r.sync_wifi(2_000u64)
+            r.poll_job(2_000u64)
+            assert FakePlatformControl.scan_starts() == starts
+            assert FakePlatformControl.join_starts() == 0u64
+            assert r.build_ui_model(2_000u64).notice == "Wi-Fi unavailable"
+        }
+    }
+}
+
+test "a waiting manual click rejected after power becomes unavailable notes unavailable" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        for os in [std.os.Os.Linux, std.os.Os.Windows] {
+            FakePlatformControl.set_power(1i32)
+            FakePlatformControl.set_iface("wlan0")
+            FakePlatformControl.set_scan(1i32, 0u64, vec_entries([]))
+            let r = test_runtime(os)
+            r.update_location(1_000u64)
+            r.sync_wifi(1_000u64)
+            let starts = FakePlatformControl.scan_starts()
+            r.handle_clicks(whyfy.platform.CLICK_SCAN, 1_500u64)
+            assert r.build_ui_model(1_500u64).notice == "Scanning…"
+
+            FakePlatformControl.set_power(-1i32)
+            FakePlatformControl.set_iface("")
+            r.sync_wifi(2_000u64)
+            r.schedule(2_000u64)
+            assert FakePlatformControl.scan_starts() == starts
+            assert r.build_ui_model(2_000u64).notice == "Wi-Fi unavailable"
+            r.schedule(2_100u64)
+            assert FakePlatformControl.scan_starts() == starts
+            assert r.build_ui_model(2_100u64).notice == "Wi-Fi unavailable"
+        }
+    }
+}
+
+test "macOS logs no Wi-Fi interface found once over repeated power checks" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
+        FakePlatformControl.set_power(-1i32)
+        FakePlatformControl.set_iface("en0")
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        let r = test_runtime(.MacOs)
+        r.update_location(1_000u64)
+        assert FakePlatformControl.log_contains("watching Wi-Fi on en0")
+        r.sync_wifi(1_000u64)
+        r.sync_wifi(2_000u64)
+        r.sync_wifi(3_000u64)
+        assert r.build_ui_model(3_000u64).ssid == "Wi-Fi is off"
+        let count: u64 = 0u64
+        let i: u64 = 0u64
+        while i < FakePlatformControl.log_count() {
+            if FakePlatformControl.log_line(i) == "no Wi-Fi interface found" {
+                count += 1u64
+            }
+            i += 1u64
+        }
+        assert count == 1u64
+    }
+}
+
 test "clicks during startup show an honest notice instead of being ignored" {
     provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/whyfy")?
