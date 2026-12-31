@@ -44,12 +44,6 @@ pub struct SavedPlan {
 }
 
 @derive(Copy, Eq)
-pub enum StartingAuto {
-    On,
-    Off,
-}
-
-@derive(Copy, Eq)
 enum JoinPurpose {
     AutoUpgrade,
     AutoReconnect,
@@ -393,10 +387,22 @@ pub fn saved_refresh_due(
 
 /// Starting card for Linux and Windows, built only from existing UiModel
 /// fields. It uses "live" mode because the permission view always draws the
-/// hardcoded "PERMISSION NEEDED" heading in all three native popovers.
-pub fn starting_ui_model(login_on: bool, notice: str, auto_state: StartingAuto) -> whyfy.protocol.UiModel {
-    let auto_on = auto_state == StartingAuto.On
-    let auto_caption = if auto_on { "On · starting" } else { "Off · monitoring only" }
+/// hardcoded "PERMISSION NEEDED" heading in all three native popovers. The
+/// placeholder row replaces the false empty-list text, and Auto switch shows
+/// paused because clicks are ignored until startup finishes.
+pub fn starting_ui_model(login_on: bool, notice: str) -> whyfy.protocol.UiModel {
+    let rows: Vec<whyfy.protocol.UiRow> = Vec.new<whyfy.protocol.UiRow>()
+    rows.push(whyfy.protocol.UiRow {
+        ssid: "Loading saved networks…",
+        sub: "Starting up",
+        badge: "",
+        rssi: "—",
+        rssi_unit: "",
+        bars: 0i64,
+        tone: "normal",
+        current: false,
+        best: false,
+    })
     whyfy.protocol.UiModel {
         mode: "live",
         menu_title: "∞ ?",
@@ -408,10 +414,10 @@ pub fn starting_ui_model(login_on: bool, notice: str, auto_state: StartingAuto) 
         rssi_unit: "",
         mood: "weak",
         spark: Vec.new<i64>(),
-        auto_on: auto_on,
-        auto_caption: auto_caption,
+        auto_on: false,
+        auto_caption: "Paused until startup finishes",
         nearby_chip: "",
-        rows: Vec.new<whyfy.protocol.UiRow>(),
+        rows: rows,
         login_on: login_on,
         permission_title: "",
         permission_body: "",
@@ -1230,13 +1236,15 @@ fn Runtime.toggle_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
 
 fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.platform.Sys } {
     if (clicks & whyfy.platform.CLICK_AUTO) != 0u32 {
-        r.auto_on = !r.auto_on
-        r.monitor.clear_candidate()
-        if r.auto_on {
-            r.next_scan_ms = now
-            r.log("auto switch turned on")
-        } else {
-            r.log("auto switch turned off")
+        if !location_starting(std.os.target(), r.loc, now, r.start_ms) {
+            r.auto_on = !r.auto_on
+            r.monitor.clear_candidate()
+            if r.auto_on {
+                r.next_scan_ms = now
+                r.log("auto switch turned on")
+            } else {
+                r.log("auto switch turned off")
+            }
         }
     }
     if (clicks & whyfy.platform.CLICK_SCAN) != 0u32 {
@@ -1322,8 +1330,7 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     let login_on = r.login_status == whyfy.platform.LOGIN_ENABLED || r.login_status == whyfy.platform.LOGIN_REQUIRES_APPROVAL
     let notice = r.note_text.clone()
     if location_starting(std.os.target(), r.loc, now, r.start_ms) {
-        let auto_state = if r.auto_on { StartingAuto.On } else { StartingAuto.Off }
-        return starting_ui_model(login_on, notice, auto_state)
+        return starting_ui_model(login_on, notice)
     }
     if !r.is_authorized() {
         let denied = r.loc == whyfy.platform.LOCATION_DENIED || r.loc == whyfy.platform.LOCATION_RESTRICTED

@@ -138,7 +138,7 @@ test "saved refresh timer is read only on Linux and Windows after authorization"
 }
 
 test "starting popover model uses existing fields with starting text" {
-    let m = whyfy.app.starting_ui_model(true, "Config error", .On)
+    let m = whyfy.app.starting_ui_model(true, "Config error")
     assert m.mode == "live"
     assert m.menu_title == "∞ ?"
     assert m.chip == "Starting"
@@ -149,28 +149,40 @@ test "starting popover model uses existing fields with starting text" {
     assert m.rssi_unit == ""
     assert m.mood == "weak"
     assert m.spark.len() == 0u64
-    assert m.auto_on
-    assert m.auto_caption == "On · starting"
+    assert !m.auto_on
+    assert m.auto_caption == "Paused until startup finishes"
     assert m.nearby_chip == ""
-    assert m.rows.len() == 0u64
+    assert m.rows.len() == 1u64
+    assert m.rows[0].ssid == "Loading saved networks…"
+    assert m.rows[0].sub == "Starting up"
+    assert m.rows[0].badge == ""
+    assert m.rows[0].rssi == "—"
+    assert m.rows[0].rssi_unit == ""
+    assert m.rows[0].bars == 0i64
+    assert m.rows[0].tone == "normal"
+    assert !m.rows[0].current
+    assert !m.rows[0].best
     assert m.login_on
     assert m.permission_title == ""
     assert m.permission_body == ""
     assert m.permission_button == ""
     assert m.notice == "Config error"
 
-    let off = whyfy.app.starting_ui_model(false, "", .Off)
+    let off = whyfy.app.starting_ui_model(false, "")
     assert !off.auto_on
-    assert off.auto_caption == "Off · monitoring only"
     assert !off.login_on
     assert off.notice == ""
+    assert off.rows.len() == 1u64
 
     let encoded = std.json.encode(m)
     assert encoded.contains("\"mode\":\"live\"")
     assert encoded.contains("\"chip\":\"Starting\"")
     assert encoded.contains("\"ssid\":\"Starting…\"")
+    assert encoded.contains("\"ssid\":\"Loading saved networks…\"")
     let decoded = std.json.decode<whyfy.protocol.UiModel>(encoded)?
     assert decoded.mode == "live"
     assert decoded.chip == "Starting"
+    assert decoded.rows.len() == 1u64
+    assert !decoded.auto_on
     assert decoded.permission_button == ""
 }
