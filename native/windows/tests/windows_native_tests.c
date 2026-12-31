@@ -110,7 +110,11 @@ typedef enum {
     FAKE_CONNECT_DISCONNECTED,
     FAKE_CONNECT_RADIO_OFF,
     FAKE_CONNECT_OTHER_SSID,
-    FAKE_CONNECT_NOTIFY_COMPLETE_FAIL
+    FAKE_CONNECT_NOTIFY_COMPLETE_FAIL,
+    FAKE_CONNECT_OLD_DISCONNECT_DIFF_PROFILE,
+    FAKE_CONNECT_OLD_DISCONNECT_SAME_PROFILE,
+    FAKE_CONNECT_DISCONNECT_NO_IDS,
+    FAKE_CONNECT_DISCONNECT_BEFORE_START
 } FakeConnectMode;
 
 typedef struct {
@@ -153,6 +157,7 @@ typedef struct {
     volatile LONG connect_started;
     FakeConnectMode active_connect_mode;
     int connect_late_left;
+    volatile LONG pending_disconnect_notify;
 
     WLAN_NOTIFICATION_CALLBACK cb;
     PVOID cb_ctx;
@@ -476,6 +481,12 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
             *data = NULL;
             return ERROR_ACCESS_DENIED;
         }
+        if (InterlockedExchange(&fake.pending_disconnect_notify, 0)) {
+            fake_fire_connection_notify(wlan_notification_acm_disconnected, guid,
+                                        fake.last_connect_ssid, fake.last_connect_ssid_len,
+                                        fake.last_connect_profile, fake.connect_fail_reason);
+            return ERROR_INVALID_STATE;
+        }
         if (InterlockedCompareExchange(&fake.connect_started, 0, 0)) {
             if (fake.active_connect_mode == FAKE_CONNECT_LATE) {
                 if (fake.connect_late_left > 0) {
@@ -485,7 +496,11 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
                 /* Connected target is in fake.conn_* now. */
             } else if (fake.active_connect_mode != FAKE_CONNECT_OK &&
                        fake.active_connect_mode != FAKE_CONNECT_NOTIFY_OTHER_THEN_OK &&
-                       fake.active_connect_mode != FAKE_CONNECT_OTHER_SSID) {
+                       fake.active_connect_mode != FAKE_CONNECT_OTHER_SSID &&
+                       fake.active_connect_mode != FAKE_CONNECT_OLD_DISCONNECT_DIFF_PROFILE &&
+                       fake.active_connect_mode != FAKE_CONNECT_OLD_DISCONNECT_SAME_PROFILE &&
+                       fake.active_connect_mode != FAKE_CONNECT_DISCONNECT_NO_IDS &&
+                       fake.active_connect_mode != FAKE_CONNECT_DISCONNECT_BEFORE_START) {
                 return ERROR_INVALID_STATE;
             }
         }
@@ -778,13 +793,47 @@ static DWORD WINAPI fake_connect(HANDLE handle, const GUID *guid,
             break;
         case FAKE_CONNECT_NOTIFY_FAIL_PROFILE_ONLY:
             fake_fire_connection_notify(wlan_notification_acm_connection_attempt_fail, guid,
-                                        (const uint8_t *)"OtherNet", 8,
-                                        fake.last_connect_profile, fake.connect_fail_reason);
+                                        NULL, 0, fake.last_connect_profile,
+                                        fake.connect_fail_reason);
             break;
         case FAKE_CONNECT_DISCONNECTED:
+            /* Delivered on the first current_connection query after
+             * WlanConnect returned, when the target connection has started. */
+            InterlockedExchange(&fake.pending_disconnect_notify, 1);
+            break;
+        case FAKE_CONNECT_OLD_DISCONNECT_DIFF_PROFILE:
+            fake_fire_connection_notify(wlan_notification_acm_disconnected, guid,
+                                        (const uint8_t *)"OldNet", 6, L"OtherProfile", 0);
+            fake.conn_connected = 1;
+            fake_fire_connection_notify(wlan_notification_acm_connection_complete, guid,
+                                        fake.last_connect_ssid, fake.last_connect_ssid_len,
+                                        fake.last_connect_profile, 0);
+            break;
+        case FAKE_CONNECT_OLD_DISCONNECT_SAME_PROFILE:
+            fake_fire_connection_notify(wlan_notification_acm_disconnected, guid,
+                                        (const uint8_t *)"OldNet", 6,
+                                        fake.last_connect_profile, 0);
+            fake.conn_connected = 1;
+            fake_fire_connection_notify(wlan_notification_acm_connection_complete, guid,
+                                        fake.last_connect_ssid, fake.last_connect_ssid_len,
+                                        fake.last_connect_profile, 0);
+            break;
+        case FAKE_CONNECT_DISCONNECT_NO_IDS:
+            fake_fire_connection_notify(wlan_notification_acm_disconnected, guid, NULL, 0,
+                                        L"", 0);
+            fake.conn_connected = 1;
+            fake_fire_connection_notify(wlan_notification_acm_connection_complete, guid,
+                                        fake.last_connect_ssid, fake.last_connect_ssid_len,
+                                        fake.last_connect_profile, 0);
+            break;
+        case FAKE_CONNECT_DISCONNECT_BEFORE_START:
             fake_fire_connection_notify(wlan_notification_acm_disconnected, guid,
                                         fake.last_connect_ssid, fake.last_connect_ssid_len,
-                                        fake.last_connect_profile, fake.connect_fail_reason);
+                                        fake.last_connect_profile, 231);
+            fake.conn_connected = 1;
+            fake_fire_connection_notify(wlan_notification_acm_connection_complete, guid,
+                                        fake.last_connect_ssid, fake.last_connect_ssid_len,
+                                        fake.last_connect_profile, 0);
             break;
         case FAKE_CONNECT_RADIO_OFF:
             for (int i = 0; i < fake.iface_count; ++i) {
@@ -2104,7 +2153,7 @@ static void test_join_notifications_radio_and_link(void) {
     CHECK(GetTickCount64() - started < 500);
     wf_join_release(h);
 
-    /* Matching by profile name (even with another SSID) ends promptly. */
+    /* Matching by profile name when the event carries no SSID ends promptly. */
     prepare_join_ok(target, sizeof(target) - 1, 0);
     wf_wifi_test_set_timeouts(200, 2000, 10, 1000);
     fake.connect_mode = FAKE_CONNECT_NOTIFY_FAIL_PROFILE_ONLY;
@@ -2115,6 +2164,36 @@ static void test_join_notifications_radio_and_link(void) {
     CHECK_I(wait_join(h, 3000), WF_JOIN_ERR_NOT_CONNECTED);
     CHECK_I(wf_join_detail(h), 228);
     CHECK(GetTickCount64() - started < 500);
+    wf_join_release(h);
+
+    /* Old-network disconnects are ignored in all three shapes. */
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake.connect_mode = FAKE_CONNECT_OLD_DISCONNECT_DIFF_PROFILE;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    wf_join_release(h);
+
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake.connect_mode = FAKE_CONNECT_OLD_DISCONNECT_SAME_PROFILE;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    wf_join_release(h);
+
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake.connect_mode = FAKE_CONNECT_DISCONNECT_NO_IDS;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    wf_join_release(h);
+
+    /* A disconnect event before the target connection starts is ignored. */
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake.connect_mode = FAKE_CONNECT_DISCONNECT_BEFORE_START;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
     wf_join_release(h);
 
     /* connection_complete with a failure reason ends promptly. */

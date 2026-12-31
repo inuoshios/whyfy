@@ -1361,6 +1361,7 @@ typedef struct {
     int connect_event;
     int32_t fail_reason;
     int have_target;
+    int target_started;
     uint8_t target_ssid[32];
     uint32_t target_ssid_len;
     wchar_t target_profile[256];
@@ -1386,17 +1387,19 @@ static int profile_array_equals(const WCHAR *profile, size_t cap, const wchar_t 
     return 0;
 }
 
-/* Connection notifications are global to the interface. Only treat one as
- * ours when its SSID or profile name matches the target join. */
+/* Connection notifications are global to the interface. When the event
+ * carries an SSID, only that SSID decides whether it belongs to the target
+ * (a profile can hold several SSIDs). The profile name is used only when the
+ * event has no SSID; an event with neither SSID nor profile is ignored. */
 static int connection_notification_matches(const NotifyCtx *ctx,
                                            const WLAN_CONNECTION_NOTIFICATION_DATA *cn) {
     if (!ctx->have_target) {
         return 0;
     }
     uint32_t len = cn->dot11Ssid.uSSIDLength;
-    if (len == ctx->target_ssid_len && len <= 32u &&
-        memcmp(cn->dot11Ssid.ucSSID, ctx->target_ssid, len) == 0) {
-        return 1;
+    if (len > 0) {
+        return len == ctx->target_ssid_len && len <= 32u &&
+               memcmp(cn->dot11Ssid.ucSSID, ctx->target_ssid, len) == 0;
     }
     if (ctx->target_profile[0] != L'\0' &&
         profile_array_equals(cn->strProfileName, WLAN_MAX_NAME_LENGTH, ctx->target_profile)) {
@@ -1447,7 +1450,9 @@ static VOID CALLBACK wlan_notify_cb(PWLAN_NOTIFICATION_DATA data, PVOID context)
                 }
                 break;
             case wlan_notification_acm_disconnected:
-                if (have_cn && connection_notification_matches(ctx, cn)) {
+                /* A disconnect for the old network during WlanConnect (before
+                 * the target connection has started) must not fail the join. */
+                if (ctx->target_started && have_cn && connection_notification_matches(ctx, cn)) {
                     ctx->connect_failed = 1;
                     ctx->fail_reason = (int32_t)cn->wlanReasonCode;
                 }
@@ -2332,6 +2337,7 @@ static DWORD WINAPI join_worker(LPVOID param) {
         ++pn;
     }
     ctx.target_profile[pn] = L'\0';
+    ctx.target_started = 0;
     ctx.connect_failed = 0;
     ctx.connect_event = 0;
     ctx.fail_reason = 0;
@@ -2360,6 +2366,10 @@ static DWORD WINAPI join_worker(LPVOID param) {
         }
         goto done;
     }
+
+    AcquireSRWLockExclusive(&ctx.lock);
+    ctx.target_started = 1;
+    ReleaseSRWLockExclusive(&ctx.lock);
 
     final_code = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;
     final_detail = 0;
