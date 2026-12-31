@@ -1209,6 +1209,228 @@ static void test_performance_and_handles(void) {
           (long)(after.gdi - before.gdi), (long)(after.user - before.user));
 }
 
+typedef struct {
+    DWORD pid;
+    HWND found;
+} AppWindowSearch;
+
+static BOOL CALLBACK find_app_window_cb(HWND hwnd, LPARAM lp) {
+    AppWindowSearch *search = (AppWindowSearch *)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != search->pid) return TRUE;
+    wchar_t cls[64];
+    if (GetClassNameW(hwnd, cls, 64) && wcscmp(cls, L"WhyfyPopoverWindow") == 0) {
+        search->found = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static HWND find_app_window(DWORD pid, int timeout_ms) {
+    AppWindowSearch search;
+    search.pid = pid;
+    search.found = NULL;
+    for (int waited = 0; waited <= timeout_ms; waited += 40) {
+        EnumWindows(find_app_window_cb, (LPARAM)&search);
+        if (search.found) return search.found;
+        Sleep(40);
+    }
+    return NULL;
+}
+
+static int console_check_helper(DWORD pid) {
+    if (AttachConsole(pid)) {
+        printf("HAS_CONSOLE");
+        FreeConsole();
+        return 1;
+    }
+    DWORD err = GetLastError();
+    if (err == ERROR_INVALID_HANDLE) {
+        printf("NO_CONSOLE");
+        return 0;
+    }
+    printf("ATTACH_ERROR_%lu", (unsigned long)err);
+    return 1;
+}
+
+static int check_no_console_process(const wchar_t *self_exe, DWORD pid, char *out, size_t out_cap) {
+    wchar_t cmd[4096];
+    _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]) - 1, L"\"%ls\" --console-check %lu",
+               self_exe, (unsigned long)pid);
+    cmd[sizeof(cmd) / sizeof(cmd[0]) - 1] = 0;
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return 0;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = NULL;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    memset(&pi, 0, sizeof(pi));
+    int launched = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, DETACHED_PROCESS, NULL, NULL, &si, &pi);
+    CloseHandle(wr);
+    if (!launched) {
+        CloseHandle(rd);
+        return 0;
+    }
+    char buf[512];
+    DWORD got = 0, total = 0;
+    while (total + 1 < sizeof(buf) &&
+           ReadFile(rd, buf + total, (DWORD)(sizeof(buf) - 1 - total), &got, NULL) && got > 0) {
+        total += got;
+    }
+    buf[total] = 0;
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(rd);
+    if (out && out_cap) {
+        strncpy(out, buf, out_cap - 1);
+        out[out_cap - 1] = 0;
+    }
+    return code == 0 && strstr(buf, "NO_CONSOLE") != NULL;
+}
+
+static wchar_t g_app_env[65536];
+
+static int build_app_env(const wchar_t *out_dir) {
+    wchar_t appdata[1024], local[1024];
+    if (wcslen(out_dir) + 32 >= sizeof(appdata) / sizeof(appdata[0])) return 0;
+    wcscpy(appdata, out_dir);
+    wcscat(appdata, L"\\whyfy-appdata");
+    wcscpy(local, out_dir);
+    wcscat(local, L"\\whyfy-local");
+    CreateDirectoryW(appdata, NULL);
+    CreateDirectoryW(local, NULL);
+    size_t pos = 0;
+    LPWSTR env = GetEnvironmentStringsW();
+    if (env) {
+        for (LPWSTR p = env; *p; p += wcslen(p) + 1) {
+            if (_wcsnicmp(p, L"APPDATA=", 8) == 0 || _wcsnicmp(p, L"LOCALAPPDATA=", 13) == 0) continue;
+            size_t len = wcslen(p) + 1;
+            if (pos + len + 260 >= 65536) {
+                FreeEnvironmentStringsW(env);
+                return 0;
+            }
+            memcpy(g_app_env + pos, p, len * sizeof(wchar_t));
+            pos += len;
+        }
+        FreeEnvironmentStringsW(env);
+    }
+    const wchar_t *pre = L"APPDATA=";
+    size_t plen = wcslen(pre);
+    memcpy(g_app_env + pos, pre, plen * sizeof(wchar_t)); pos += plen;
+    size_t alen = wcslen(appdata);
+    memcpy(g_app_env + pos, appdata, (alen + 1) * sizeof(wchar_t)); pos += alen + 1;
+    const wchar_t *pre2 = L"LOCALAPPDATA=";
+    size_t plen2 = wcslen(pre2);
+    memcpy(g_app_env + pos, pre2, plen2 * sizeof(wchar_t)); pos += plen2;
+    size_t llen = wcslen(local);
+    memcpy(g_app_env + pos, local, (llen + 1) * sizeof(wchar_t)); pos += llen + 1;
+    g_app_env[pos] = 0;
+    return 1;
+}
+
+static void test_real_app_probe(void) {
+    wchar_t whyfy[1024];
+    DWORD n = GetEnvironmentVariableW(L"WF_WHYFY_EXE", whyfy, 1024);
+    if (n == 0 || n >= 1024) {
+        check(0, "WF_WHYFY_EXE is set for the real app probe");
+        return;
+    }
+    wchar_t full[1024];
+    if (GetFullPathNameW(whyfy, 1024, full, NULL) == 0) {
+        check(0, "real app probe resolves WF_WHYFY_EXE");
+        return;
+    }
+    wchar_t self[1024];
+    if (!GetModuleFileNameW(NULL, self, 1024)) return;
+    if (!build_app_env(g_out_w)) {
+        check(0, "real app probe builds an isolated environment block");
+        return;
+    }
+    wchar_t cmd[2048];
+    _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]) - 1, L"\"%ls\"", full);
+    cmd[sizeof(cmd) / sizeof(cmd[0]) - 1] = 0;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    BOOL launched = CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_UNICODE_ENVIRONMENT,
+                                   g_app_env, g_out_w, &si, &pi);
+    check(launched != 0, "real whyfy.exe launches with no arguments (error %lu)",
+          (unsigned long)GetLastError());
+    if (!launched) return;
+
+    HWND app_hwnd = find_app_window(pi.dwProcessId, 4000);
+    Sleep(1000);
+    int alive = WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT;
+    check(alive && app_hwnd != NULL, "real whyfy.exe stays alive with its popover window");
+    if (!app_hwnd) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return;
+    }
+    check(!IsWindowVisible(app_hwnd), "real app starts with its popover hidden");
+
+    NOTIFYICONIDENTIFIER id;
+    memset(&id, 0, sizeof(id));
+    id.cbSize = sizeof(id);
+    id.hWnd = app_hwnd;
+    id.uID = 1;
+    RECT icon_rect;
+    HRESULT hr = Shell_NotifyIconGetRect(&id, &icon_rect);
+    check(SUCCEEDED(hr), "real app tray icon is registered with Explorer (hr=0x%08lX)",
+          (unsigned long)hr);
+
+    char console_out[512];
+    int no_console = check_no_console_process(self, pi.dwProcessId, console_out, sizeof(console_out));
+    check(no_console, "real app has no console window (%s)", console_out);
+
+    PostMessageW(app_hwnd, WM_APP + 1, 0, MAKELPARAM(NIN_SELECT, 1));
+    int opened = 0;
+    for (int i = 0; i < 60; i++) {
+        if (IsWindowVisible(app_hwnd)) {
+            opened = 1;
+            break;
+        }
+        Sleep(50);
+    }
+    check(opened, "real app popover opens from its tray notification icon");
+
+    PostMessageW(app_hwnd, WM_KEYDOWN, VK_END, 0);
+    PostMessageW(app_hwnd, WM_KEYDOWN, VK_RETURN, 0);
+    DWORD wait_rc = WaitForSingleObject(pi.hProcess, 5000);
+    DWORD exit_code = 0xFFFFFFFF;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    check(wait_rc == WAIT_OBJECT_0 && exit_code == 0,
+          "real app quits cleanly through its Quit control (exit %lu)", (unsigned long)exit_code);
+    if (wait_rc != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+    }
+    wchar_t status_path[1200];
+    wcscpy(status_path, g_out_w);
+    wcscat(status_path, L"\\whyfy-local\\Whyfy\\status.txt");
+    check(GetFileAttributesW(status_path) == INVALID_FILE_ATTRIBUTES,
+          "real app removed its status file on quit");
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 static void test_console_probe(void) {
     wchar_t whyfy[1024];
     DWORD n = GetEnvironmentVariableW(L"WF_WHYFY_EXE", whyfy, 1024);
@@ -1236,11 +1458,18 @@ int wf_test_run(void) {
         LocalFree(argv);
         return rc;
     }
+    if (argv && argc >= 3 && wcscmp(argv[1], L"--console-check") == 0) {
+        int rc = console_check_helper((DWORD)_wtoi(argv[2]));
+        LocalFree(argv);
+        return rc;
+    }
     if (argv) LocalFree(argv);
 
-    if (!GetEnvironmentVariableW(L"WF_TEST_OUT", g_out_w, 1024)) {
-        wcscpy(g_out_w, L"build\\ui-artifacts");
+    wchar_t raw_out[1024];
+    if (!GetEnvironmentVariableW(L"WF_TEST_OUT", raw_out, 1024)) {
+        wcscpy(raw_out, L"build\\ui-artifacts");
     }
+    if (GetFullPathNameW(raw_out, 1024, g_out_w, NULL) == 0) wcscpy(g_out_w, raw_out);
     CreateDirectoryW(g_out_w, NULL);
     wide_to_utf8(g_out_w, g_out_u8, sizeof(g_out_u8));
     wchar_t report_path[1100];
@@ -1285,6 +1514,8 @@ int wf_test_run(void) {
     check(after.added == 0 && after.remove_calls >= before.remove_calls + (before.added ? 1 : 0),
           "shutdown removes the notification icon (remove_calls %d -> %d)",
           before.remove_calls, after.remove_calls);
+
+    test_real_app_probe();
 
     log_line("RESULT %s checks=%d failures=%d", g_failures == 0 ? "PASS" : "FAIL",
              g_checks, g_failures);
