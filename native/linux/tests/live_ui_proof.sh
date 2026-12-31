@@ -224,10 +224,11 @@ say "client connected to whyfy-test-b"
 python3 "$HERE/tray_host.py" serve --state-file "$TRAY_STATE" > "$TRAY_LOG" 2>&1 &
 TRAY_PID=$!
 for _ in $(seq 1 100); do
-    [ -s "$TRAY_STATE" ] && grep -q '^org.kde.StatusNotifierItem-' "$TRAY_STATE" && break
+    grep -q 'tray_host: serving' "$TRAY_LOG" 2>/dev/null && break
+    kill -0 "$TRAY_PID" 2>/dev/null || { cat "$TRAY_LOG" >&2; fail "tray host exited"; }
     sleep 0.05
 done
-[ -s "$TRAY_STATE" ] || { cat "$TRAY_LOG" >&2; fail "tray host did not see app registration"; }
+grep -q 'tray_host: serving' "$TRAY_LOG" || { cat "$TRAY_LOG" >&2; fail "tray host did not start"; }
 
 start_app() {
     local label=$1
