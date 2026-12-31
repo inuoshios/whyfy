@@ -221,17 +221,19 @@ static int wf_get_ay(sd_bus *bus, const char *path, const char *iface,
     const void *ptr = NULL;
     size_t len = 0;
     r = sd_bus_message_read_array(reply, 'y', &ptr, &len);
-    sd_bus_message_unref(reply);
     if (r < 0) {
+        sd_bus_message_unref(reply);
         return r;
     }
     *out_len = len;
     if (len > cap) {
+        sd_bus_message_unref(reply);
         return 1;
     }
     if (len > 0 && out != NULL && ptr != NULL) {
         memcpy(out, ptr, len);
     }
+    sd_bus_message_unref(reply);
     return 0;
 }
 
