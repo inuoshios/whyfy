@@ -55,6 +55,9 @@ typedef struct {
     gboolean settings_connected;
     gboolean syncing;
     gboolean keyboard_nav;
+    guint fallback_timer;
+    gboolean fallback_auto_opened;
+    gboolean window_user_used;
 } WfUi;
 
 #define WF_ACT_NAME "io.github.inuoshios.Whyfy"
@@ -69,6 +72,7 @@ static gboolean g_filter_installed = FALSE;
 static gboolean g_activation_pending = FALSE;
 static GDBusConnection *g_activation_conn = NULL;
 static guint g_activation_reg = 0;
+static int g_tray_grace_ms = 10000;
 
 static void activation_show(void);
 
@@ -328,6 +332,13 @@ static void hide_popover(WfUi *ui) {
     }
 }
 
+static void cancel_fallback_timer(WfUi *ui) {
+    if (ui->fallback_timer != 0) {
+        g_source_remove(ui->fallback_timer);
+        ui->fallback_timer = 0;
+    }
+}
+
 static void show_popover(WfUi *ui, int x, int y, gboolean from_tray) {
     if (!ui->initialized || !ui->has_model) {
         if (from_tray) {
@@ -337,6 +348,7 @@ static void show_popover(WfUi *ui, int x, int y, gboolean from_tray) {
         }
         return;
     }
+    cancel_fallback_timer(ui);
     cancel_hide_timer(ui);
     if (!gtk_widget_get_visible(ui->window)) {
         ui->keyboard_nav = FALSE;
@@ -361,6 +373,9 @@ static void activation_show(void) {
         return;
     }
     cancel_hide_timer(g_ui);
+    cancel_fallback_timer(g_ui);
+    g_ui->fallback_auto_opened = FALSE;
+    g_ui->window_user_used = TRUE;
     if (!gtk_widget_get_visible(g_ui->window)) {
         show_popover(g_ui, 0, 0, FALSE);
     } else {
@@ -380,6 +395,36 @@ static gboolean hide_timer_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean fallback_timer_cb(gpointer data) {
+    WfUi *ui = data;
+    ui->fallback_timer = 0;
+    if (!ui->initialized || !ui->has_model) {
+        return G_SOURCE_REMOVE;
+    }
+    if (ui->tray_known && !ui->tray_available &&
+        !gtk_widget_get_visible(ui->window)) {
+        ui->fallback_auto_opened = TRUE;
+        ui->window_user_used = FALSE;
+        show_popover(ui, 0, 0, FALSE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_fallback_show(WfUi *ui) {
+    if (!ui->initialized || ui->fallback_timer != 0 ||
+        gtk_widget_get_visible(ui->window)) {
+        return;
+    }
+    if (!(ui->tray_known && !ui->tray_available)) {
+        return;
+    }
+    int ms = g_tray_grace_ms;
+    if (ms < 1) {
+        ms = 1;
+    }
+    ui->fallback_timer = g_timeout_add((guint)ms, fallback_timer_cb, ui);
+}
+
 /* MARK: - Tray callbacks */
 
 static void on_tray_available(void *user, gboolean available) {
@@ -390,13 +435,24 @@ static void on_tray_available(void *user, gboolean available) {
     ui->tray_known = TRUE;
     ui->tray_available = available;
     if (available) {
+        cancel_fallback_timer(ui);
         ui->no_tray_mode = FALSE;
+        if (ui->initialized && ui->fallback_auto_opened &&
+            gtk_widget_get_visible(ui->window) && !ui->window_user_used) {
+            /* The window opened only because the tray was missing for the
+             * whole grace period and the user never touched it. */
+            hide_popover(ui);
+        }
+        ui->fallback_auto_opened = FALSE;
     } else {
         ui->no_tray_mode = TRUE;
         cancel_hide_timer(ui);
-        if (ui->initialized && ui->has_model &&
-            !gtk_widget_get_visible(ui->window)) {
-            show_popover(ui, 0, 0, FALSE);
+        if (ui->initialized) {
+            if (gtk_widget_get_visible(ui->window)) {
+                ui->fallback_auto_opened = FALSE;
+            } else {
+                schedule_fallback_show(ui);
+            }
         }
     }
     g_pump_wake = TRUE;
@@ -422,6 +478,9 @@ static void on_sni_activate(void *user, int x, int y) {
     if (gtk_widget_get_visible(ui->window)) {
         hide_popover(ui);
     } else {
+        cancel_fallback_timer(ui);
+        ui->fallback_auto_opened = FALSE;
+        ui->window_user_used = TRUE;
         show_popover(ui, x, y, TRUE);
     }
 }
@@ -523,11 +582,15 @@ static void apply_model(WfUi *ui, WfUiModel *incoming) {
     }
     if (ui->pending_show_from_tray) {
         ui->pending_show_from_tray = FALSE;
+        ui->fallback_auto_opened = FALSE;
+        ui->window_user_used = TRUE;
         show_popover(ui, ui->pending_x, ui->pending_y, TRUE);
     } else if (ui->tray_known && !ui->tray_available) {
         ui->no_tray_mode = TRUE;
         if (!gtk_widget_get_visible(ui->window)) {
-            show_popover(ui, 0, 0, FALSE);
+            if (ui->fallback_timer == 0) {
+                schedule_fallback_show(ui);
+            }
         } else {
             place_window(ui, ui->anchor_x, ui->anchor_y, ui->have_anchor);
         }
@@ -564,6 +627,7 @@ static void on_button_clicked(GtkButton *button, gpointer data) {
     }
     if (bit != 0u) {
         ui->clicks |= bit;
+        ui->window_user_used = TRUE;
     }
     /* Keep the accessible toggle state at the model value until Blood
      * acknowledges the click with a new model. */
@@ -673,6 +737,7 @@ static gboolean on_canvas_press(GtkWidget *widget, GdkEventButton *event, gpoint
         return FALSE;
     }
     g_pump_wake = TRUE;
+    ui->window_user_used = TRUE;
     if (ui->composited) {
         double px = event->x;
         double py = event->y;
@@ -749,6 +814,10 @@ static GdkFilterReturn ui_event_filter(GdkXEvent *xevent, GdkEvent *event, gpoin
             case GDK_BUTTON_PRESS:
             case GDK_BUTTON_RELEASE:
                 g_pump_wake = TRUE;
+                if (g_ui != NULL && g_ui->initialized &&
+                    gtk_widget_get_visible(g_ui->window)) {
+                    g_ui->window_user_used = TRUE;
+                }
                 if (event->type == GDK_BUTTON_PRESS && g_ui != NULL &&
                     g_ui->initialized && g_ui->keyboard_nav) {
                     g_ui->keyboard_nav = FALSE;
@@ -759,6 +828,10 @@ static GdkFilterReturn ui_event_filter(GdkXEvent *xevent, GdkEvent *event, gpoin
                 break;
             case GDK_KEY_PRESS:
                 g_pump_wake = TRUE;
+                if (g_ui != NULL && g_ui->initialized &&
+                    gtk_widget_get_visible(g_ui->window)) {
+                    g_ui->window_user_used = TRUE;
+                }
                 if (g_ui != NULL && g_ui->initialized && !g_ui->keyboard_nav) {
                     g_ui->keyboard_nav = TRUE;
                     if (g_ui->canvas != NULL) {
@@ -1182,6 +1255,17 @@ int wf_ui_test_model_rows(void) {
         return 0;
     }
     return (int)g_ui->model.rows->len;
+}
+
+void wf_ui_test_set_tray_grace_ms(int ms) {
+    if (ms < 1) {
+        ms = 1;
+    }
+    g_tray_grace_ms = ms;
+}
+
+int wf_ui_test_tray_grace_ms(void) {
+    return g_tray_grace_ms;
 }
 
 int wf_ui_test_model_spark(void) {

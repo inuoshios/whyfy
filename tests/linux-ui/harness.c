@@ -706,6 +706,8 @@ static void test_behavior(void) {
     update_json("{\"mode\":\"live\",\"menu_title\":\"before init\"}");
     CHECK(wf_ui_take_clicks() == 0u, "updates before init are ignored");
 
+    CHECK(wf_ui_test_tray_grace_ms() == 10000, "default tray grace is 10 seconds");
+    wf_ui_test_set_tray_grace_ms(250);
     wf_app_init();
     wf_ui_init();
     wf_ui_pump(0.0);
@@ -1031,8 +1033,10 @@ static void test_behavior(void) {
     CHECK(wf_ui_is_open() == 0, "popover hidden before watcher disappears");
     CHECK(call_watcher_release(&fw), "fake watcher released its bus name");
     CHECK(wait_tray_state(1, 2000), "tray availability drops when watcher vanishes");
-    pump_for_ms(100);
-    CHECK(wf_ui_is_open() == 1, "fallback window appears when the tray host vanishes");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 0, "fallback waits for grace after a watcher loss");
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 1, "fallback window appears after grace when the tray host vanishes");
     CHECK(wf_ui_test_no_tray_mode() == 1, "no-tray mode is active");
     click_control(WF_CTRL_SCAN);
     CHECK(wf_ui_take_clicks() == WF_CLICK_SCAN, "fallback window controls work");
@@ -1072,35 +1076,44 @@ static void test_behavior(void) {
 static void test_no_host(void) {
     FakeWatcher fw;
     CHECK(fake_watcher_start(&fw, FALSE), "fake watcher owns name with no host registered");
+    wf_ui_test_set_tray_grace_ms(250);
     wf_app_init();
     wf_ui_init();
     update_fixture("live.json");
-    pump_for_ms(200);
+    pump_for_ms(80);
     CHECK(wf_ui_test_tray_state() == 1, "watcher without host means tray unavailable");
-    CHECK(wf_ui_is_open() == 1, "fallback popover window is shown when no host is registered");
+    CHECK(wf_ui_is_open() == 0, "no-host fallback waits for the grace period");
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 1, "fallback popover window is shown after grace with no host");
     CHECK(wf_ui_test_no_tray_mode() == 1, "no-tray mode active");
     CHECK(fw.registered_service == NULL, "item is not registered while no host exists");
     fake_watcher_emit_host_changed(&fw, TRUE);
     CHECK(wait_tray_state(2, 2000), "host registration property change registers the item");
     CHECK(fw.registered_service != NULL, "fake host now saw the item");
     pump_for_ms(80);
-    CHECK(wf_ui_is_open() == 1, "already-visible window stays visible after host appears");
+    CHECK(wf_ui_is_open() == 0,
+          "auto-opened unused fallback window hides when the host appears");
+    CHECK(wf_ui_test_no_tray_mode() == 0, "no-tray mode is cleared");
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 1, "tray can reopen the popover after auto-hide");
     GtkWidget *window = wf_ui_test_window();
     refocus_popover();
     synth_focus_out(window);
     pump_for_ms(250);
     CHECK(wf_ui_is_open() == 0, "focus-out hides once a host is available");
-    CHECK(wf_ui_test_no_tray_mode() == 0, "no-tray mode is cleared");
     CHECK(g_failures == 0, "no-host suite has no failures");
 }
 
 static void test_no_tray(void) {
+    wf_ui_test_set_tray_grace_ms(250);
     wf_app_init();
     wf_ui_init();
     CHECK(wait_tray_state(1, 1500), "no watcher on the bus means tray unavailable");
     update_fixture("live.json");
-    pump_for_ms(100);
-    CHECK(wf_ui_is_open() == 1, "fallback window opens automatically with no tray host");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 0, "fallback window waits for grace with no tray host");
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 1, "fallback window opens automatically after grace with no tray host");
     CHECK(wf_ui_test_no_tray_mode() == 1, "no-tray mode active");
     GtkWidget *window = wf_ui_test_window();
     CHECK(gtk_widget_get_visible(window), "fallback window visible");
@@ -1139,12 +1152,15 @@ static void test_no_tray(void) {
 static void test_no_bus(void) {
     g_unsetenv("DBUS_SESSION_BUS_ADDRESS");
     g_unsetenv("DBUS_STARTER_ADDRESS");
+    wf_ui_test_set_tray_grace_ms(250);
     wf_app_init();
     wf_ui_init();
     update_fixture("live.json");
-    pump_for_ms(100);
+    pump_for_ms(80);
     CHECK(wf_ui_test_tray_state() == 1, "missing session bus means tray unavailable");
-    CHECK(wf_ui_is_open() == 1, "fallback window opens without D-Bus");
+    CHECK(wf_ui_is_open() == 0, "fallback waits for grace without D-Bus");
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 1, "fallback window opens automatically after grace without D-Bus");
     click_control(WF_CTRL_SCAN);
     CHECK(wf_ui_take_clicks() == WF_CLICK_SCAN, "controls work without D-Bus");
     CHECK(g_failures == 0, "no-bus suite has no failures");
@@ -1251,6 +1267,63 @@ static uint32_t rnd_next(uint32_t *state) {
     return x;
 }
 
+static void test_grace(void) {
+    wf_ui_test_set_tray_grace_ms(250);
+    wf_app_init();
+    wf_ui_init();
+    update_fixture("live.json");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 0, "no-tray startup stays hidden during grace");
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 1, "no-tray startup opens fallback after grace");
+    CHECK(wf_ui_test_no_tray_mode() == 1, "fallback is in no-tray mode");
+
+    FakeWatcher fw;
+    CHECK(fake_watcher_start(&fw, TRUE), "watcher appears after fallback startup");
+    CHECK(wait_tray_state(2, 3000), "tray registers when watcher appears");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 0, "auto-opened unused fallback hides when tray appears");
+    CHECK(wf_ui_test_no_tray_mode() == 0, "no-tray mode cleared after tray arrives");
+
+    CHECK(call_watcher_release(&fw), "watcher released for watcher-loss grace test");
+    CHECK(wait_tray_state(1, 2000), "tray unavailable after watcher loss");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 0, "watcher loss does not pop a window during grace");
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 1, "watcher loss opens fallback after grace");
+    click_control(WF_CTRL_SCAN);
+    CHECK(wf_ui_take_clicks() == WF_CLICK_SCAN, "fallback control works after grace");
+    CHECK(call_watcher_acquire(&fw), "watcher reacquired after fallback use");
+    gboolean back = FALSE;
+    for (int i = 0; i < 100 && !back; i++) {
+        pump_for_ms(20);
+        if (wf_ui_test_tray_state() == 2) back = TRUE;
+    }
+    CHECK(back, "tray registers again when watcher returns");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "user-used fallback window stays visible when tray returns");
+    GtkWidget *window = wf_ui_test_window();
+    refocus_popover();
+    synth_focus_out(window);
+    pump_for_ms(250);
+    CHECK(wf_ui_is_open() == 0, "focus-out hides user-used window after tray returns");
+
+    CHECK(call_watcher_release(&fw), "watcher released while popover hidden");
+    CHECK(wait_tray_state(1, 2000), "tray unavailable while popover hidden");
+    pump_for_ms(60);
+    CHECK(wf_ui_is_open() == 0, "hidden popover stays hidden just after watcher loss");
+    CHECK(call_watcher_acquire(&fw), "watcher reacquired within grace");
+    back = FALSE;
+    for (int i = 0; i < 100 && !back; i++) {
+        pump_for_ms(20);
+        if (wf_ui_test_tray_state() == 2) back = TRUE;
+    }
+    CHECK(back, "tray registers again within grace");
+    pump_for_ms(400);
+    CHECK(wf_ui_is_open() == 0, "watcher restart within grace never pops up a window");
+    CHECK(g_failures == 0, "grace suite has no failures");
+}
+
 static void test_retry(void) {
     FakeWatcher fw;
     CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for retry test");
@@ -1264,6 +1337,7 @@ static void test_retry(void) {
           fw.host_property_calls);
     CHECK(fw.register_calls >= 2, "registration retried after failure (%d calls)",
           fw.register_calls);
+    CHECK(wf_ui_is_open() == 0, "transient registration failures do not open a fallback window");
     CHECK(g_failures == 0, "retry suite has no failures");
 }
 
@@ -1494,6 +1568,8 @@ int main(int argc, char **argv) {
         test_no_bus();
     } else if (strcmp(mode, "idle") == 0) {
         test_idle();
+    } else if (strcmp(mode, "grace") == 0) {
+        test_grace();
     } else if (strcmp(mode, "retry") == 0) {
         test_retry();
     } else if (strcmp(mode, "retry-timeout") == 0) {
