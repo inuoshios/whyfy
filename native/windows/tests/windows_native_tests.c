@@ -62,7 +62,7 @@ static int g_failures = 0;
 
 #define FAKE_MAX_IFACES 4
 #define FAKE_MAX_BSS 16
-#define FAKE_MAX_PROFILES 8
+#define FAKE_MAX_PROFILES 16
 #define FAKE_MAX_IE 256
 #define FAKE_XML_CHARS 2048
 
@@ -1568,7 +1568,7 @@ static void test_join_failures_and_limits(void) {
     h = wf_join_start(target, sizeof(target) - 1);
     CHECK(h != 0);
     CHECK_I(wait_join(h, 3000), WF_JOIN_ERR_POWER_OFF);
-    CHECK_I(wf_join_detail(h), ERROR_NDIS_DOT11_POWER_STATE_INVALID);
+    CHECK_I(wf_join_detail(h), (int32_t)ERROR_NDIS_DOT11_POWER_STATE_INVALID);
     wf_join_release(h);
 
     /* Connection attempt failure notification. */
@@ -1980,9 +1980,10 @@ static void test_real_wlan_api_no_adapter(void) {
     wf_join_release(h);
 
     int32_t pref = wf_preferred_refresh();
-    CHECK(pref >= 0 || pref < 0);
     if (pref < 0) {
         CHECK_I(wf_preferred_count(), 0);
+    } else {
+        CHECK_I(wf_preferred_count(), pref);
     }
 
     /* Location status stays a real state; no adapter/service must not be
@@ -1991,10 +1992,22 @@ static void test_real_wlan_api_no_adapter(void) {
     wf_location_request();
     int32_t loc = wf_location_status();
     CHECK(loc == WF_LOCATION_WHEN_IN_USE || loc == WF_LOCATION_DENIED);
+    printf("real WLAN on runner: power=%d iface=%d current=%d scan=%d join=%d preferred=%d location=%d\n",
+           (int)power, (int)iface_rc, (int)cur, (int)st, (int)j, (int)pref, (int)loc);
     if (power == -1) {
         CHECK_I(loc, WF_LOCATION_WHEN_IN_USE);
         CHECK_I(cur, -1);
         CHECK_I(iface_rc, -1);
+        if (st != WF_SCAN_DONE) {
+            CHECK_I(st, WF_SCAN_ERR_NO_INTERFACE);
+        }
+        if (j != WF_JOIN_ERR_NO_INTERFACE) {
+            CHECK(j == WF_JOIN_ERR_NOT_IN_SCAN || j == WF_JOIN_ERR_NOT_CONNECTED ||
+                  j == WF_JOIN_ERR_REJECTED || j == WF_JOIN_ERR_POWER_OFF);
+        }
+        if (pref >= 0) {
+            CHECK_I(pref, 0);
+        }
     }
 }
 
