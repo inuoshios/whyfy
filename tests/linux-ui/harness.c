@@ -415,6 +415,74 @@ static gboolean check_iconpixmap(FakeWatcher *fw, int *count_out, int *nonzero_o
     return ok && count > 0 && nonzero > 0;
 }
 
+static double srgb_lum(double r, double g, double b) {
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+static double lin_channel(guint8 v) {
+    double c = (double)v / 255.0;
+    return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+/* Checks every pixmap size has >= 3:1 contrast pixels against white and black. */
+static gboolean check_icon_contrast(FakeWatcher *fw, int *worst_white_out,
+                                    int *worst_black_out) {
+    GError *error = NULL;
+    GVariant *v = fake_item_get_property(fw, "org.kde.StatusNotifierItem", "IconPixmap", &error);
+    if (v == NULL) {
+        if (error != NULL) g_error_free(error);
+        return FALSE;
+    }
+    GVariantIter iter;
+    g_variant_iter_init(&iter, v);
+    GVariant *entry;
+    gboolean ok = TRUE;
+    int worst_white = 1000000, worst_black = 1000000;
+    while ((entry = g_variant_iter_next_value(&iter)) != NULL) {
+        gint32 w = 0, h = 0;
+        GVariant *bytes = NULL;
+        g_variant_get(entry, "(ii@ay)", &w, &h, &bytes);
+        gsize n = 0;
+        const guint8 *data = g_variant_get_fixed_array(bytes, &n, 1);
+        int white_ok = 0, black_ok = 0;
+        if (w > 0 && h > 0 && n == (gsize)w * (gsize)h * 4u) {
+            for (gsize i = 0; i + 3 < n; i += 4) {
+                guint8 a = data[i], r = data[i + 1], g = data[i + 2], b = data[i + 3];
+                if (a == 0) continue;
+                double af = (double)a / 255.0;
+                double lum_fg = srgb_lum(lin_channel(r), lin_channel(g), lin_channel(b));
+                double rw = r * af + 255.0 * (1.0 - af);
+                double gw = g * af + 255.0 * (1.0 - af);
+                double bw = b * af + 255.0 * (1.0 - af);
+                double lum_white = srgb_lum(lin_channel((guint8)(rw + 0.5)),
+                                            lin_channel((guint8)(gw + 0.5)),
+                                            lin_channel((guint8)(bw + 0.5)));
+                double contrast_white = (1.0 + 0.05) / (lum_white + 0.05);
+                double rb = r * af, gb = g * af, bb = b * af;
+                double lum_black = srgb_lum(lin_channel((guint8)(rb + 0.5)),
+                                            lin_channel((guint8)(gb + 0.5)),
+                                            lin_channel((guint8)(bb + 0.5)));
+                double contrast_black = (lum_black + 0.05) / 0.05;
+                if (contrast_white >= 3.0) white_ok++;
+                if (contrast_black >= 3.0) black_ok++;
+                (void)lum_fg;
+            }
+        } else {
+            ok = FALSE;
+        }
+        if (white_ok < worst_white) worst_white = white_ok;
+        if (black_ok < worst_black) worst_black = black_ok;
+        /* Require a visible shape on both backgrounds at every supplied size. */
+        if (white_ok < 12 || black_ok < 12) ok = FALSE;
+        g_variant_unref(bytes);
+        g_variant_unref(entry);
+    }
+    g_variant_unref(v);
+    if (worst_white_out != NULL) *worst_white_out = worst_white;
+    if (worst_black_out != NULL) *worst_black_out = worst_black;
+    return ok;
+}
+
 static char *item_tooltip_desc(FakeWatcher *fw) {
     GError *error = NULL;
     GVariant *v = fake_item_get_property(fw, "org.kde.StatusNotifierItem", "ToolTip", &error);
@@ -630,6 +698,10 @@ static void test_behavior(void) {
     CHECK(check_iconpixmap(&fw, &pix_count, &pix_nonzero),
           "fake tray host sees non-empty ARGB icon pixmaps (%d sizes, %d non-empty)",
           pix_count, pix_nonzero);
+    int cw = 0, cb = 0;
+    CHECK(check_icon_contrast(&fw, &cw, &cb),
+          "tray pixmaps have >=3:1 contrast pixels on white and black (worst %d/%d px)",
+          cw, cb);
 
     GError *error = NULL;
     GVariant *v = fake_item_get_property(&fw, "org.kde.StatusNotifierItem", "Id", &error);

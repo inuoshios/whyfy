@@ -526,22 +526,12 @@ void wf_sni_set_title(WfSni *sni, const char *title) {
 }
 
 void wf_sni_set_dark(WfSni *sni, gboolean dark) {
-    if (sni == NULL || sni->dark == dark) {
+    if (sni == NULL) {
         return;
     }
+    /* The pixmaps are contrast-safe on both panel colours, so a GTK theme
+     * change never needs to redraw the tray icon. */
     sni->dark = dark;
-    if (sni->conn == NULL) {
-        return;
-    }
-    GVariantBuilder changed;
-    g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
-    GVariant *pix = build_pixmaps(dark, FALSE);
-    g_variant_builder_add(&changed, "{sv}", "IconPixmap", pix);
-    g_variant_unref(pix);
-    GVariant *tip = build_tooltip(sni);
-    g_variant_builder_add(&changed, "{sv}", "ToolTip", tip);
-    g_variant_unref(tip);
-    emit_props_changed(sni, &changed, "NewIcon");
 }
 
 gboolean wf_sni_available(const WfSni *sni) {

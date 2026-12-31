@@ -1219,6 +1219,7 @@ void wf_draw_window(cairo_t *cr, const WfUiModel *m, const WfLayout *layout,
 /* MARK: - Status notifier icon */
 
 cairo_surface_t *wf_draw_status_icon(int pixel_size, gboolean dark) {
+    (void)dark; /* Theme-independent: dark outline + light core suits any panel. */
     if (pixel_size < 1) {
         pixel_size = 16;
     }
@@ -1228,17 +1229,20 @@ cairo_surface_t *wf_draw_status_icon(int pixel_size, gboolean dark) {
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     cairo_scale(cr, (double)pixel_size / 16.0, (double)pixel_size / 16.0);
-    WfColor c = dark ? rgba(238, 247, 245, 1) : rgba(17, 34, 32, 1);
-    static const double heights[3] = { 5.0, 9.0, 13.0 };
-    double bar_w = 2.6, gap = 2.1;
-    double total_w = 3 * bar_w + 2 * gap;
-    double start_x = (16.0 - total_w) / 2.0;
-    double base_y = 14.5;
+    WfColor outline = rgba(9, 22, 24, 1);
+    WfColor core = rgba(244, 255, 252, 1);
+    static const double heights[3] = { 4.5, 7.8, 11.2 };
+    static const double centers[3] = { 2.8, 8.0, 13.2 };
+    double base_y = 13.7;
     for (int i = 0; i < 3; i++) {
-        double x = start_x + (double)i * (bar_w + gap);
         double h = heights[i];
-        rounded_rect_path(cr, x, base_y - h, bar_w, h, 1.3);
-        set_source(cr, c);
+        /* Dark outline (outer) then light core (inner): legible on both a
+         * white/light panel and a dark panel with no icon-theme files. */
+        rounded_rect_path(cr, centers[i] - 2.1, base_y + 0.9 - (h + 1.8), 4.2, h + 1.8, 2.1);
+        set_source(cr, outline);
+        cairo_fill(cr);
+        rounded_rect_path(cr, centers[i] - 1.1, base_y - h, 2.2, h, 1.1);
+        set_source(cr, core);
         cairo_fill(cr);
     }
     cairo_destroy(cr);
