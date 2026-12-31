@@ -276,7 +276,7 @@ static void scan_watch(void) {
     }
 }
 
-static void idle_check(int seconds) {
+static void idle_check(int seconds, const char *ready_path) {
     if (seconds <= 0) {
         seconds = 10;
     }
@@ -307,6 +307,11 @@ static void idle_check(int seconds) {
     struct rusage r1;
     (void)getrusage(RUSAGE_SELF, &r0);
     uint64_t t0 = mono_us();
+    if (ready_path != NULL && ready_path[0] != '\0') {
+        if (write_text_file(ready_path, "ready\n") != 0) {
+            printf("idle.ready_write_failed=1\n");
+        }
+    }
     uint64_t target = (uint64_t)seconds * 1000000u;
     uint64_t elapsed = 0;
     int ticks = 0;
@@ -614,7 +619,8 @@ int main(int argc, char **argv) {
         latency_check(argv[2]);
     } else if (strcmp(argv[1], "idle") == 0) {
         int seconds = argc >= 3 ? atoi(argv[2]) : 10;
-        idle_check(seconds);
+        const char *ready = argc >= 4 ? argv[3] : NULL;
+        idle_check(seconds, ready);
     } else if (strcmp(argv[1], "wait-current") == 0) {
         uint64_t timeout_ms = argc >= 3 ? (uint64_t)strtoull(argv[2], NULL, 10) : 3000u;
         wait_current_cmd(timeout_ms);

@@ -378,17 +378,24 @@ expect_regex "$WORK/current.txt" '^current\.bssid=([0-9a-fA-F]{2}:){5}[0-9a-fA-F
 expect_line "$WORK/current.txt" "current.phy=3"
 expect_line "$WORK/current.txt" "current.security=4"
 
-echo "-- idle connected cost on simulated radios (12 saved profiles)"
+echo "-- idle connected cost on simulated radios (12 saved profiles, steady 60 s window)"
+rm -f "$WORK/idle.ready"
+"$PROBE_BIN" idle 70 "$WORK/idle.ready" > "$WORK/idle.txt" &
+IDLE_PID=$!
+for _ in $(seq 1 100); do
+    [ -f "$WORK/idle.ready" ] && break
+    sleep 0.05
+done
+test -f "$WORK/idle.ready"
+sleep 5
 dbus-monitor --system "type='method_call',destination='org.freedesktop.NetworkManager'" \
     > "$WORK/nm_calls.txt" 2> "$WORK/nm_calls.err" &
 MON_PID=$!
-sleep 0.3
-WF_LINUX_TRACE=1 "$PROBE_BIN" idle 10 > "$WORK/idle.txt" 2> "$WORK/idle_trace.txt"
-sleep 0.3
+sleep 60
 kill "$MON_PID" 2>/dev/null || true
 wait "$MON_PID" 2>/dev/null || true
+wait "$IDLE_PID"
 cat "$WORK/idle.txt"
-cat "$WORK/idle_trace.txt"
 python3 - "$WORK/nm_calls.txt" <<'PY'
 import collections
 import re
@@ -400,27 +407,37 @@ members = collections.Counter()
 sites = collections.Counter()
 times = []
 for line in lines:
-    m = re.search(r"time=(\d+)", line)
-    t = int(m.group(1)) if m else 0
+    m = re.search(r"time=([0-9.]+)", line)
+    t = float(m.group(1)) if m else 0.0
     if first is None:
         first = t
-    times.append((t - first) / 1e6)
+    times.append(t - first)
     mem = re.search(r"member=([^; ]+)", line)
     members[mem.group(1) if mem else "?"] += 1
     ifc = re.search(r"interface=([^; ]+)", line)
     path = re.search(r"path=([^; ]+)", line)
     sites[(ifc.group(1) if ifc else "?", path.group(1) if path else "?")] += 1
-print("radios.idle.calls_by_member=" +
-      ",".join("%s:%d" % (k, v) for k, v in members.most_common()))
-print("radios.idle.call_times_s=" + ",".join("%.2f" % t for t in times))
+for k, v in members.most_common():
+    print("radios.idle.member=%s:%d" % (k, v))
+print("radios.idle.call_times_s=" + ",".join("%.1f" % t for t in times))
 for combo, count in sites.most_common():
     print("radios.idle.call_site=%d %s %s" % (count, combo[0], combo[1]))
 PY
 radios_calls=$(grep -c '^method call ' "$WORK/nm_calls.txt" || true)
-awk -v c="$radios_calls" 'BEGIN { printf "radios.idle.calls=%d\nradios.idle.calls_per_s=%.2f\n", c, c / 10.0 }'
-echo "radios.idle.cpu_ms=$(sed -n 's/^idle\.cpu_ms=//p' "$WORK/idle.txt")"
-test "$radios_calls" -ge 5
-test "$radios_calls" -le 12
+radios_limit=60
+awk -v c="$radios_calls" -v lim="$radios_limit" 'BEGIN { printf "radios.idle.calls=%d\nradios.idle.calls_per_s=%.2f\nradios.idle.limit=%d\n", c, c / 60.0, lim }'
+radios_cpu_ms=$(sed -n 's/^idle\.cpu_ms=//p' "$WORK/idle.txt")
+radios_idle_sec=$(sed -n 's/^idle\.seconds=//p' "$WORK/idle.txt")
+echo "radios.idle.cpu_ms=$radios_cpu_ms"
+awk -v c="$radios_cpu_ms" -v s="$radios_idle_sec" 'BEGIN { if (s > 0) printf "radios.idle.cpu_ms_per_10s=%.1f\n", c * 10.0 / s }'
+if [ "$radios_calls" -lt 10 ]; then
+    echo "FAIL: radios.idle.calls=$radios_calls is below 10; dbus-monitor missed expected state refresh calls" >&2
+    exit 1
+fi
+if [ "$radios_calls" -gt "$radios_limit" ]; then
+    echo "FAIL: radios.idle.calls=$radios_calls exceeds limit $radios_limit over 60 s" >&2
+    exit 1
+fi
 
 echo "-- change detection on simulated radios: current network"
 rm -f "$WORK/trigger-current"

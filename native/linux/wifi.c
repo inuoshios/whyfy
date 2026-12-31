@@ -39,7 +39,6 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -67,7 +66,7 @@
 #define WF_SNAPSHOT_BUDGET_MS 250ULL
 #define WF_SNAPSHOT_FIRST_WAIT_MS 200ULL
 #define WF_PREFERRED_WAIT_MS 150ULL
-#define WF_SNAPSHOT_SAFETY_MS 15000ULL
+#define WF_SNAPSHOT_SAFETY_MS 20000ULL
 #define WF_SNAPSHOT_STRENGTH_MS 4000ULL
 #define WF_SNAPSHOT_RETRY_MS 1000ULL
 #define WF_SNAPSHOT_STALE_MS 30000ULL
@@ -787,25 +786,27 @@ static int wf_enumerate_wifi(sd_bus *bus, WFDeviceList *out) {
             int32_t mode = -1;
             char active_ap[WF_PATH_CAP];
             active_ap[0] = '\0';
-            sd_bus_message *wreply = NULL;
-            int wr = wf_get_all_props(bus, path, WF_NM_IFACE_WIRELESS, &wreply);
-            if (wr < 0) {
-                if (wf_timeout_error(wr) || wf_deadline_expired()) {
-                    rc = wr;
-                    break;
+            if (dp.managed) {
+                sd_bus_message *wreply = NULL;
+                int wr = wf_get_all_props(bus, path, WF_NM_IFACE_WIRELESS, &wreply);
+                if (wr < 0) {
+                    if (wf_timeout_error(wr) || wf_deadline_expired()) {
+                        rc = wr;
+                        break;
+                    }
+                } else {
+                    WFWirelessProps wp;
+                    int wpr = wf_parse_wireless_all(wreply, &wp);
+                    sd_bus_message_unref(wreply);
+                    if (wpr < 0) {
+                        rc = wpr;
+                        break;
+                    }
+                    if (wp.has_mode) {
+                        mode = (int32_t)wp.mode;
+                    }
+                    wf_copy_text(active_ap, sizeof(active_ap), wp.active_ap);
                 }
-            } else {
-                WFWirelessProps wp;
-                int wpr = wf_parse_wireless_all(wreply, &wp);
-                sd_bus_message_unref(wreply);
-                if (wpr < 0) {
-                    rc = wpr;
-                    break;
-                }
-                if (wp.has_mode) {
-                    mode = (int32_t)wp.mode;
-                }
-                wf_copy_text(active_ap, sizeof(active_ap), wp.active_ap);
             }
             int ar = wf_devices_append(out, path, dp.iface, dp.has_state ? dp.state : 0,
                                        mode, dp.managed, dp.active_connection, active_ap);
@@ -939,23 +940,6 @@ static void wf_wake_snapshot_thread(void) {
 
 static int wf_timeout_error(int r) {
     return r == -ETIMEDOUT || r == -EAGAIN;
-}
-
-static void wf_trace(const char *fmt, ...) {
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *e = getenv("WF_LINUX_TRACE");
-        enabled = (e != NULL && e[0] == '1') ? 1 : 0;
-    }
-    if (!enabled) {
-        return;
-    }
-    va_list ap;
-    va_start(ap, fmt);
-    fputs("wf-trace: ", stderr);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
-    va_end(ap);
 }
 
 static struct timespec wf_realtime_after_ms(uint64_t ms) {
@@ -1457,11 +1441,9 @@ typedef struct {
 
 static int wf_sig_saved_changed(sd_bus_message *m, void *userdata,
                                 sd_bus_error *ret_error) {
+    (void)m;
     (void)ret_error;
     WFSignalState *sig = (WFSignalState *)userdata;
-    wf_trace("signal settings path=%s iface=%s member=%s",
-             sd_bus_message_get_path(m), sd_bus_message_get_interface(m),
-             sd_bus_message_get_member(m));
     if (sig != NULL) {
         sig->saved_dirty = 1;
     }
@@ -1472,11 +1454,44 @@ static int wf_sig_devices_changed(sd_bus_message *m, void *userdata,
                                   sd_bus_error *ret_error) {
     (void)ret_error;
     WFSignalState *sig = (WFSignalState *)userdata;
-    wf_trace("signal nm path=%s member=%s", sd_bus_message_get_path(m),
-             sd_bus_message_get_member(m));
-    if (sig != NULL) {
+    const char *member = sd_bus_message_get_member(m);
+    if (sig != NULL && member != NULL &&
+        (strcmp(member, "DeviceAdded") == 0 ||
+         strcmp(member, "DeviceRemoved") == 0)) {
         sig->state_dirty = 1;
         sig->saved_dirty = 1;
+    }
+    return 0;
+}
+
+static int wf_signal_prop_relevant(const char *iface, const char *key) {
+    if (iface == NULL || key == NULL) {
+        return 0;
+    }
+    if (strcmp(iface, WF_NM_IFACE_AP) == 0) {
+        return strcmp(key, "Ssid") == 0 || strcmp(key, "HwAddress") == 0 ||
+               strcmp(key, "Frequency") == 0 || strcmp(key, "MaxBitrate") == 0 ||
+               strcmp(key, "Flags") == 0 || strcmp(key, "WpaFlags") == 0 ||
+               strcmp(key, "RsnFlags") == 0;
+    }
+    if (strcmp(iface, WF_NM_IFACE_DEVICE) == 0) {
+        return strcmp(key, "State") == 0 ||
+               strcmp(key, "ActiveConnection") == 0 ||
+               strcmp(key, "Managed") == 0 ||
+               strcmp(key, "DeviceType") == 0 ||
+               strcmp(key, "Interface") == 0;
+    }
+    if (strcmp(iface, WF_NM_IFACE_WIRELESS) == 0) {
+        return strcmp(key, "ActiveAccessPoint") == 0 ||
+               strcmp(key, "Mode") == 0;
+    }
+    if (strcmp(iface, WF_NM_IFACE_ACTIVE) == 0) {
+        return strcmp(key, "State") == 0 ||
+               strcmp(key, "Connection") == 0;
+    }
+    if (strcmp(iface, WF_NM_IFACE) == 0) {
+        return strcmp(key, "WirelessEnabled") == 0 ||
+               strcmp(key, "WirelessHardwareEnabled") == 0;
     }
     return 0;
 }
@@ -1493,10 +1508,7 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
     if (sd_bus_message_read(m, "s", &iface) < 0) {
         return 0;
     }
-    int strength_only = (iface != NULL && strcmp(iface, WF_NM_IFACE_AP) == 0);
-    char keys[160];
-    keys[0] = '\0';
-    size_t klen = 0;
+    int relevant = 0;
     int r = sd_bus_message_enter_container(m, 'a', "{sv}");
     if (r > 0) {
         for (;;) {
@@ -1511,15 +1523,8 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
             if (sd_bus_message_read(m, "s", &key) < 0) {
                 return 0;
             }
-            if (key != NULL && klen + 1 < sizeof(keys)) {
-                int w = snprintf(keys + klen, sizeof(keys) - klen, "%s%s",
-                                 klen > 0 ? "," : "", key);
-                if (w > 0 && klen + (size_t)w < sizeof(keys)) {
-                    klen += (size_t)w;
-                }
-            }
-            if (!(strength_only && key != NULL && strcmp(key, "Strength") == 0)) {
-                strength_only = 0;
+            if (wf_signal_prop_relevant(iface, key)) {
+                relevant = 1;
             }
             if (sd_bus_message_skip(m, "v") < 0) {
                 return 0;
@@ -1540,48 +1545,26 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
             if (r <= 0) {
                 break;
             }
-            if (!(strength_only && inv != NULL && strcmp(inv, "Strength") == 0)) {
-                strength_only = 0;
-            }
-            if (inv != NULL && klen + 1 < sizeof(keys)) {
-                int w = snprintf(keys + klen, sizeof(keys) - klen, "%s!%s",
-                                 klen > 0 ? "," : "", inv);
-                if (w > 0 && klen + (size_t)w < sizeof(keys)) {
-                    klen += (size_t)w;
-                }
+            if (wf_signal_prop_relevant(iface, inv)) {
+                relevant = 1;
             }
         }
         (void)sd_bus_message_exit_container(m);
     }
-    if (path == NULL || iface == NULL) {
+    if (!relevant || path == NULL || iface == NULL) {
         return 0;
     }
     if (strcmp(iface, WF_NM_IFACE_AP) == 0) {
-        if (strength_only) {
-            /* Periodic Strength read covers this; ignore bursts. */
-            wf_trace("signal prop path=%s iface=%s keys=%s ignore=strength_only",
-                     path, iface, keys);
-            return 0;
-        }
         pthread_mutex_lock(&g_snap_mutex);
         int is_current = g_snap.ap_path[0] != '\0' &&
                          strcmp(path, g_snap.ap_path) == 0;
         pthread_mutex_unlock(&g_snap_mutex);
-        wf_trace("signal prop path=%s iface=%s keys=%s current_ap=%d dirty=%d",
-                 path, iface, keys, is_current, is_current);
         if (is_current) {
             sig->state_dirty = 1;
         }
         return 0;
     }
-    if (strcmp(iface, WF_NM_IFACE_DEVICE) == 0 ||
-        strcmp(iface, WF_NM_IFACE_WIRELESS) == 0 ||
-        strcmp(iface, WF_NM_IFACE_ACTIVE) == 0 ||
-        strcmp(iface, WF_NM_IFACE) == 0) {
-        wf_trace("signal prop path=%s iface=%s keys=%s dirty=1", path, iface,
-                 keys);
-        sig->state_dirty = 1;
-    }
+    sig->state_dirty = 1;
     return 0;
 }
 
@@ -1597,8 +1580,6 @@ static int wf_sig_name_owner_changed(sd_bus_message *m, void *userdata,
     }
     (void)old_owner;
     if (sig != NULL && name != NULL && strcmp(name, WF_NM_SERVICE) == 0) {
-        wf_trace("signal name_owner new=%s reconnect=1",
-                 new_owner != NULL ? new_owner : "");
         sig->state_dirty = 1;
         if (new_owner != NULL && new_owner[0] != '\0') {
             sig->saved_dirty = 1;
@@ -1764,7 +1745,6 @@ static void *wf_snapshot_thread(void *arg) {
         sig.state_dirty = 0;
 
         if (want_state) {
-            wf_trace("refresh state reason=%s", state_signal ? "signal" : "timer");
             WFSnapshot next;
             int r = wf_snapshot_refresh_state(&refresh_bus, &next);
             if (r == 1) {
@@ -1787,7 +1767,6 @@ static void *wf_snapshot_thread(void *arg) {
         }
 
         if (want_saved) {
-            wf_trace("refresh saved reason=%s", saved_signal ? "signal" : "request");
             char iface[WF_IFACE_CAP];
             iface[0] = '\0';
             pthread_mutex_lock(&g_snap_mutex);
@@ -1830,7 +1809,6 @@ static void *wf_snapshot_thread(void *arg) {
         pthread_mutex_unlock(&g_snap_mutex);
 
         if (strength_due) {
-            wf_trace("refresh strength ap=%s", ap_path);
             if (refresh_bus == NULL) {
                 refresh_bus = wf_bus_open(WF_NM_WORKER_TIMEOUT_US);
             }
@@ -1878,7 +1856,6 @@ static void *wf_snapshot_thread(void *arg) {
         int resumed = 0;
         (void)wf_snapshot_wait(signal_bus, wait_ms, &resumed);
         if (resumed) {
-            wf_trace("resume detected");
             sig.state_dirty = 1;
             sig.saved_dirty = 1;
             sig.reconnect = 1;

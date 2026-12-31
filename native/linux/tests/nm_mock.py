@@ -218,6 +218,7 @@ class Device(PropsObject):
                 (WIFI_IFACE, "ActiveAccessPoint"): obj("/"),
                 (WIFI_IFACE, "Scanning"): dbus.Boolean(False),
                 (WIFI_IFACE, "LastScan"): i64(state.last_scan),
+                (WIFI_IFACE, "Bitrate"): u32(state.bitrate),
             },
         )
 
@@ -401,6 +402,8 @@ class MockState:
         self.pending_source = None
         off_file = os.environ.get("WF_MOCK_OFF_FILE", "")
         self.off_state = bool(off_file and os.path.exists(off_file))
+        self.bitrate = 1000
+        self.bitrate_ticks = 0
 
         # (path, ssid, bssid, strength, freq, rate, flags, wpa, rsn, advertised)
         ap_specs = [
@@ -506,6 +509,15 @@ class MockState:
             self.off_state = state
             self.set_props(self.manager, [
                 (NM_IFACE, "WirelessEnabled", dbus.Boolean(not state)),
+            ])
+        self.bitrate_ticks += 1
+        if self.bitrate_ticks >= 10:
+            self.bitrate_ticks = 0
+            self.bitrate += 1000
+            # NetworkManager emits Device.Wireless Bitrate changes while
+            # connected; whyfy's snapshot must ignore them.
+            self.set_props(self.device, [
+                (WIFI_IFACE, "Bitrate", u32(self.bitrate)),
             ])
         return True
 
