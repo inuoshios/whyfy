@@ -569,6 +569,46 @@ static void test_positioning(void) {
     check(body.left >= 16 && body.top >= 16, "200%% DPI: body clamped inside work area");
 }
 
+static void test_live_placement(void) {
+    HWND hwnd = wf_ui_debug_hwnd();
+    run_update(JSON_LIVE_GOOD);
+    wf_ui_debug_open();
+    check(wf_ui_is_open() == 1 && IsWindowVisible(hwnd), "popover open for live placement test");
+    NOTIFYICONIDENTIFIER id;
+    memset(&id, 0, sizeof(id));
+    id.cbSize = sizeof(id);
+    id.hWnd = hwnd;
+    id.uID = 1;
+    RECT icon;
+    HRESULT hr = Shell_NotifyIconGetRect(&id, &icon);
+    if (SUCCEEDED(hr)) {
+        HMONITOR mon = MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            UINT dpi = GetDpiForWindow(hwnd);
+            if (dpi < 48) dpi = 96;
+            int ex = 0, ey = 0, ew = 0, eh = 0;
+            wf_ui_debug_position(&mi.rcWork, &icon, 1, dpi, wf_ui_debug_body_height(),
+                                 &ex, &ey, &ew, &eh);
+            RECT actual;
+            GetWindowRect(hwnd, &actual);
+            check(abs((int)actual.left - ex) <= 2 && abs((int)actual.top - ey) <= 2 &&
+                  abs((int)(actual.right - actual.left) - ew) <= 2 &&
+                  abs((int)(actual.bottom - actual.top) - eh) <= 2,
+                  "live popover is positioned beside the tray icon (got %ld,%ld %ldx%ld expected %d,%d %dx%d)",
+                  actual.left, actual.top, actual.right - actual.left, actual.bottom - actual.top,
+                  ex, ey, ew, eh);
+        }
+    } else {
+        log_line("live icon rect unavailable from Shell_NotifyIconGetRect (hr=0x%08lX); pure placement tests cover edges",
+                 (unsigned long)hr);
+    }
+    wf_ui_debug_close();
+    check(!IsWindowVisible(hwnd), "popover window is hidden after close");
+}
+
 static void test_json_validation(void) {
     run_update(JSON_LIVE_GOOD);
     check(strcmp(wf_ui_debug_model_ssid(), "Home 5G") == 0, "valid live model applied");
@@ -607,6 +647,7 @@ static void test_mouse_controls(void) {
     wf_ui_take_clicks();
     wf_ui_debug_open();
     check(wf_ui_is_open() == 1, "popover opens from debug open");
+    check(IsWindowVisible(wf_ui_debug_hwnd()) != 0, "popover window is visible while open");
 
     struct {
         WfControl ctrl;
@@ -917,6 +958,17 @@ static void test_performance_and_handles(void) {
     check(idle_open_ms < 100.0, "idle pump for 1 s open uses near-zero CPU (%.2f ms)",
           idle_open_ms);
 
+    /* Pump wakes promptly when input is queued while the popover is open. */
+    if (!wf_ui_is_open()) wf_ui_debug_open();
+    ULONGLONG pump_start = GetTickCount64();
+    PostMessageW(wf_ui_debug_hwnd(), WM_KEYDOWN, VK_TAB, 0);
+    wf_ui_pump(1.5);
+    ULONGLONG pump_elapsed = GetTickCount64() - pump_start;
+    log_line("metrics pump_wake_ms=%llu", pump_elapsed);
+    check(pump_elapsed < 500, "pump returns early on queued key input (%llu ms)", pump_elapsed);
+    check(wf_ui_debug_focused() == WF_CTRL_SCAN, "pump dispatched the queued Tab key");
+    SendMessageW(wf_ui_debug_hwnd(), WM_KEYDOWN, VK_ESCAPE, 0);
+
     /* Many open/update/close cycles. */
     get_metrics(&before);
     for (int i = 0; i < 100; i++) {
@@ -992,6 +1044,7 @@ int wf_test_run(void) {
     test_tray_icons();
     test_tray_and_model();
     test_positioning();
+    test_live_placement();
     test_json_validation();
     test_mouse_controls();
     test_keyboard();

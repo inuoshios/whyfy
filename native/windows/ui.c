@@ -1437,6 +1437,7 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         case WM_LBUTTONDOWN: {
             if (!g_visible) return 0;
+            g_mouse_down = 1;
             SetCapture(hwnd);
             POINT pt = {((int)(short)LOWORD(lParam)), ((int)(short)HIWORD(lParam))};
             g_inter.pressed = control_at_client_px(pt.x, pt.y);
@@ -1448,11 +1449,12 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
         case WM_LBUTTONUP: {
             if (!g_visible) return 0;
-            if (GetCapture() == hwnd) ReleaseCapture();
             POINT pt = {((int)(short)LOWORD(lParam)), ((int)(short)HIWORD(lParam))};
             WfControl c = control_at_client_px(pt.x, pt.y);
             WfControl pressed = g_inter.pressed;
             g_inter.pressed = WF_CTRL_NONE;
+            g_mouse_down = 0;
+            if (GetCapture() == hwnd) ReleaseCapture();
             if (c != WF_CTRL_NONE && pressed != WF_CTRL_NONE && c == pressed) {
                 wf_activate_control(c);
             } else {
@@ -1462,7 +1464,9 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
         case WM_CAPTURECHANGED:
-            if (g_inter.pressed != WF_CTRL_NONE) {
+            /* The normal mouse-up releases capture before WM_LBUTTONUP, so
+             * keep the pressed control until the button-up click resolves it. */
+            if (!g_mouse_down && g_inter.pressed != WF_CTRL_NONE) {
                 g_inter.pressed = WF_CTRL_NONE;
                 wf_redraw_if_visible();
             }
