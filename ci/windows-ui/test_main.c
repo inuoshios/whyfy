@@ -641,6 +641,61 @@ static void test_json_validation(void) {
     check(wf_ui_debug_body_height() >= 0.0f, "layout hook reachable");
 }
 
+static void test_window_lifecycle(void) {
+    run_update(JSON_LIVE_GOOD);
+    wf_ui_debug_open();
+    HWND hwnd = wf_ui_debug_hwnd();
+    check(wf_ui_is_open() == 1 && IsWindow(hwnd), "window lifecycle: popover open");
+    LRESULT closed = SendMessageW(hwnd, WM_CLOSE, 0, 0);
+    check(closed == 0 && wf_ui_is_open() == 0 && IsWindow(hwnd) && !IsWindowVisible(hwnd),
+          "WM_CLOSE hides the popover and keeps the window alive");
+    wf_ui_debug_tray_click(NIN_SELECT);
+    check(wf_ui_is_open() == 1, "tray can reopen after WM_CLOSE");
+
+    SendMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+    check(wf_ui_is_open() == 0 && IsWindow(hwnd) && !IsWindowVisible(hwnd),
+          "SC_CLOSE (Alt+F4) hides the popover instead of destroying it");
+    wf_ui_debug_tray_click(NIN_SELECT);
+    check(wf_ui_is_open() == 1, "tray can reopen after Alt+F4");
+
+    LRESULT queried = SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0);
+    check(queried == TRUE && wf_ui_is_open() == 0 && IsWindow(hwnd),
+          "WM_QUERYENDSESSION hides the popover and allows logoff");
+    SendMessageW(hwnd, WM_ENDSESSION, 0, 0);
+    WfDebugTrayState st;
+    wf_ui_debug_tray_state(&st);
+    check(st.added == 1, "WM_ENDSESSION(FALSE) leaves the tray icon alone");
+    wf_ui_debug_open();
+    SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0);
+    SendMessageW(hwnd, WM_ENDSESSION, TRUE, 0);
+    wf_ui_debug_tray_state(&st);
+    check(st.added == 0 && IsWindow(hwnd), "WM_ENDSESSION(TRUE) removes the tray icon cleanly");
+    wf_ui_debug_simulate_taskbar_created();
+    wf_ui_debug_tray_state(&st);
+    check(st.added == 1, "tray icon restored after logoff test");
+
+    wf_ui_debug_open();
+    HWND old_hwnd = wf_ui_debug_hwnd();
+    wf_ui_debug_destroy_window();
+    HWND new_hwnd = wf_ui_debug_hwnd();
+    wf_ui_debug_tray_state(&st);
+    check(new_hwnd != NULL && new_hwnd != old_hwnd && !IsWindow(old_hwnd),
+          "unexpected WM_DESTROY recreates the popover window");
+    check(wf_ui_is_open() == 0 && st.added == 1,
+          "unexpected WM_DESTROY restores the tray icon on the new window");
+    wf_ui_debug_tray_click(NIN_SELECT);
+    check(wf_ui_is_open() == 1 && IsWindowVisible(new_hwnd),
+          "tray opens the recreated popover window");
+    RECT scanR;
+    check(wf_ui_debug_control_rect_px(WF_CTRL_SCAN, &scanR), "controls exist on recreated window");
+    int sx, sy;
+    rect_center(&scanR, &sx, &sy);
+    wf_ui_take_clicks();
+    send_click(new_hwnd, sx, sy);
+    check(wf_ui_take_clicks() == WF_CLICK_SCAN, "recreated window still handles clicks");
+    wf_ui_debug_close();
+}
+
 static void test_numeric_bounds(void) {
     HWND hwnd = wf_ui_debug_hwnd();
     (void)hwnd;
@@ -1103,6 +1158,7 @@ int wf_test_run(void) {
     test_live_placement();
     test_json_validation();
     test_numeric_bounds();
+    test_window_lifecycle();
     test_mouse_controls();
     test_keyboard();
     test_accessibility();

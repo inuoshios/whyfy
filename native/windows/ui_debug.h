@@ -40,6 +40,7 @@ int wf_ui_debug_icon_png(const char *path, int size_px, int bars, int tone, int 
                          int high_contrast, int bg_kind);
 void wf_ui_debug_position(const RECT *work, const RECT *icon, int has_icon, unsigned dpi,
                           float body_h, int *x, int *y, int *w, int *h);
+void wf_ui_debug_destroy_window(void);
 void wf_ui_debug_shutdown(void);
 void wf_render_debug_reset_clip(void);
 int wf_render_debug_clip_violations(void);

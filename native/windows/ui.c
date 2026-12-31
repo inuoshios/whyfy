@@ -86,11 +86,14 @@ static int g_tray_icon_px;
 static int g_tray_icon_dark;
 static int g_tray_icon_hc;
 static wchar_t g_tray_tip[128];
+static int g_class_registered;
+static int g_cleanup_destroying;
 
 static const wchar_t *WF_CLASS_NAME = L"WhyfyPopoverWindow";
 
 static int wf_present_popover_internal(int reposition);
 static void wf_tray_remove_internal(void);
+static int wf_create_popover_window(void);
 
 /* ---- Console attach for CLI modes ------------------------------------ */
 
@@ -1373,6 +1376,48 @@ static void wf_focus_step(int dir) {
 
 static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_CLOSE:
+            wf_hide_popover(0);
+            return 0;
+        case WM_SYSCOMMAND:
+            if ((wParam & 0xFFF0) == SC_CLOSE) {
+                wf_hide_popover(0);
+                return 0;
+            }
+            break;
+        case WM_QUERYENDSESSION:
+            wf_hide_popover(0);
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wParam) {
+                wf_hide_popover(0);
+                wf_tray_remove_internal();
+            }
+            return 0;
+        case WM_DESTROY:
+            if (hwnd == g_hwnd) {
+                g_hwnd = NULL;
+                g_visible = 0;
+                g_inter.hover = WF_CTRL_NONE;
+                g_inter.pressed = WF_CTRL_NONE;
+                g_inter.focused = WF_CTRL_NONE;
+                g_mouse_down = 0;
+                g_layout_valid = 0;
+                if (!g_cleanup_destroying) {
+                    /* Unexpected destruction: remove the tray registration that
+                     * pointed at the old window, then recreate the window and
+                     * put the icon back on it. */
+                    wf_tray_remove_internal();
+                    g_nid.hWnd = NULL;
+                    if (wf_create_popover_window()) {
+                        wf_update_tray_visuals(1);
+                        wf_tray_add();
+                    } else {
+                        g_ui_ready = 0;
+                    }
+                }
+            }
+            return 0;
         case WM_NCHITTEST: {
             POINT pt = {((int)(short)LOWORD(lParam)), ((int)(short)HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);
@@ -1589,12 +1634,33 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-/* ---- Cleanup --------------------------------------------------------- */
+/* ---- Window creation / cleanup -------------------------------------- */
+
+static int wf_create_popover_window(void) {
+    if (g_hwnd) return 1;
+    if (!g_class_registered) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = wf_wnd_proc;
+        wc.hInstance = g_hinst;
+        wc.lpszClassName = WF_CLASS_NAME;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            return 0;
+        }
+        g_class_registered = 1;
+    }
+    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, WF_CLASS_NAME,
+                             L"Whyfy", WS_POPUP, 0, 0, 100, 100, NULL, NULL, g_hinst, NULL);
+    return g_hwnd != NULL;
+}
 
 static void wf_ui_cleanup(void) {
     if (g_cleaned) return;
     g_cleaned = 1;
     g_ui_ready = 0;
+    g_cleanup_destroying = 1;
     if (g_hwnd) {
         wf_hide_popover(0);
         wf_tray_remove_internal();
@@ -1603,6 +1669,7 @@ static void wf_ui_cleanup(void) {
     } else {
         wf_tray_remove_internal();
     }
+    g_cleanup_destroying = 0;
     if (g_tray_icon) {
         DestroyIcon(g_tray_icon);
         g_tray_icon = NULL;
@@ -1661,19 +1728,8 @@ void wf_ui_init(void) {
     memset(&g_layout, 0, sizeof(g_layout));
     memset(&g_inter, 0, sizeof(g_inter));
 
-    WNDCLASSEXW wc;
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = wf_wnd_proc;
-    wc.hInstance = g_hinst;
-    wc.lpszClassName = WF_CLASS_NAME;
-    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
-    RegisterClassExW(&wc);
-
     g_taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
-    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, WF_CLASS_NAME,
-                             L"Whyfy", WS_POPUP, 0, 0, 100, 100, NULL, NULL, g_hinst, NULL);
-    if (!g_hwnd) {
+    if (!wf_create_popover_window()) {
         wf_render_shutdown();
         return;
     }
@@ -1955,6 +2011,10 @@ void wf_ui_debug_position(const RECT *work, const RECT *icon, int has_icon, unsi
     if (y) *y = oy;
     if (w) *w = ow;
     if (h) *h = oh;
+}
+
+void wf_ui_debug_destroy_window(void) {
+    if (g_hwnd) DestroyWindow(g_hwnd);
 }
 
 void wf_ui_debug_shutdown(void) { wf_ui_cleanup(); }
