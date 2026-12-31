@@ -229,18 +229,14 @@ for _ in $(seq 1 100); do
 done
 [ -s "$TRAY_STATE" ] || { cat "$TRAY_LOG" >&2; fail "tray host did not see app registration"; }
 
-app_env() {
-    env HOME="$APP_HOME" \
+start_app() {
+    local label=$1
+    HOME="$APP_HOME" \
         XDG_CONFIG_HOME="$APP_HOME/.config" \
         XDG_STATE_HOME="$APP_HOME/.local/state" \
         XDG_RUNTIME_DIR="$RUN_DIR" \
         XDG_CACHE_HOME="$CACHE_DIR" \
-        "$@"
-}
-
-start_app() {
-    local label=$1
-    app_env "$WHYFY_BIN" > "$WORK/app-$label.out" 2>&1 &
+        "$WHYFY_BIN" > "$WORK/app-$label.out" 2>&1 &
     APP_PID=$!
     local seen=0
     for _ in $(seq 1 150); do
