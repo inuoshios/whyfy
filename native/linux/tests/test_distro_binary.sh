@@ -43,7 +43,7 @@ run_deb() {
         apt-get install -y -qq --no-install-recommends \
             libgtk-3-0 libglib2.0-0 libsystemd0 \
             python3 python3-dbus python3-gi \
-            dbus dbus-x11 xvfb fonts-dejavu-core >> /tmp/whyfy-apt.log 2>&1 || {
+            dbus dbus-x11 xvfb xauth fonts-dejavu-core >> /tmp/whyfy-apt.log 2>&1 || {
             cat /tmp/whyfy-apt.log >&2
             exit 2
         }
