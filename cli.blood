@@ -97,7 +97,7 @@ fn print_result(result: whyfy.protocol.ScanResult) -> u8 needs { std.sys.Stdio }
     0u8
 }
 
-pub fn scan(p: whyfy.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, whyfy.platform.Sys } fails { std.sys.IoError } {
+pub fn scan(p: whyfy.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, whyfy.platform.Platform } fails { std.sys.IoError } {
     // Make sure the directory exists so a request can be queued before the first app launch.
     match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
         .Ok(_) => {}
@@ -152,7 +152,7 @@ pub fn scan(p: whyfy.paths.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.s
     1u8
 }
 
-pub fn set_login(on: bool) -> u8 needs { whyfy.platform.Sys, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn set_login(on: bool) -> u8 needs { whyfy.platform.Platform, std.sys.Stdio } fails { std.sys.IoError } {
     let rc = whyfy.platform.login_item_set(on)
     let verb = if on { "enable" } else { "disable" }
     if rc != 0i32 {

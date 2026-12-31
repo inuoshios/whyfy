@@ -3,7 +3,7 @@ namespace whyfy
 const VERSION: str = "1.0.6"
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, whyfy.platform.Sys } {
+    provide { std.sys.Host, whyfy.platform.Sys, whyfy.platform.Platform.Live } {
         let args = std.os.args()
         let mode = if args.len() > 0u64 { "${args[0]}" } else { "" }
         if mode.len() == 0u64 || mode == "--menu" {
