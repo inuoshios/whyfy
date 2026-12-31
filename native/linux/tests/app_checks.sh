@@ -20,6 +20,30 @@ export XDG_STATE_HOME="$BASE/state"
 export XDG_RUNTIME_DIR="$BASE/run"
 export HOME="$BASE/home"
 
+STATUS="$XDG_STATE_HOME/whyfy/status.txt"
+LOG="$XDG_STATE_HOME/whyfy/logs/whyfy.log"
+
+on_error() {
+    local rc=$?
+    local line=$1
+    local cmd=$2
+    echo "app_checks failed at line ${line} (rc=${rc}): ${cmd}" >&2
+    if [ -f "$STATUS" ]; then
+        echo "--- status" >&2
+        cat "$STATUS" >&2
+    fi
+    if [ -f "$LOG" ]; then
+        echo "--- log" >&2
+        tail -80 "$LOG" >&2
+    fi
+    if [ -f "$BASE/app.out" ]; then
+        echo "--- app stdout/stderr" >&2
+        cat "$BASE/app.out" >&2
+    fi
+    exit "$rc"
+}
+trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
+
 cat > "$BASE/config/whyfy/config.json" <<'JSON'
 {
   "scan_interval": "1s",
@@ -51,7 +75,6 @@ cleanup_app() {
 }
 trap cleanup_app EXIT
 
-STATUS="$XDG_STATE_HOME/whyfy/status.txt"
 switched=0
 for _ in $(seq 1 400); do
     if ! kill -0 "$APP_PID" 2>/dev/null; then
@@ -74,7 +97,7 @@ if [ "$switched" -ne 1 ]; then
     exit 1
 fi
 
-LOG="$XDG_STATE_HOME/whyfy/logs/whyfy.log"
+echo "-- app switched; checking logs"
 test -f "$LOG"
 grep -q 'whyfy starting' "$LOG"
 grep -q "connected to ${INITIAL_SSID}" "$LOG"
@@ -91,10 +114,13 @@ echo "-- single instance"
 timeout 5 "$WHYFY_BIN" > "$BASE/second.out" 2>&1
 kill -0 "$APP_PID"
 
-echo "-- CLI status and scan"
+echo "-- CLI status"
 timeout 5 "$WHYFY_BIN" --status > "$BASE/status.out"
 grep -q "ssid: ${TARGET_SSID}" "$BASE/status.out"
+
+echo "-- CLI scan"
 timeout 25 "$WHYFY_BIN" --scan > "$BASE/scan.out"
+cat "$BASE/scan.out"
 grep -q "${TARGET_SSID}" "$BASE/scan.out"
 grep -Eq '[0-9]+ dBm' "$BASE/scan.out"
 
