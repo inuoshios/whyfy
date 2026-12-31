@@ -133,7 +133,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Whyfy <noreply@whyfy.invalid>
 Installed-Size: ${installed_kb}
-Depends: libc6 (>= 2.34), libgtk-3-0t64 | libgtk-3-0, libglib2.0-0t64 | libglib2.0-0, libatk1.0-0t64 | libatk1.0-0, libpango-1.0-0, libpangocairo-1.0-0, libcairo2, libsystemd0, network-manager
+Depends: libc6 (>= 2.36), libgtk-3-0t64 | libgtk-3-0, libglib2.0-0t64 (>= 2.76) | libglib2.0-0 (>= 2.76), libatk1.0-0t64 | libatk1.0-0, libpango-1.0-0, libpangocairo-1.0-0, libcairo2, libsystemd0, network-manager
 Homepage: https://github.com/inuoshios/whyfy
 Description: Wi-Fi switcher that moves to stronger saved networks
  Whyfy lives in the system tray, watches the current Wi-Fi connection,

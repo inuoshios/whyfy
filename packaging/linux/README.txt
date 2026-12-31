@@ -7,9 +7,12 @@ reconnects when the connection drops. On Linux it uses NetworkManager.
 
 Requirements
 ------------
-- x86-64 Linux with glibc 2.34 or newer
-- GTK 3, GLib/GIO, Cairo/Pango, libsystemd
+- x86-64 Linux with glibc 2.36 or newer and GLib 2.76 or newer
+- GTK 3, GIO, Cairo/Pango, libsystemd
 - NetworkManager managing the Wi-Fi adapter
+- Built on Ubuntu 24.04; tested on Ubuntu 24.04, Debian 13 and Fedora 45.
+  Debian 12 (GLib 2.74) and Ubuntu 22.04 (glibc 2.35) do not meet these
+  library requirements and the binary does not run there.
 
 Install from the tarball (current user, no root)
 ------------------------------------------------
