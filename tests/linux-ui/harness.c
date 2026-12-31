@@ -531,6 +531,29 @@ static gboolean read_menu_layout(FakeWatcher *fw, char labels[][64], int max_lab
     return ok && count > 0;
 }
 
+static int menu_prop_int(FakeWatcher *fw, int id, const char *prop) {
+    GError *error = NULL;
+    GVariant *reply = fake_menu_call(fw, "GetProperty",
+                                     g_variant_new("(is)", id, prop),
+                                     G_VARIANT_TYPE("(v)"), &error);
+    if (reply == NULL) {
+        if (error != NULL) g_error_free(error);
+        return -1;
+    }
+    GVariant *v = g_variant_get_child_value(reply, 0);
+    GVariant *inner = g_variant_get_variant(v);
+    int out = -1;
+    if (g_variant_is_of_type(inner, G_VARIANT_TYPE_BOOLEAN)) {
+        out = g_variant_get_boolean(inner) ? 1 : 0;
+    } else if (g_variant_is_of_type(inner, G_VARIANT_TYPE_INT32)) {
+        out = g_variant_get_int32(inner);
+    }
+    g_variant_unref(inner);
+    g_variant_unref(v);
+    g_variant_unref(reply);
+    return out;
+}
+
 static char *item_title(FakeWatcher *fw) {
     GError *error = NULL;
     GVariant *v = fake_item_get_property(fw, "org.kde.StatusNotifierItem", "Title", &error);
@@ -1513,6 +1536,43 @@ static void test_menu(void) {
     pump_for_ms(80);
     CHECK(read_menu_layout(&fw, labels, 8, &count, &auto_state, NULL) && auto_state == 1,
           "Auto switch returns to checked with live model");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 1,
+          "Scan now is enabled while Wi-Fi is on");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 1,
+          "Auto switch is enabled in live mode");
+
+    /* Wi-Fi off: the app skips manual scans, so Scan now is disabled. */
+    update_fixture("live-offline.json");
+    pump_for_ms(80);
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 0,
+          "Scan now is disabled while Wi-Fi is off");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 1,
+          "Auto switch stays toggleable while Wi-Fi is off");
+    CHECK(wf_ui_take_clicks() == 0u, "clicks empty before Wi-Fi-off menu click");
+    CHECK(menu_event(&fw, WF_SNI_MENU_SCAN, "clicked"), "disabled Scan now event accepted");
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == 0u, "disabled Scan now emits no click");
+
+    /* Permission mode: both actions are hidden from the popover (and ignored
+     * by the app until allowed), so neither may look active in the tray menu. */
+    update_fixture("permission.json");
+    pump_for_ms(80);
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 0,
+          "Scan now is disabled in permission mode");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 0,
+          "Auto switch is disabled in permission mode");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "toggle-state") == 0,
+          "Auto switch is unchecked in permission mode");
+    CHECK(wf_ui_take_clicks() == 0u, "clicks empty before permission menu click");
+    CHECK(menu_event(&fw, WF_SNI_MENU_AUTO, "clicked"), "disabled Auto switch event accepted");
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == 0u, "disabled Auto switch emits no click");
+
+    update_fixture("live.json");
+    pump_for_ms(80);
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 1 &&
+              menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 1,
+          "both menu actions return to enabled with live model");
 
     /* GetGroupProperties + GetProperty + AboutToShow. */
     GVariantBuilder ids_b;

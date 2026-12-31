@@ -46,6 +46,8 @@ typedef struct WfSni {
     gboolean available;
     gboolean available_known;
     gboolean auto_on;
+    gboolean scan_enabled;
+    gboolean auto_enabled;
     guint32 menu_revision;
     guint register_retry_timer;
     guint register_retry_ms;
@@ -279,6 +281,16 @@ static gboolean menu_id_valid(int id) {
     return id >= 0 && id <= WF_SNI_MENU_QUIT;
 }
 
+static gboolean menu_item_enabled(const WfSni *sni, int id) {
+    if (id == WF_SNI_MENU_SCAN) {
+        return sni->scan_enabled;
+    }
+    if (id == WF_SNI_MENU_AUTO) {
+        return sni->auto_enabled;
+    }
+    return id >= WF_SNI_MENU_OPEN && id <= WF_SNI_MENU_QUIT;
+}
+
 /* Returns a floating a{sv} variant with all properties for a menu item. */
 static GVariant *menu_props(WfSni *sni, int id) {
     GVariantBuilder b;
@@ -292,11 +304,13 @@ static GVariant *menu_props(WfSni *sni, int id) {
         g_variant_builder_add(&b, "{sv}", "label", g_variant_new_string(menu_label(id)));
         g_variant_builder_add(&b, "{sv}", "type", g_variant_new_string("standard"));
         g_variant_builder_add(&b, "{sv}", "visible", g_variant_new_boolean(TRUE));
-        g_variant_builder_add(&b, "{sv}", "enabled", g_variant_new_boolean(TRUE));
+        g_variant_builder_add(&b, "{sv}", "enabled",
+                              g_variant_new_boolean(menu_item_enabled(sni, id)));
         if (id == WF_SNI_MENU_AUTO) {
             g_variant_builder_add(&b, "{sv}", "toggle-type", g_variant_new_string("checkmark"));
+            gboolean checked = sni->auto_enabled && sni->auto_on;
             g_variant_builder_add(&b, "{sv}", "toggle-state",
-                                  g_variant_new_int32(sni->auto_on ? 1 : 0));
+                                  g_variant_new_int32(checked ? 1 : 0));
         }
     } else {
         g_variant_builder_add(&b, "{sv}", "visible", g_variant_new_boolean(FALSE));
@@ -324,6 +338,9 @@ static GVariant *build_menu_node(WfSni *sni, int id, int depth) {
 static char *take_activation_token(WfSni *sni);
 
 static void menu_dispatch_click(WfSni *sni, int id) {
+    if (!menu_item_enabled(sni, id)) {
+        return;
+    }
     char *token = take_activation_token(sni);
     if (id >= WF_SNI_MENU_OPEN && id <= WF_SNI_MENU_QUIT && sni->on_menu != NULL) {
         sni->on_menu(sni->user, id, token);
@@ -978,15 +995,20 @@ void wf_sni_set_dark(WfSni *sni, gboolean dark) {
     sni->dark = dark;
 }
 
-void wf_sni_set_auto_on(WfSni *sni, gboolean auto_on) {
+void wf_sni_set_menu_state(WfSni *sni, gboolean auto_on, gboolean scan_enabled,
+                           gboolean auto_enabled) {
     if (sni == NULL) {
         return;
     }
     gboolean on = auto_on ? TRUE : FALSE;
-    if (sni->auto_on == on) {
+    gboolean scan = scan_enabled ? TRUE : FALSE;
+    gboolean auto_ok = auto_enabled ? TRUE : FALSE;
+    if (sni->auto_on == on && sni->scan_enabled == scan && sni->auto_enabled == auto_ok) {
         return;
     }
     sni->auto_on = on;
+    sni->scan_enabled = scan;
+    sni->auto_enabled = auto_ok;
     sni->menu_revision++;
     if (sni->conn != NULL) {
         g_dbus_connection_emit_signal(
