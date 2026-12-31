@@ -1,0 +1,25 @@
+{
+  "mode": "live",
+  "menu_title": "∞ −46",
+  "chip": "Watching",
+  "chip_tone": "accent",
+  "ssid": "Home 5G",
+  "meta": "Sparkly · WPA2 · 802.11ax",
+  "rssi": "−46",
+  "rssi_unit": "dBm",
+  "mood": "good",
+  "spark": [-60, -57, -58, -54, -55, -52, -50, -51, -48, -47, -46, -45],
+  "auto_on": true,
+  "auto_caption": "On · watching saved networks",
+  "nearby_chip": "3 in range",
+  "rows": [
+    {"ssid": "Home 5G", "sub": "Strongest saved network", "badge": "Connected", "rssi": "−46", "rssi_unit": "dBm", "bars": 4, "tone": "accent", "current": true, "best": false},
+    {"ssid": "Studio", "sub": "Saved network", "badge": "", "rssi": "−63", "rssi_unit": "dBm", "bars": 3, "tone": "normal", "current": false, "best": false},
+    {"ssid": "Café Lumen", "sub": "Saved network", "badge": "", "rssi": "−74", "rssi_unit": "dBm", "bars": 1, "tone": "weak", "current": false, "best": false}
+  ],
+  "login_on": true,
+  "permission_title": "",
+  "permission_body": "",
+  "permission_button": "",
+  "notice": ""
+}
