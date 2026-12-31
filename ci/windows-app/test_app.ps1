@@ -341,7 +341,8 @@ try {
     Check ($windowOk -and $hwnd -ne [IntPtr]::Zero) 'popover window exists for the running process'
     Check ([WhyfyWin]::CountWindows('WhyfyPopoverWindow', 0) -eq 1) 'exactly one Whyfy popover window exists at startup'
     Check (-not [WhyfyWin]::IsWindowVisible($hwnd)) 'popover starts hidden'
-    Check ([WhyfyWin]::TrayIconRegistered($hwnd)) 'release app notification-area icon is registered with Explorer'
+    $trayOk = Wait-Until { [WhyfyWin]::TrayIconRegistered($hwnd) } 5000 100
+    Check $trayOk 'release app notification-area icon is registered with Explorer'
 
     $console = Test-NoConsole $proc.Id
     Check $console.Ok ("release app has no console window ({0})" -f $console.Detail)

@@ -71,9 +71,8 @@ $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = 'cmd.exe'
 $psi.UseShellExecute = $false
 $psi.ArgumentList.Add('/d')
-$psi.ArgumentList.Add('/s')
 $psi.ArgumentList.Add('/c')
-$psi.ArgumentList.Add("`"$Batch`"")
+$psi.ArgumentList.Add("call `"$Batch`"")
 $p = [System.Diagnostics.Process]::Start($psi)
 if (-not $p.WaitForExit(30000)) {
     try { $p.Kill($true) } catch {}
