@@ -1337,7 +1337,10 @@ expect_line "$WORK/sr0.txt" "join.ssid.result=1"
 : > "$WF_MOCK_ACTIVATION_LOG"
 echo 8000 > "$WF_MOCK_SUCCESS_DELAY_FILE"
 t_start=$(date +%s%3N)
-"$PROBE_BIN" join whyfy-test-fail > "$WORK/slow_rollback.txt" &
+(
+    "$PROBE_BIN" join whyfy-test-fail > "$WORK/slow_rollback.txt"
+    date +%s%3N > "$WORK/slow_rollback_join_end_ms"
+) &
 JPID=$!
 started=0
 for _ in $(seq 1 200); do
@@ -1355,25 +1358,30 @@ if [ "$started" -ne 1 ]; then
     cat "$WORK/mock.log" >&2 || true
     exit 1
 fi
-restored_ms=0
-for _ in $(seq 1 170); do
+restored_at_ms=0
+for _ in $(seq 1 340); do
     "$PROBE_BIN" current > "$WORK/slow_rollback_current.txt"
     if grep -qxF 'current.ssid=whyfy-test-a' "$WORK/slow_rollback_current.txt"; then
-        restored_ms=$(( $(date +%s%3N) - t_start ))
+        restored_at_ms=$(date +%s%3N)
         break
     fi
-    sleep 0.1
+    sleep 0.05
 done
 cat "$WORK/slow_rollback_current.txt"
-test "$restored_ms" -ne 0
+test "$restored_at_ms" -ne 0
+restored_ms=$(( restored_at_ms - t_start ))
 test "$restored_ms" -le 15000
 wait "$JPID"
-join_ms=$(( $(date +%s%3N) - t_start ))
+join_end_ms=$(cat "$WORK/slow_rollback_join_end_ms")
+join_ms=$(( join_end_ms - t_start ))
 cat "$WORK/slow_rollback.txt"
 expect_line "$WORK/slow_rollback.txt" "join.ssid.result=-24"
 echo "rollback.slow_restored_ms=$restored_ms"
 echo "rollback.slow_join_ms=$join_ms"
-if [ "$join_ms" -lt $((restored_ms - 500)) ]; then
+# Both the join and the state poll have 100 ms polling quantisation; allow
+# 500 ms ordering slack, far less than the ~2 s early return on the old 6 s
+# rollback timeout.
+if [ "$join_end_ms" -lt $((restored_at_ms - 500)) ]; then
     echo "FAIL: join returned before the old network was restored" >&2
     cat "$WORK/slow_rollback_current.txt" >&2
     exit 1
@@ -1918,7 +1926,7 @@ fi
 echo "adapter_removed.during_activation=no_rollback"
 rm -f "$WF_MOCK_NO_ADAPTER_FILE" "$WF_MOCK_HANG_FILE"
 
-echo "-- CLI --scan during an 8 s join is answered within its 20 s limit"
+echo "-- CLI --scan during an 8 s join is answered before its 20 s timeout"
 start_fresh_mock cli_scan
 echo 8000 > "$WF_MOCK_SUCCESS_DELAY_FILE"
 bash "$HERE/app_join_scan_check.sh" "$WHYFY_BIN" "$WORK"

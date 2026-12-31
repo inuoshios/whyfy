@@ -50,21 +50,6 @@ expect_regex() {
     fi
 }
 
-wait_current_state() {
-    local want=$1
-    local file=$2
-    local matched=0
-    for _ in $(seq 1 100); do
-        "$PROBE_BIN" current > "$file"
-        if grep -qxF -- "$want" "$file"; then
-            matched=1
-            break
-        fi
-        sleep 0.1
-    done
-    test "$matched" -eq 1
-}
-
 start_signal_log() {
     local name=$1
     rm -f "$WORK/sig_${name}.log"
@@ -636,8 +621,11 @@ if grep -qxF 'join.ssid.result=1' "$WORK/jroll.txt"; then
     exit 1
 fi
 expect_regex "$WORK/jroll.txt" '^join\.ssid\.result=-(12|14|23|24)$'
-wait_current_state "current.ssid=whyfy-test-b" "$WORK/current_rollback.txt"
+"$PROBE_BIN" current > "$WORK/current_rollback.txt"
+rollback_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/current_rollback.txt"
+echo "wrong_password.rollback_ms=$rollback_ms"
+test "$rollback_ms" -lt 20000
 expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
 stop_signal_log wrong_password
@@ -790,8 +778,11 @@ vanish_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/jvanish.txt"
 echo "target_vanished.join_ms=$vanish_ms"
 expect_regex "$WORK/jvanish.txt" '^join\.ssid\.result=-(12|14|23|24)$'
-wait_current_state "current.ssid=whyfy-test-b" "$WORK/current_vanish.txt"
+"$PROBE_BIN" current > "$WORK/current_vanish.txt"
+rollback_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/current_vanish.txt"
+echo "target_vanished.rollback_ms=$rollback_ms"
+test "$rollback_ms" -lt 20000
 expect_line "$WORK/current_vanish.txt" "current.result=1"
 expect_line "$WORK/current_vanish.txt" "current.ssid=whyfy-test-b"
 stop_signal_log target_vanished
@@ -828,8 +819,11 @@ dhcp_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/jdhcp.txt"
 echo "dhcp_failure.join_ms=$dhcp_ms"
 expect_regex "$WORK/jdhcp.txt" '^join\.ssid\.result=-(14|24)$'
-wait_current_state "current.ssid=whyfy-test-b" "$WORK/current_dhcp.txt"
+"$PROBE_BIN" current > "$WORK/current_dhcp.txt"
+rollback_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/current_dhcp.txt"
+echo "dhcp_failure.rollback_ms=$rollback_ms"
+test "$rollback_ms" -lt 20000
 expect_line "$WORK/current_dhcp.txt" "current.result=1"
 expect_line "$WORK/current_dhcp.txt" "current.ssid=whyfy-test-b"
 stop_signal_log dhcp_failure

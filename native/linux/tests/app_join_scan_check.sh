@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Verify a CLI --scan requested during an in-flight join is answered within its
-# 20 s limit, and that the app loop keeps running and finishes the join.
+# Verify a CLI --scan requested during this 8 s join is answered before the
+# CLI's 20 s timeout, and that the app loop keeps running and finishes the join.
+# A join that lasts longer than 20 s may time out with the CLI's readable
+# timeout message; that is the accepted shared CLI design.
 set -euo pipefail
 
 WHYFY_BIN=$1
