@@ -22,9 +22,14 @@
  *   Output buffers arrive as (pointer, capacity) with capacity in bytes. The
  *   caller always passes non-NULL pointers and buffers of the capacities noted
  *   in platform.blood; implementations must never write past the capacity.
- * - `mut` scalar outputs arrive as non-NULL pointers. Unless stated otherwise,
- *   an implementation zeros every output (lengths 0, integers 0) before doing
- *   work so error paths never leave stale values behind.
+ * - `mut` scalar outputs arrive as non-NULL pointers. Implementations never
+ *   zero caller byte buffers. The length/scalar outputs that are zeroed and
+ *   when are documented per function: wf_wifi_current and wf_scan_at zero
+ *   ssid_len, bssid_len, rssi, phy and security at entry (before any
+ *   handle/error check); wf_preferred_at zeroes *out_len at entry and, for a
+ *   valid index, sets it to the full name byte length even when the buffer is
+ *   too small (returning -1 without copying); wf_wifi_iface has no length
+ *   output and leaves the buffer untouched on failure.
  * - Success/failure codes use int32_t unless noted: 0 is success for
  *   operations whose return is a status code; functions that return counts
  *   or tri-state state return positive values for success (documented per
@@ -34,10 +39,14 @@
  *   no reading" and is never treated as a strong signal. Live readings from
  *   wf_wifi_current and RSSI values from a scan can be on different scales;
  *   callers never compare them.
- * - Handles are opaque, non-zero uint64_t values owned by the caller from
- *   start until release. 0 is always invalid. Job handles become invalid once
- *   release is called; callers never use a handle after release and never
- *   release the same handle twice.
+ * - Handles are opaque, non-zero uint64_t values returned by start and owned
+ *   by the caller until release. Only handle 0 is checked as invalid;
+ *   implementations do not validate other non-zero handles, so a non-zero
+ *   handle must be exactly one returned by start and still alive. A handle is
+ *   valid until release. Callers poll until a final (non-zero) result and
+ *   only then read results (wf_scan_count, wf_scan_at, wf_join_detail) or
+ *   release; they never call release while pending, never use a handle after
+ *   release, and never release the same handle twice.
  * - All input buffers and strings are borrowed only for the duration of the
  *   call. An implementation that needs data later (for example wf_join_start's
  *   SSID or wf_ui_update's JSON) must copy it during the call.
@@ -158,8 +167,15 @@ extern "C" {
  * security_label() maps to display text:
  *   0 Open, 1 WEP, 2/3 WPA, 4/5 WPA2, 7/8 WPA Enterprise,
  *   9/10 WPA2 Enterprise, 11/13 WPA3, 12 WPA3 Enterprise, 14/15 OWE.
- * A negative value means unknown. New backends should return the canonical
- * values below (2, 4, 7, 9, 11, 12, 14) and use -1 when the OS cannot tell.
+ * Negative values display as Unknown in whyfy.platform.security_label().
+ * On macOS, wf_wifi_current casts CoreWLAN's raw CWSecurity value;
+ * kCWSecurityUnknown (NSIntegerMax) truncates to -1 (WF_SECURITY_UNKNOWN).
+ * wf_scan_at on macOS uses supportsSecurity checks and falls back to 0
+ * (displayed as Open) when none of its known checks match. New Linux/Windows
+ * backends should map their OS security flags to the canonical non-negative
+ * values below (2, 4, 7, 9, 11, 12, 14; 0 only for genuinely open, 1 for WEP)
+ * and return WF_SECURITY_UNKNOWN (-1) when the OS cannot tell, instead of
+ * falling back to 0.
  */
 #define WF_SECURITY_UNKNOWN (-1)
 #define WF_SECURITY_OPEN 0
@@ -197,8 +213,11 @@ extern "C" {
 #define WF_SCAN_ERR_INVALID_HANDLE (-100)
 
 /*
- * Join job states returned by wf_join_poll. See wf_join_poll for the exact
- * macOS result set and the Linux/Windows backend meanings.
+ * Join job states returned by wf_join_poll. Only handle 0 is checked by
+ * wf_join_poll (returning WF_JOIN_ERR_INVALID_HANDLE) and wf_join_release
+ * treats handle 0 as a no-op; non-zero handles must be live handles from
+ * wf_join_start. See wf_join_poll for the exact macOS result set and the
+ * Linux/Windows backend meanings.
  */
 #define WF_JOIN_PENDING 0
 #define WF_JOIN_OK 1
@@ -245,18 +264,29 @@ void wf_ui_pump(double seconds);
  * Update the popover model from a UTF-8 JSON object in `json[0..len)`. The
  * bytes are borrowed only for the call. NULL or len == 0 is ignored; invalid
  * UTF-8/JSON or a non-object value is ignored. The object is the UiModel
- * defined in protocol.blood:
- *   mode ("live" shows the live card; any other value shows permission view),
- *   menu_title (status item title; empty means the fallback infinity glyph),
- *   chip, chip_tone ("warn", "muted", otherwise accent),
- *   ssid, meta, rssi, rssi_unit,
- *   mood ("weak" uses the warm accent, otherwise normal),
- *   spark (array of numbers for the sparkline; a single point is repeated),
- *   auto_on (bool), auto_caption, nearby_chip,
- *   rows (array of {ssid, sub, badge, rssi, rssi_unit, bars, tone, current,
- *         best}; tone is "accent", "weak" or "normal"; bars is 0..4),
- *   login_on (bool),
- *   permission_title, permission_body, permission_button, notice.
+ * defined in protocol.blood. Exact JSON field types:
+ *   mode: string ("live" shows the live card; any other value shows the
+ *         permission view),
+ *   menu_title: string (status item title; empty means the fallback infinity
+ *         glyph),
+ *   chip: string, chip_tone: string ("warn", "muted", otherwise accent),
+ *   ssid: string, meta: string,
+ *   rssi: string (already formatted by Blood, e.g. "-46" / a minus sign and
+ *         digits, or the em dash placeholder; never a JSON number),
+ *   rssi_unit: string (normally "dBm", empty when no reading),
+ *   mood: string ("weak" uses the warm accent, otherwise normal),
+ *   spark: array of numbers (i64 values for the sparkline; a single point is
+ *         repeated),
+ *   auto_on: boolean, auto_caption: string, nearby_chip: string,
+ *   rows: array of objects, each with:
+ *     ssid: string, sub: string, badge: string,
+ *     rssi: string (formatted like the model rssi, never a JSON number),
+ *     rssi_unit: string, bars: integer 0..4,
+ *     tone: string ("accent", "weak" or "normal"),
+ *     current: boolean, best: boolean,
+ *   login_on: boolean,
+ *   permission_title: string, permission_body: string,
+ *   permission_button: string, notice: string.
  * The native side only renders this model; it owns no switching policy. The
  * status item title updates even while the popover is closed. If the popover
  * is open, relayout and redraw immediately. Invalid bytes must not crash or
@@ -329,7 +359,9 @@ int32_t wf_wifi_power(void);
 int32_t wf_wifi_iface(uint8_t *out, uint64_t cap);
 
 /*
- * Read the current connection. All outputs are zeroed first. Returns:
+ * Read the current connection. The length/scalar outputs (ssid_len,
+ * bssid_len, rssi, phy, security) are zeroed first; the ssid/bssid buffers are
+ * written only on success. Returns:
  *   1  connected; ssid/ssid_len set to the UTF-8 SSID (1..ssid_cap bytes),
  *      rssi set to the live dBm reading, and when with_details != 0, bssid/
  *      bssid_len set if available and fits, phy and security set to the
@@ -365,26 +397,30 @@ uint64_t wf_scan_start(void);
 /*
  * Return the scan job state: WF_SCAN_PENDING (0) while running, WF_SCAN_DONE
  * (1) when records are ready, or a negative error code when the job failed
- * (WF_SCAN_ERR_* above; backend-specific negatives are allowed). Returns
- * WF_SCAN_ERR_INVALID_HANDLE (-100) for NULL/invalid handle. Safe to call from
- * the main thread while the worker runs (release/acquire synchronization).
+ * (WF_SCAN_ERR_* above; backend-specific negatives are allowed). Only handle
+ * 0 is checked, returning WF_SCAN_ERR_INVALID_HANDLE (-100); any other value
+ * must be a live handle returned by wf_scan_start. Safe to call from the main
+ * thread while the worker runs (release/acquire synchronization).
  */
 int32_t wf_scan_poll(uint64_t handle);
 
 /*
  * Return the number of records when the scan has finished successfully, else
- * 0. Only call after wf_scan_poll returned WF_SCAN_DONE. Record order is
- * whatever the OS scan returned; duplicate SSIDs/BSSIDs may be present.
+ * 0 (including handle 0). Only call after wf_scan_poll returned WF_SCAN_DONE
+ * and before wf_scan_release. Record order is whatever the OS scan returned;
+ * duplicate SSIDs/BSSIDs may be present.
  */
 int32_t wf_scan_count(uint64_t handle);
 
 /*
- * Copy record `idx` (0-based) from a finished job. All outputs are zeroed
- * first. Returns 0 on success, -1 when the handle is invalid, the job is not
- * done/has no such index, and -2 when the SSID does not fit in ssid_cap.
- * On success ssid_len is 1..ssid_cap; bssid_len is set when BSSID exists and
- * fits bssid_cap, otherwise 0; rssi, phy and security are from the record.
- * Only call after wf_scan_poll returned WF_SCAN_DONE.
+ * Copy record `idx` (0-based) from a finished job. ssid_len, bssid_len, rssi,
+ * phy and security are zeroed first; the ssid/bssid buffers are written only
+ * on success. Returns 0 on success, -1 when the handle is 0 or the job is not
+ * done/has no such index, and -2 when the SSID does not fit in ssid_cap. On
+ * success ssid_len is 1..ssid_cap; bssid_len is set when BSSID exists and
+ * fits bssid_cap, otherwise 0 and the bssid buffer is left untouched; rssi,
+ * phy and security are from the record. Only call after wf_scan_poll returned
+ * WF_SCAN_DONE and before wf_scan_release.
  */
 int32_t wf_scan_at(uint64_t handle, int32_t idx,
                    uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
@@ -392,8 +428,10 @@ int32_t wf_scan_at(uint64_t handle, int32_t idx,
                    int32_t *rssi, int32_t *phy, int32_t *security);
 
 /*
- * Release a scan job and all records owned by it. Safe to call with handle 0
- * or a pointer already NULL; the caller must not use the handle afterwards.
+ * Release a scan job and all records owned by it. Only call after polling has
+ * reached a final result (never while pending). Handle 0 is a safe no-op; the
+ * handle is valid until this call and must not be used afterwards. Release
+ * must be called exactly once for each non-zero started handle.
  */
 void wf_scan_release(uint64_t handle);
 
@@ -515,12 +553,14 @@ void wf_log_append(const uint8_t *path, uint64_t path_len,
                    const uint8_t *line, uint64_t line_len);
 
 /*
- * Open the log file `path[0..len)` in the OS log/text viewer. Creates the file
- * if it does not exist (macOS: Console.app via NSWorkspace, falling back to
- * default file opening). Returns 0 when launched/opened, -1 on empty path,
- * missing creation failure or launch failure. On Linux/Windows implement with
- * the native default viewer or return -1 when unavailable; must not block the
- * app loop for long.
+ * Open the log file `path[0..len)` in the OS log/text viewer. On macOS, if the
+ * file does not exist it attempts to create it, ignores the creation result,
+ * then opens it with Console.app via NSWorkspace and falls back to default
+ * file opening. Returns 0 when an open call succeeds and -1 for an empty path
+ * or when opening fails (including when the file is still absent because
+ * creation failed; creation failure is not reported separately). On
+ * Linux/Windows implement with the native default viewer or return -1 when
+ * unavailable; must not block the app loop for long.
  */
 int32_t wf_open_logs(const uint8_t *path, uint64_t len);
 
