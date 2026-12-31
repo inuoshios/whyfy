@@ -513,7 +513,7 @@ static void test_positioning(void) {
     wf_ui_debug_position(&work, &icon, 1, 96, 600.0f, &x, &y, &w, &h);
     win = (RECT){x, y, x + w, y + h};
     body_rect_from_window(&win, 96, &body);
-    check(w == 404 && h == 648, "100% popover window is 404x648 (got %dx%d)", w, h);
+    check(w == 404 && h == 648, "100%% popover window is 404x648 (got %dx%d)", w, h);
     check(body.right == 1920 - 8 && body.bottom == 1040 - 8,
           "bottom taskbar: body sits 8px inside work area (right=%ld bottom=%ld)", body.right, body.bottom);
     check(body.left >= 8 && body.top >= 8, "bottom taskbar: body clamped inside work area");
@@ -563,10 +563,10 @@ static void test_positioning(void) {
     wf_ui_debug_position(&work, &icon, 1, 192, 600.0f, &x, &y, &w, &h);
     win = (RECT){x, y, x + w, y + h};
     body_rect_from_window(&win, 192, &body);
-    check(w == 808 && h == 1296, "200% popover window doubles to 808x1296 (got %dx%d)", w, h);
+    check(w == 808 && h == 1296, "200%% popover window doubles to 808x1296 (got %dx%d)", w, h);
     check(body.right == 3840 - 16 && body.bottom == 2080 - 16,
-          "200% DPI: 16px gap at 200% (right=%ld bottom=%ld)", body.right, body.bottom);
-    check(body.left >= 16 && body.top >= 16, "200% DPI: body clamped inside work area");
+          "200%% DPI: 16px gap at 200%% (right=%ld bottom=%ld)", body.right, body.bottom);
+    check(body.left >= 16 && body.top >= 16, "200%% DPI: body clamped inside work area");
 }
 
 static void test_json_validation(void) {

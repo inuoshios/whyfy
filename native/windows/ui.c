@@ -65,6 +65,7 @@ static void *g_dib_bits;
 static int g_dib_w, g_dib_h;
 static int g_win_x, g_win_y, g_win_w, g_win_h;
 static int g_mouse_tracking;
+static int g_mouse_down;
 static int g_pump_wake;
 static int g_opening;
 static int g_in_present;
@@ -851,6 +852,9 @@ static int wf_tray_add(void) {
 static void wf_on_taskbar_created(void) {
     if (!g_ui_ready) return;
     g_tray_taskbar_readds++;
+    /* Explorer restarted and cleared its tray; deleting our old registration
+     * first also keeps a spurious/repeated TaskbarCreated message harmless. */
+    if (g_nid.hWnd) Shell_NotifyIconW(NIM_DELETE, &g_nid);
     g_tray_added = 0;
     wf_update_tray_visuals(1);
     wf_tray_add();
@@ -886,6 +890,7 @@ static void wf_hide_popover(int from_focus_loss) {
     g_inter.pressed = WF_CTRL_NONE;
     g_inter.focused = WF_CTRL_NONE;
     g_mouse_tracking = 0;
+    g_mouse_down = 0;
     if (from_focus_loss) {
         g_hidden_by_focus = 1;
         g_hidden_focus_tick = GetTickCount64();
