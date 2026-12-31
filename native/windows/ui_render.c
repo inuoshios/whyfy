@@ -33,15 +33,19 @@ static ID2D1StrokeStyle *g_round_stroke = NULL;
 #ifdef WF_UI_TEST
 static int g_clip_violations = 0;
 static char g_clip_note[256];
+static char g_list_note[64];
 
 void wf_render_debug_reset_clip(void) {
     g_clip_violations = 0;
     g_clip_note[0] = 0;
+    g_list_note[0] = 0;
 }
 
 int wf_render_debug_clip_violations(void) { return g_clip_violations; }
 
 const char *wf_render_debug_clip_note(void) { return g_clip_note; }
+
+const char *wf_render_debug_list_note(void) { return g_list_note; }
 
 static void debug_check_overhang(IDWriteTextLayout *layout, const char *where, WfRect rect,
                                  float horizontal_tolerance) {
@@ -1104,17 +1108,34 @@ static void draw_live(ID2D1RenderTarget *rt, const WfModel *m, const WfLayout *l
     draw_auto_card(rt, m, l, t, in, 0);
 
     WfRect section = l->section;
-    if (l->show_list) {
+    int truncated = m->row_count > 0 && l->visible_rows < m->row_count;
+    int show_section = l->show_list || truncated;
+    if (show_section) {
         draw_literal(rt, "SAVED NEARBY", 9.5f, 3, t->faint,
                      (WfRect){section.x + 4.0f, section.y + 2.5f, 140.0f, 13.0f}, 0, 0);
     }
-    if (l->show_list && m->nearby_chip.len > 0) {
-        float tw = measure_wfstr(&m->nearby_chip, 10.0f, 2);
+    char summary[64];
+    WfStr summary_str = {summary, 0};
+    const WfStr *chip_str = &m->nearby_chip;
+    if (show_section && truncated) {
+        snprintf(summary, sizeof(summary), "Showing %zu of %zu", l->visible_rows, m->row_count);
+        summary_str.len = strlen(summary);
+        chip_str = &summary_str;
+    }
+#ifdef WF_UI_TEST
+    if (show_section && truncated) {
+        snprintf(g_list_note, sizeof(g_list_note), "%s", summary);
+    } else {
+        g_list_note[0] = 0;
+    }
+#endif
+    if (show_section && chip_str->len > 0) {
+        float tw = measure_wfstr(chip_str, 10.0f, 2);
         float cw = tw + 16.0f;
         if (cw > 190.0f) cw = 190.0f;
         WfRect chip = {section.x + section.w - cw, section.y, cw, 18.0f};
         fill_stroke_rr(rt, chip, 9.0f, t->card, t->card_border, 1.0f);
-        draw_text_box(rt, &m->nearby_chip, 10.0f, 2, t->muted,
+        draw_text_box(rt, chip_str, 10.0f, 2, t->muted,
                       (WfRect){chip.x + 8.0f, chip.y + 2.5f, cw - 16.0f, 13.0f}, 1, 1);
     }
     draw_net_list(rt, m, l, t);
