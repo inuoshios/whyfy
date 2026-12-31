@@ -388,40 +388,61 @@ jobs:
         shell: bash
         working-directory: build/win-app-sim
         run: blood build whyfy_sim.main --target windows-x64 -o ../win-app-sim.exe
-      - name: Run simulated WLAN app loop
+      - name: Run simulated WLAN app loop cases
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = Join-Path (Get-Location) 'build\win-sim-run'
-          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
-          $env:WF_SIM_ROOT = $root
-          $status = 0
-          $simPsi = [System.Diagnostics.ProcessStartInfo]::new()
-          $simPsi.FileName = (Join-Path (Get-Location) 'build\win-app-sim.exe')
-          $simPsi.UseShellExecute = $false
-          $simPsi.WorkingDirectory = (Get-Location).Path
-          $simPsi.Environment['WF_SIM_ROOT'] = $root
-          try {
+          $base = Join-Path (Get-Location) 'build\win-sim-run'
+          if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          $exe = Join-Path (Get-Location) 'build\win-app-sim.exe'
+          function Invoke-SimCase {
+            param([string]$Name, [string]$Scenario, [string]$Mutation, [bool]$ExpectPass)
+            $root = Join-Path $base $Name
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            $simPsi = [System.Diagnostics.ProcessStartInfo]::new()
+            $simPsi.FileName = $exe
+            $simPsi.UseShellExecute = $false
+            $simPsi.WorkingDirectory = (Get-Location).Path
+            $simPsi.Environment['WF_SIM_ROOT'] = $root
+            $simPsi.Environment['WF_SIM_SCENARIO'] = $Scenario
+            if ($Mutation) {
+              $simPsi.Environment['WF_SIM_MUTATE_CONFIRM_SCANS'] = $Mutation
+            } else {
+              [void]$simPsi.Environment.Remove('WF_SIM_MUTATE_CONFIRM_SCANS')
+            }
             $simProc = [System.Diagnostics.Process]::Start($simPsi)
             if (-not $simProc.WaitForExit(60000)) {
               try { $simProc.Kill($true) } catch {}
-              throw 'simulated app-loop binary did not exit within 60 seconds'
+              throw "$Name did not exit within 60 seconds"
             }
             $status = $simProc.ExitCode
-          } catch {
-            Write-Host "Failed to run simulated app-loop binary: $($_.Exception.Message)"
-            $status = 1
-          }
-          $reportPath = Join-Path $root 'report.txt'
-          if (Test-Path -LiteralPath $reportPath) {
+            $reportPath = Join-Path $root 'report.txt'
+            if (-not (Test-Path -LiteralPath $reportPath)) {
+              throw "$Name did not write report.txt (exit $status)"
+            }
+            $report = Get-Content -LiteralPath $reportPath -Raw
+            Write-Host "=== simulated case: $Name (scenario=$Scenario, mutation='$Mutation', exit=$status) ==="
             Get-Content -LiteralPath $reportPath | ForEach-Object { Write-Host $_ }
+            if ($report -notmatch 'NOTE: WLAN API calls were simulated') {
+              throw "$Name report is missing the simulated disclaimer"
+            }
+            if ($ExpectPass) {
+              if ($status -ne 0) { throw "$Name expected pass but exited $status" }
+              if ($report -notmatch 'RESULT PASS') { throw "$Name expected a PASS report" }
+            } else {
+              if ($status -eq 0) { throw "$Name mutation unexpectedly passed" }
+              if ($report -notmatch 'RESULT FAIL') { throw "$Name mutation did not report FAIL" }
+              if ($report -notmatch '(?m)^FAIL .*confirm') {
+                throw "$Name mutation did not fail the confirmation checks"
+              }
+            }
           }
-          if ($status -ne 0) { throw "simulated app-loop build exited with code $status" }
-          if (-not (Test-Path -LiteralPath $reportPath)) { throw 'simulated app-loop report was not written' }
-          $report = Get-Content -LiteralPath $reportPath -Raw
-          if ($report -notmatch 'NOTE: WLAN API calls were simulated') { throw 'report is missing the simulated disclaimer' }
-          if ($report -notmatch 'RESULT PASS') { throw 'simulated app-loop report did not pass' }
+          Invoke-SimCase 'switch' 'switch' '' $true
+          Invoke-SimCase 'switch_mut_confirm_2' 'switch' '2' $false
+          Invoke-SimCase 'switch_mut_confirm_4' 'switch' '4' $false
+          Invoke-SimCase 'vanish_after_two_scans' 'vanish' '' $true
+          Invoke-SimCase 'below_threshold' 'below-threshold' '' $true
       - name: Upload simulated app-loop report and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

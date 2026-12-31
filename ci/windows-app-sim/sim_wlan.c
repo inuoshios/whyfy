@@ -39,6 +39,16 @@
 #define SIM_STRONG_LEN 9u
 #define SIM_WEAK_RSSI (-75)
 #define SIM_STRONG_RSSI (-45)
+#define SIM_BELOW_THRESHOLD_STRONG_RSSI (-70)
+#define SIM_THRESHOLD_DBM 10
+#define SIM_EXPECTED_CONFIRM_SCANS 3
+#define SIM_MAX_SCANS 128
+
+typedef enum {
+    SIM_SCENARIO_SWITCH = 0,
+    SIM_SCENARIO_VANISH = 1,
+    SIM_SCENARIO_BELOW_THRESHOLD = 2
+} SimScenario;
 
 /* ---- Fake WLAN state -------------------------------------------------- */
 
@@ -52,7 +62,14 @@ static volatile LONG g_connected_strong = 0;
 static volatile LONG g_connect_calls = 0;
 static volatile LONG g_scans_completed = 0;
 static volatile LONG g_scans_at_join = -1;
+static volatile LONG g_join_scan_number = 0;
+static volatile LONG g_confirming_scans_before_join = -1;
+static volatile LONG g_join_scan_had_strong = 0;
 static volatile LONG g_denied_queries = 0;
+static volatile LONG g_scan_had_strong[SIM_MAX_SCANS];
+static volatile LONG g_scan_strong_rssi[SIM_MAX_SCANS];
+static SimScenario g_scenario = SIM_SCENARIO_SWITCH;
+static int g_confirm_scans_config = SIM_EXPECTED_CONFIRM_SCANS;
 
 static void copy_wstr(wchar_t *dst, size_t cap, const wchar_t *src) {
     if (cap == 0) return;
@@ -236,16 +253,32 @@ static DWORD WINAPI sim_get_bss_list(HANDLE handle, const GUID *guid, PDOT11_SSI
     (void)bss_type;
     (void)security;
     (void)reserved;
+    LONG scan_no = InterlockedCompareExchange(&g_scans_completed, 0, 0);
+    int include_strong = 1;
+    LONG strong_rssi = SIM_STRONG_RSSI;
+    if (g_scenario == SIM_SCENARIO_VANISH && scan_no > 2) {
+        include_strong = 0;
+    } else if (g_scenario == SIM_SCENARIO_BELOW_THRESHOLD) {
+        strong_rssi = SIM_BELOW_THRESHOLD_STRONG_RSSI;
+    }
+    if (scan_no >= 1 && scan_no <= SIM_MAX_SCANS) {
+        InterlockedExchange(&g_scan_had_strong[scan_no - 1], include_strong ? 1 : 0);
+        InterlockedExchange(&g_scan_strong_rssi[scan_no - 1],
+                            include_strong ? strong_rssi : 0);
+    }
+    size_t items = include_strong ? 2u : 1u;
     size_t header = offsetof(WLAN_BSS_LIST, wlanBssEntries);
-    size_t total = header + 2u * sizeof(WLAN_BSS_ENTRY);
+    size_t total = header + items * sizeof(WLAN_BSS_ENTRY);
     WLAN_BSS_LIST *list = (WLAN_BSS_LIST *)sim_alloc(total);
     if (list == NULL) return ERROR_NOT_ENOUGH_MEMORY;
     list->dwTotalSize = (DWORD)total;
-    list->dwNumberOfItems = 2;
+    list->dwNumberOfItems = (DWORD)items;
     fill_bss_entry(&list->wlanBssEntries[0], (const uint8_t *)SIM_WEAK_SSID, SIM_WEAK_LEN,
                    SIM_WEAK_RSSI, 1);
-    fill_bss_entry(&list->wlanBssEntries[1], (const uint8_t *)SIM_STRONG_SSID, SIM_STRONG_LEN,
-                   SIM_STRONG_RSSI, 2);
+    if (include_strong) {
+        fill_bss_entry(&list->wlanBssEntries[1], (const uint8_t *)SIM_STRONG_SSID,
+                       SIM_STRONG_LEN, strong_rssi, 2);
+    }
     *out = list;
     return ERROR_SUCCESS;
 }
@@ -347,8 +380,24 @@ static DWORD WINAPI sim_connect(HANDLE handle, const GUID *guid,
     }
     int target_strong = len == SIM_STRONG_LEN &&
                         memcmp(ssid, SIM_STRONG_SSID, SIM_STRONG_LEN) == 0;
-    InterlockedExchange(&g_scans_at_join,
-                        InterlockedCompareExchange(&g_scans_completed, 0, 0));
+    LONG join_scan = InterlockedCompareExchange(&g_scans_completed, 0, 0);
+    int confirming = 0;
+    int join_scan_had_strong = 0;
+    if (join_scan >= 1 && join_scan <= SIM_MAX_SCANS) {
+        join_scan_had_strong =
+            InterlockedCompareExchange(&g_scan_had_strong[join_scan - 1], 0, 0) != 0;
+        for (LONG i = 0; i < join_scan - 1 && i < SIM_MAX_SCANS; i++) {
+            LONG saw = InterlockedCompareExchange(&g_scan_had_strong[i], 0, 0);
+            LONG rssi = InterlockedCompareExchange(&g_scan_strong_rssi[i], 0, 0);
+            if (saw != 0 && rssi != 0 && rssi - SIM_WEAK_RSSI >= SIM_THRESHOLD_DBM) {
+                confirming++;
+            }
+        }
+    }
+    InterlockedExchange(&g_scans_at_join, join_scan);
+    InterlockedExchange(&g_join_scan_number, join_scan);
+    InterlockedExchange(&g_confirming_scans_before_join, confirming);
+    InterlockedExchange(&g_join_scan_had_strong, join_scan_had_strong);
     InterlockedExchange(&g_connected_strong, target_strong ? 1 : 0);
     wchar_t profile[64];
     copy_wstr(profile, 64, target_strong ? L"StrongNet" : L"WeakNet");
@@ -436,6 +485,56 @@ static void sim_check(int cond, const char *fmt, ...) {
     LeaveCriticalSection(&g_report_lock);
 }
 
+static void sim_note(const char *fmt, ...) {
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    char line[1200];
+    snprintf(line, sizeof(line), "NOTE %s\n", msg);
+    report_append(line);
+}
+
+static const char *scenario_name(void) {
+    switch (g_scenario) {
+        case SIM_SCENARIO_VANISH: return "vanish-after-two-scans";
+        case SIM_SCENARIO_BELOW_THRESHOLD: return "below-threshold";
+        default: return "switch-after-confirmations";
+    }
+}
+
+static int wait_scans(LONG min_scans, int timeout_ms) {
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+    for (;;) {
+        if (InterlockedCompareExchange(&g_scans_completed, 0, 0) >= min_scans) return 1;
+        if (GetTickCount64() >= deadline) return 0;
+        Sleep(50);
+    }
+}
+
+static void report_scan_trace(LONG scan_count, LONG join_scan) {
+    char buf[2048];
+    int pos = 0;
+    pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+                    "scan trace (strong=%s rssi vs WeakNet %d dBm, threshold %d dBm): ",
+                    SIM_STRONG_SSID, SIM_WEAK_RSSI, SIM_THRESHOLD_DBM);
+    LONG limit = scan_count < 12 ? scan_count : 12;
+    for (LONG i = 0; i < limit && pos < (int)sizeof(buf) - 80; i++) {
+        LONG saw = InterlockedCompareExchange(&g_scan_had_strong[i], 0, 0);
+        LONG rssi = InterlockedCompareExchange(&g_scan_strong_rssi[i], 0, 0);
+        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+                        "#%ld{strong=%s rssi=%ld%s}%s", i + 1L,
+                        saw ? "yes" : "no", (long)rssi,
+                        (join_scan > 0 && i + 1L == join_scan) ? " join-validation" : "",
+                        (i + 1L < limit) ? "; " : "");
+    }
+    if (scan_count > limit) {
+        snprintf(buf + pos, sizeof(buf) - (size_t)pos, "; ... (%ld scans total)", (long)scan_count);
+    }
+    sim_note("%s", buf);
+}
+
 static int read_text_file(const wchar_t *path, wchar_t *wide_out, size_t wide_cap,
                           char *u8_out, size_t u8_cap) {
     HANDLE file = CreateFileW(path, GENERIC_READ,
@@ -501,11 +600,21 @@ static void write_report(void) {
     if (g_report_path[0] == L'\0') return;
     EnterCriticalSection(&g_report_lock);
     char final_buf[66560];
+    char mutation[160];
+    if (g_confirm_scans_config != SIM_EXPECTED_CONFIRM_SCANS) {
+        snprintf(mutation, sizeof(mutation),
+                 "MUTATION: config confirm_scans=%d (test expects %d); this run is expected to fail.\n",
+                 g_confirm_scans_config, SIM_EXPECTED_CONFIRM_SCANS);
+    } else {
+        mutation[0] = '\0';
+    }
     int n = snprintf(final_buf, sizeof(final_buf),
                      "== Whyfy Windows simulated app-loop proof ==\n"
                      "NOTE: WLAN API calls were simulated; no real radio was used.\n"
-                     "%sRESULT %s checks=%d failures=%d\n",
-                     g_report, g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
+                     "Scenario: %s; config confirm_scans=%d; expected confirm_scans=%d.\n"
+                     "%s%sRESULT %s checks=%d failures=%d\n",
+                     scenario_name(), g_confirm_scans_config, SIM_EXPECTED_CONFIRM_SCANS,
+                     mutation, g_report, g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
     if (n < 0) n = 0;
     LeaveCriticalSection(&g_report_lock);
     HANDLE file = CreateFileW(g_report_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
@@ -526,27 +635,32 @@ static DWORD WINAPI sim_controller(LPVOID param) {
     (void)param;
     ULONGLONG started = GetTickCount64();
 
-    /* 1. Location denied: permission state, no invented networks. */
-    int ok = wait_status_contains("permission: denied", 15000);
-    sim_check(ok, "simulated Location denied reaches the permission state");
-    if (ok) {
-        sim_check(strstr(g_last_status_u8, "not connected (location permission denied)") != NULL,
-                  "denied status says not connected because of location permission");
-        sim_check(strstr(g_last_status_u8, "ssid:") == NULL &&
-                  strstr(g_last_status_u8, "interface:") == NULL,
-                  "denied status names no SSID or interface");
-    }
-    sim_check(wait_log_contains("location access is denied", 2000),
-              "denied Location is logged");
-    sim_check(InterlockedCompareExchange(&g_denied_queries, 0, 0) > 0,
-              "location probe saw ERROR_ACCESS_DENIED from the WLAN API");
+    if (g_scenario == SIM_SCENARIO_SWITCH) {
+        /* 1. Location denied: permission state, no invented networks. */
+        int ok = wait_status_contains("permission: denied", 15000);
+        sim_check(ok, "simulated Location denied reaches the permission state");
+        if (ok) {
+            sim_check(strstr(g_last_status_u8, "not connected (location permission denied)") != NULL,
+                      "denied status says not connected because of location permission");
+            sim_check(strstr(g_last_status_u8, "ssid:") == NULL &&
+                      strstr(g_last_status_u8, "interface:") == NULL,
+                      "denied status names no SSID or interface");
+        }
+        sim_check(wait_log_contains("location access is denied", 2000),
+                  "denied Location is logged");
+        sim_check(InterlockedCompareExchange(&g_denied_queries, 0, 0) > 0,
+                  "location probe saw ERROR_ACCESS_DENIED from the WLAN API");
 
-    /* 2. Grant Location: the real loop recovers without a restart. */
-    InterlockedExchange(&g_denied, 0);
-    sim_check(wait_log_contains("location access granted", 10000),
-              "granting Location logs recovery");
-    sim_check(wait_status_contains("ssid: WeakNet", 10000),
-              "weak network becomes current after Location is granted");
+        /* 2. Grant Location: the real loop recovers without a restart. */
+        InterlockedExchange(&g_denied, 0);
+        sim_check(wait_log_contains("location access granted", 10000),
+                  "granting Location logs recovery");
+        sim_check(wait_status_contains("ssid: WeakNet", 10000),
+                  "weak network becomes current after Location is granted");
+    } else {
+        sim_check(wait_status_contains("ssid: WeakNet", 10000),
+                  "weak network becomes current in the %s scenario", scenario_name());
+    }
     sim_check(strstr(g_last_status_u8, "interface: Simulated Wi-Fi") != NULL,
               "status names the selected simulated interface");
     sim_check(wait_log_contains("connected to WeakNet", 2000),
@@ -554,30 +668,95 @@ static DWORD WINAPI sim_controller(LPVOID param) {
     sim_check(wait_log_contains("loaded 2 saved networks", 2000),
               "both saved simulated profiles are loaded");
 
-    /* 3. Stronger network for 3 scans then automatic switch. */
-    ok = wait_log_contains("switching to StrongNet", 15000);
-    sim_check(ok, "stronger network triggers an automatic switch");
-    if (ok) {
-        sim_check(strstr(g_last_log_u8, "3 confirmations") != NULL,
-                  "switch log names 3 confirmations");
+    if (g_scenario == SIM_SCENARIO_SWITCH) {
+        /* 3. Stronger network for exactly 3 confirming scans then automatic switch. */
+        int ok = wait_log_contains("switching to StrongNet", 15000);
+        sim_check(ok, "stronger network triggers an automatic switch");
+        char expected_log[64];
+        snprintf(expected_log, sizeof(expected_log), "%d confirmations",
+                 SIM_EXPECTED_CONFIRM_SCANS);
+        if (ok) {
+            sim_check(strstr(g_last_log_u8, expected_log) != NULL,
+                      "switch log names %s", expected_log);
+        }
+        sim_check(wait_status_contains("ssid: StrongNet", 10000),
+                  "status shows StrongNet after the switch");
+        sim_check(wait_log_contains("switched to StrongNet", 2000),
+                  "switch completion is logged");
+        LONG join_scan = InterlockedCompareExchange(&g_join_scan_number, 0, 0);
+        LONG confirming = InterlockedCompareExchange(&g_confirming_scans_before_join, 0, 0);
+        LONG join_scan_had_strong = InterlockedCompareExchange(&g_join_scan_had_strong, 0, 0);
+        LONG scans = InterlockedCompareExchange(&g_scans_completed, 0, 0);
+        report_scan_trace(scans, join_scan);
+        sim_check(join_scan > 0,
+                  "the join's own validation scan was recorded (scan #%ld)", (long)join_scan);
+        sim_check(join_scan_had_strong == 1,
+                  "the join's own validation scan #%ld saw StrongNet", (long)join_scan);
+        sim_check(confirming == SIM_EXPECTED_CONFIRM_SCANS,
+                  "exactly %d confirming scans saw StrongNet before the join's own scan #%ld (observed %ld)",
+                  SIM_EXPECTED_CONFIRM_SCANS, (long)join_scan, (long)confirming);
+        sim_check(join_scan == confirming + 1,
+                  "only the join's own scan #%ld follows the %ld confirming scans",
+                  (long)join_scan, (long)confirming);
+        sim_check(strstr(g_last_status_u8, "rssi: -45 dBm") != NULL,
+                  "status shows the strong network's scan RSSI (-45 dBm)");
+        sim_check(strstr(g_last_status_u8, "security: WPA2") != NULL,
+                  "status shows the strong network's WPA2 security");
+        sim_check(strstr(g_last_status_u8, "phy mode: 802.11ax") != NULL,
+                  "status shows the strong network's 802.11ax PHY");
+        Sleep(400);
+        LONG connects = InterlockedCompareExchange(&g_connect_calls, 0, 0);
+        sim_check(connects == 1, "exactly one join was issued (saw %ld)", (long)connects);
+    } else if (g_scenario == SIM_SCENARIO_VANISH) {
+        /* Stronger network for exactly 2 scans, then gone: no switch. */
+        sim_check(wait_scans(6, 15000), "at least 6 scans ran for the vanished-network case");
+        LONG scans = InterlockedCompareExchange(&g_scans_completed, 0, 0);
+        report_scan_trace(scans, 0);
+        LONG saw1 = InterlockedCompareExchange(&g_scan_had_strong[0], 0, 0);
+        LONG saw2 = InterlockedCompareExchange(&g_scan_had_strong[1], 0, 0);
+        int later_absent = scans >= 6;
+        for (LONG i = 2; i < scans && i < SIM_MAX_SCANS; i++) {
+            if (InterlockedCompareExchange(&g_scan_had_strong[i], 0, 0) != 0) later_absent = 0;
+        }
+        sim_check(saw1 && saw2, "StrongNet was seen in the first two scans");
+        sim_check(later_absent, "StrongNet vanished from scan 3 onward");
+        Sleep(500);
+        LONG connects = InterlockedCompareExchange(&g_connect_calls, 0, 0);
+        sim_check(connects == 0 && InterlockedCompareExchange(&g_connected_strong, 0, 0) == 0,
+                  "no switch happened after StrongNet vanished after two scans (joins=%ld)",
+                  (long)connects);
+        sim_check(wait_status_contains("ssid: WeakNet", 1000),
+                  "status remains on WeakNet after StrongNet vanished");
+        int len = read_text_file(g_log_path, g_last_log,
+                                 sizeof(g_last_log) / sizeof(g_last_log[0]),
+                                 g_last_log_u8, sizeof(g_last_log_u8));
+        sim_check(len > 0 && strstr(g_last_log_u8, "switching to StrongNet") == NULL,
+                  "log has no switch after StrongNet vanished");
+    } else {
+        /* Stronger network below the threshold: no switch. */
+        sim_check(wait_scans(6, 15000), "at least 6 scans ran for the below-threshold case");
+        LONG scans = InterlockedCompareExchange(&g_scans_completed, 0, 0);
+        report_scan_trace(scans, 0);
+        int all_below = scans >= 6;
+        for (LONG i = 0; i < scans && i < SIM_MAX_SCANS; i++) {
+            LONG saw = InterlockedCompareExchange(&g_scan_had_strong[i], 0, 0);
+            LONG rssi = InterlockedCompareExchange(&g_scan_strong_rssi[i], 0, 0);
+            if (!saw || rssi != SIM_BELOW_THRESHOLD_STRONG_RSSI) all_below = 0;
+        }
+        sim_check(all_below,
+                  "StrongNet was seen in every scan at -70 dBm, 5 dBm stronger than WeakNet (-75 dBm), below the 10 dBm threshold");
+        Sleep(500);
+        LONG connects = InterlockedCompareExchange(&g_connect_calls, 0, 0);
+        sim_check(connects == 0 && InterlockedCompareExchange(&g_connected_strong, 0, 0) == 0,
+                  "no switch happened below the threshold (joins=%ld)", (long)connects);
+        sim_check(wait_status_contains("ssid: WeakNet", 1000),
+                  "status remains on WeakNet below the threshold");
+        int len = read_text_file(g_log_path, g_last_log,
+                                 sizeof(g_last_log) / sizeof(g_last_log[0]),
+                                 g_last_log_u8, sizeof(g_last_log_u8));
+        sim_check(len > 0 && strstr(g_last_log_u8, "switching to StrongNet") == NULL,
+                  "log has no switch below the threshold");
     }
-    LONG scans_at_join = InterlockedCompareExchange(&g_scans_at_join, 0, 0);
-    sim_check(scans_at_join >= 3,
-              "join started only after 3 scans (scans before WlanConnect: %ld)",
-              (long)scans_at_join);
-    sim_check(wait_status_contains("ssid: StrongNet", 10000),
-              "status shows StrongNet after the switch");
-    sim_check(wait_log_contains("switched to StrongNet", 2000),
-              "switch completion is logged");
-    sim_check(strstr(g_last_status_u8, "rssi: -45 dBm") != NULL,
-              "status shows the strong network's scan RSSI (-45 dBm)");
-    sim_check(strstr(g_last_status_u8, "security: WPA2") != NULL,
-              "status shows the strong network's WPA2 security");
-    sim_check(strstr(g_last_status_u8, "phy mode: 802.11ax") != NULL,
-              "status shows the strong network's 802.11ax PHY");
-    Sleep(400);
-    LONG connects = InterlockedCompareExchange(&g_connect_calls, 0, 0);
-    sim_check(connects == 1, "exactly one join was issued (saw %ld)", (long)connects);
     sim_check(GetTickCount64() - started < 25000, "simulated scenario finished promptly");
 
     /* 4. Quit via the real popover's Quit control. */
@@ -625,6 +804,30 @@ void wf_sim_prepare(void) {
     memset(g_iface_guid.Data4, 0, sizeof(g_iface_guid.Data4));
     g_iface_guid.Data4[7] = 1;
 
+    wchar_t scenario_env[64];
+    DWORD sn = GetEnvironmentVariableW(L"WF_SIM_SCENARIO", scenario_env,
+                                       (DWORD)(sizeof(scenario_env) / sizeof(scenario_env[0])));
+    if (sn > 0 && sn < sizeof(scenario_env) / sizeof(scenario_env[0])) {
+        if (_wcsicmp(scenario_env, L"vanish") == 0) {
+            g_scenario = SIM_SCENARIO_VANISH;
+        } else if (_wcsicmp(scenario_env, L"below-threshold") == 0) {
+            g_scenario = SIM_SCENARIO_BELOW_THRESHOLD;
+        } else {
+            g_scenario = SIM_SCENARIO_SWITCH;
+        }
+    }
+    g_confirm_scans_config = SIM_EXPECTED_CONFIRM_SCANS;
+    wchar_t mutate_env[32];
+    DWORD mn = GetEnvironmentVariableW(L"WF_SIM_MUTATE_CONFIRM_SCANS", mutate_env,
+                                       (DWORD)(sizeof(mutate_env) / sizeof(mutate_env[0])));
+    if (mn > 0 && mn < sizeof(mutate_env) / sizeof(mutate_env[0])) {
+        wchar_t *end = NULL;
+        long mv = wcstol(mutate_env, &end, 10);
+        if (end != mutate_env && end != NULL && *end == L'\0' && mv >= 1 && mv <= 20) {
+            g_confirm_scans_config = (int)mv;
+        }
+    }
+
     DWORD n = GetEnvironmentVariableW(L"WF_SIM_ROOT", g_root,
                                       (DWORD)(sizeof(g_root) / sizeof(g_root[0])));
     if (n == 0 || n >= sizeof(g_root) / sizeof(g_root[0])) {
@@ -659,29 +862,40 @@ void wf_sim_prepare(void) {
 
     wchar_t cfg_path[1400];
     join_path(cfg_path, 1400, g_appdata, L"Whyfy\\config.json");
-    static const char cfg_json[] =
-        "{\n"
-        "  \"scan_interval\": \"250ms\",\n"
-        "  \"switch_threshold_dbm\": 10,\n"
-        "  \"cooldown_period\": \"1m\",\n"
-        "  \"whitelist\": [],\n"
-        "  \"confirm_scans\": 3\n"
-        "}\n";
+    char cfg_json[512];
+    int cfg_len = snprintf(cfg_json, sizeof(cfg_json),
+                           "{\n"
+                           "  \"scan_interval\": \"250ms\",\n"
+                           "  \"switch_threshold_dbm\": %d,\n"
+                           "  \"cooldown_period\": \"1m\",\n"
+                           "  \"whitelist\": [],\n"
+                           "  \"confirm_scans\": %d\n"
+                           "}\n",
+                           SIM_THRESHOLD_DBM, g_confirm_scans_config);
     HANDLE cfg_file = CreateFileW(cfg_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL, NULL);
-    if (cfg_file != INVALID_HANDLE_VALUE) {
+    if (cfg_file != INVALID_HANDLE_VALUE && cfg_len > 0 && cfg_len < (int)sizeof(cfg_json)) {
         DWORD wrote = 0;
-        g_config_ok = WriteFile(cfg_file, cfg_json, (DWORD)(sizeof(cfg_json) - 1), &wrote, NULL) &&
-                      wrote == (DWORD)(sizeof(cfg_json) - 1);
+        g_config_ok = WriteFile(cfg_file, cfg_json, (DWORD)cfg_len, &wrote, NULL) &&
+                      wrote == (DWORD)cfg_len;
+        CloseHandle(cfg_file);
+    } else if (cfg_file != INVALID_HANDLE_VALUE) {
         CloseHandle(cfg_file);
     }
 
-    g_denied = 1;
+    g_denied = (g_scenario == SIM_SCENARIO_SWITCH) ? 1 : 0;
     g_connected_strong = 0;
     g_connect_calls = 0;
     g_scans_completed = 0;
     g_scans_at_join = -1;
+    g_join_scan_number = 0;
+    g_confirming_scans_before_join = -1;
+    g_join_scan_had_strong = 0;
     g_denied_queries = 0;
+    for (int i = 0; i < SIM_MAX_SCANS; i++) {
+        g_scan_had_strong[i] = 0;
+        g_scan_strong_rssi[i] = 0;
+    }
     g_cb = NULL;
     g_cb_ctx = NULL;
     wf_wifi_test_reset_state();
@@ -714,10 +928,12 @@ int wf_sim_finish(int rc) {
               "log has whyfy starting");
     sim_check(strstr(g_last_log_u8, "whyfy stopped") != NULL,
               "log has whyfy stopped after clean quit");
-    sim_check(strstr(g_last_log_u8, "location access is denied") != NULL,
-              "log keeps the denied Location line");
-    sim_check(strstr(g_last_log_u8, "location access granted") != NULL,
-              "log keeps the granted Location line");
+    if (g_scenario == SIM_SCENARIO_SWITCH) {
+        sim_check(strstr(g_last_log_u8, "location access is denied") != NULL,
+                  "log keeps the denied Location line");
+        sim_check(strstr(g_last_log_u8, "location access granted") != NULL,
+                  "log keeps the granted Location line");
+    }
     sim_check(GetFileAttributesW(g_status_path) == INVALID_FILE_ATTRIBUTES,
               "status file is removed on quit");
     write_report();
