@@ -342,6 +342,25 @@ static void idle_check(int seconds) {
     printf("idle.last_power=%d\n", (int)last_power);
 }
 
+static int file_exists(const char *path) {
+    return path != NULL && path[0] != '\0' && access(path, F_OK) == 0;
+}
+
+static int preferred_contains(const char *expected) {
+    int32_t count = wf_preferred_count();
+    for (int32_t i = 0; i < count; i++) {
+        uint8_t name[WF_NAME_CAP];
+        uint64_t len = 0;
+        if (wf_preferred_at(i, name, sizeof(name), &len) != 0) {
+            continue;
+        }
+        if (len == strlen(expected) && memcmp(name, expected, (size_t)len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void wait_current_cmd(uint64_t timeout_ms) {
     wf_location_init();
     wf_location_request();
@@ -410,8 +429,93 @@ static void wait_preferred_cmd(uint64_t timeout_ms, int32_t min_count) {
     printf("wait.preferred_power=%d\n", (int)wf_wifi_power());
 }
 
-static int file_exists(const char *path) {
-    return path != NULL && path[0] != '\0' && access(path, F_OK) == 0;
+static void detect_current_cmd(const char *trigger, const char *expected,
+                               uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (int i = 0; i < 100; i++) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        if (rc == 1) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    char text[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(text, ssid, copy);
+    }
+    text[copy] = '\0';
+    printf("detect.ready=1\ndetect.initial_rc=%d\ndetect.initial_ssid=%s\n",
+           (int)rc, text);
+    fflush(stdout);
+    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+        sleep_ms(10);
+    }
+    int want_disconnected = strcmp(expected, "-") == 0;
+    uint64_t t0 = mono_us();
+    int matched = 0;
+    for (;;) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        copy = (rc == 1 && slen <= sizeof(text) - 1u) ? (size_t)slen : 0u;
+        if (copy > 0) {
+            memcpy(text, ssid, copy);
+        }
+        text[copy] = '\0';
+        if (want_disconnected) {
+            matched = rc != 1;
+        } else {
+            matched = rc == 1 && strcmp(text, expected) == 0;
+        }
+        if (matched || (mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    printf("detect.current_ms=%llu\ndetect.current_rc=%d\ndetect.current_ssid=%s\n"
+           "detect.current_ok=%d\n",
+           (unsigned long long)((mono_us() - t0) / 1000u), (int)rc, text, matched);
+}
+
+static void detect_saved_cmd(const char *trigger, const char *expected,
+                             int want_present, uint64_t timeout_ms) {
+    wf_location_init();
+    wf_location_request();
+    uint64_t ready0 = mono_us();
+    (void)wf_preferred_refresh();
+    while (wf_preferred_count() <= 0 && (mono_us() - ready0) / 1000u < 3000u) {
+        sleep_ms(50);
+    }
+    printf("detect.saved_ready=1\ndetect.saved_initial_count=%d\n",
+           (int)wf_preferred_count());
+    fflush(stdout);
+    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+        sleep_ms(10);
+    }
+    uint64_t t0 = mono_us();
+    int found = preferred_contains(expected);
+    int matched = 0;
+    for (;;) {
+        found = preferred_contains(expected);
+        matched = want_present ? found : !found;
+        if (matched || (mono_us() - t0) / 1000u >= timeout_ms) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    printf("detect.saved_ms=%llu\ndetect.saved_present=%d\ndetect.saved_ok=%d\n"
+           "detect.saved_count=%d\n",
+           (unsigned long long)((mono_us() - t0) / 1000u), found, matched,
+           (int)wf_preferred_count());
 }
 
 static void stale_cmd(const char *trigger, uint64_t timeout_ms) {
@@ -518,6 +622,17 @@ int main(int argc, char **argv) {
         uint64_t timeout_ms = argc >= 4 ? (uint64_t)strtoull(argv[2], NULL, 10) : 5000u;
         int32_t min_count = argc >= 4 ? atoi(argv[3]) : 1;
         wait_preferred_cmd(timeout_ms, min_count);
+    } else if (strcmp(argv[1], "detect-current") == 0) {
+        if (argc < 5) {
+            return 2;
+        }
+        detect_current_cmd(argv[2], argv[3], (uint64_t)strtoull(argv[4], NULL, 10));
+    } else if (strcmp(argv[1], "detect-saved") == 0) {
+        if (argc < 6) {
+            return 2;
+        }
+        detect_saved_cmd(argv[2], argv[3], atoi(argv[4]),
+                         (uint64_t)strtoull(argv[5], NULL, 10));
     } else if (strcmp(argv[1], "stale") == 0) {
         if (argc < 4) {
             return 2;

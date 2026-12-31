@@ -57,6 +57,7 @@ export WF_MOCK_DELAY_FILE="$WORK/mock-delay"
 : > "$WF_MOCK_DELAY_FILE"
 export WF_MOCK_SETTINGS_DELAY_FILE="$WORK/mock-settings-delay"
 echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
+export WF_MOCK_STATS_FILE="$WORK/mock-stats"
 export WF_MOCK_SCAN_CONTROL="$WORK/mock-scan"
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
 export WF_MOCK_ACTIVATION_LOG="$WORK/activations.log"
@@ -66,7 +67,7 @@ echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
 export WF_MOCK_BAD_DETAILS_FILE="$WORK/mock-bad-details"
 export WF_MOCK_HW_PROP_FILE="$WORK/mock-hw-prop"
 export WF_MOCK_HANG_FILE="$WORK/mock-hang"
-export WF_MOCK_THIRD=1
+export WF_MOCK_AP_C=1
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -98,7 +99,7 @@ expect_line "$WORK/snap.txt" "location=4"
 expect_line "$WORK/snap.txt" "power=1"
 expect_line "$WORK/snap.txt" "iface.result=10"
 expect_line "$WORK/snap.txt" "iface=wlan-mock0"
-expect_line "$WORK/snap.txt" "preferred.result=7"
+expect_line "$WORK/snap.txt" "preferred.result=6"
 expect_line "$WORK/snap.txt" "preferred[0]=whyfy-test-a"
 expect_line "$WORK/snap.txt" "preferred[1]=whyfy-test-b"
 grep -qxF 'preferred[5]=whyfy-test-bssid' "$WORK/snap.txt"
@@ -321,31 +322,195 @@ echo "join.timeout_ms=$elapsed"
 test "$elapsed" -ge 3000
 echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
 
+echo "-- idle connected cost: signals keep D-Bus calls under about 1 per second"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jidle.txt"
+cat "$WORK/jidle.txt"
+expect_line "$WORK/jidle.txt" "join.ssid.result=1"
+sleep 0.3
+before_calls=$(sed -n 's/^calls=\([0-9]*\)$/\1/p' "$WF_MOCK_STATS_FILE")
+before_saved=$(sed -n 's/^saved_calls=\([0-9]*\)$/\1/p' "$WF_MOCK_STATS_FILE")
+timeout 25 "$PROBE_BIN" idle 10 > "$WORK/idle.txt"
+cat "$WORK/idle.txt"
+expect_line "$WORK/idle.txt" "idle.start_rc=1"
+expect_line "$WORK/idle.txt" "idle.start_ssid=whyfy-test-b"
+sleep 0.3
+after_calls=$(sed -n 's/^calls=\([0-9]*\)$/\1/p' "$WF_MOCK_STATS_FILE")
+after_saved=$(sed -n 's/^saved_calls=\([0-9]*\)$/\1/p' "$WF_MOCK_STATS_FILE")
+idle_calls=$((after_calls - before_calls))
+idle_saved=$((after_saved - before_saved))
+awk -v c="$idle_calls" 'BEGIN { printf "idle.calls=%d\nidle.calls_per_s=%.2f\n", c, c / 10.0 }'
+echo "idle.saved_calls=$idle_saved"
+test "$idle_calls" -le 12
+test "$idle_saved" -eq 0
+
 echo "-- complete snapshots that exceed 250 ms are kept"
-"$PROBE_BIN" join whyfy-test-b > "$WORK/jslowsetup.txt"
-expect_line "$WORK/jslowsetup.txt" "join.ssid.result=1"
 echo 60 > "$WF_MOCK_DELAY_FILE"
 timeout 10 "$PROBE_BIN" wait-current 4000 > "$WORK/slow_current.txt"
 cat "$WORK/slow_current.txt"
 expect_line "$WORK/slow_current.txt" "wait.current_rc=1"
+expect_line "$WORK/slow_current.txt" "wait.current_ssid=whyfy-test-b"
 expect_line "$WORK/slow_current.txt" "wait.power=1"
 slow_ms=$(sed -n 's/^wait\.current_ms=//p' "$WORK/slow_current.txt")
 echo "slow.current_ms=$slow_ms"
 test "$slow_ms" -ge 250
-test "$slow_ms" -lt 3500
+test "$slow_ms" -lt 2500
 echo 0 > "$WF_MOCK_DELAY_FILE"
 
-echo "-- many saved profiles loading slower than 250 ms still finish"
+echo "-- many saved profiles loading slower than 250 ms still finish and keep state fresh"
 echo 80 > "$WF_MOCK_SETTINGS_DELAY_FILE"
-timeout 10 "$PROBE_BIN" wait-preferred 5000 7 > "$WORK/slow_preferred.txt"
+timeout 10 "$PROBE_BIN" wait-preferred 5000 6 > "$WORK/slow_preferred.txt"
 cat "$WORK/slow_preferred.txt"
-expect_line "$WORK/slow_preferred.txt" "wait.preferred_count=7"
+expect_line "$WORK/slow_preferred.txt" "wait.preferred_count=6"
 expect_line "$WORK/slow_preferred.txt" "wait.preferred_current_rc=1"
+expect_line "$WORK/slow_preferred.txt" "wait.preferred_current_ssid=whyfy-test-b"
 slow_pref_ms=$(sed -n 's/^wait\.preferred_ms=//p' "$WORK/slow_preferred.txt")
 echo "slow.preferred_ms=$slow_pref_ms"
 test "$slow_pref_ms" -ge 250
 test "$slow_pref_ms" -lt 3000
 echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
+
+echo "-- create the third network whyfy-test-c like another NetworkManager client would"
+PROFILE_THREE=$(python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+settings_obj = bus.get_object("org.freedesktop.NetworkManager",
+                              "/org/freedesktop/NetworkManager/Settings")
+settings = dbus.Dictionary({
+    "connection": dbus.Dictionary({
+        "id": dbus.String("Profile Three"),
+        "type": dbus.String("802-11-wireless"),
+        "interface-name": dbus.String("wlan-mock0"),
+    }, signature="sv"),
+    "802-11-wireless": dbus.Dictionary({
+        "ssid": dbus.Array([dbus.Byte(b) for b in b"whyfy-test-c"], signature="y"),
+        "mode": dbus.String("infrastructure"),
+    }, signature="sv"),
+}, signature="sa{sv}")
+path = settings_obj.AddConnection(
+    settings, dbus_interface="org.freedesktop.NetworkManager.Settings")
+print(str(path))
+PY
+)
+test -n "$PROFILE_THREE"
+echo "profile.three=$PROFILE_THREE"
+
+echo "-- change detection: current network update seen within about a second"
+rm -f "$WORK/trigger-current"
+"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-c 4000 > "$WORK/detect_current.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/detect_current.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-current"
+python3 - "$DBUS_ADDR" "$PROFILE_THREE" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.ActivateConnection(
+    dbus.ObjectPath(sys.argv[2]),
+    dbus.ObjectPath("/org/freedesktop/NetworkManager/Devices/0"),
+    dbus.ObjectPath("/"),
+    dbus_interface="org.freedesktop.NetworkManager",
+)
+PY
+wait "$DPID"
+cat "$WORK/detect_current.txt"
+expect_line "$WORK/detect_current.txt" "detect.current_ok=1"
+expect_line "$WORK/detect_current.txt" "detect.current_ssid=whyfy-test-c"
+detect_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/detect_current.txt")
+echo "detect.current_ms=$detect_ms"
+test "$detect_ms" -lt 1500
+
+echo "-- change detection: saved connection removed, added and updated within about a second"
+rm -f "$WORK/trigger-saved"
+"$PROBE_BIN" detect-saved "$WORK/trigger-saved" whyfy-test-missing 0 4000 > "$WORK/detect_remove.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.saved_ready=1$' "$WORK/detect_remove.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-saved"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+c = bus.get_object("org.freedesktop.NetworkManager",
+                   "/org/freedesktop/NetworkManager/Settings/3")
+c.Delete(dbus_interface="org.freedesktop.NetworkManager.Settings.Connection")
+PY
+wait "$DPID"
+cat "$WORK/detect_remove.txt"
+expect_line "$WORK/detect_remove.txt" "detect.saved_ok=1"
+remove_ms=$(sed -n 's/^detect\.saved_ms=//p' "$WORK/detect_remove.txt")
+echo "detect.saved_remove_ms=$remove_ms"
+test "$remove_ms" -lt 1500
+
+rm -f "$WORK/trigger-saved"
+"$PROBE_BIN" detect-saved "$WORK/trigger-saved" whyfy-new 1 4000 > "$WORK/detect_add.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.saved_ready=1$' "$WORK/detect_add.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-saved"
+NEW_PROFILE=$(python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+settings_obj = bus.get_object("org.freedesktop.NetworkManager",
+                              "/org/freedesktop/NetworkManager/Settings")
+settings = dbus.Dictionary({
+    "connection": dbus.Dictionary({
+        "id": dbus.String("Profile New"),
+        "type": dbus.String("802-11-wireless"),
+        "interface-name": dbus.String("wlan-mock0"),
+    }, signature="sv"),
+    "802-11-wireless": dbus.Dictionary({
+        "ssid": dbus.Array([dbus.Byte(b) for b in b"whyfy-new"], signature="y"),
+        "mode": dbus.String("infrastructure"),
+    }, signature="sv"),
+}, signature="sa{sv}")
+path = settings_obj.AddConnection(
+    settings, dbus_interface="org.freedesktop.NetworkManager.Settings")
+print(str(path))
+PY
+)
+wait "$DPID"
+cat "$WORK/detect_add.txt"
+expect_line "$WORK/detect_add.txt" "detect.saved_ok=1"
+add_ms=$(sed -n 's/^detect\.saved_ms=//p' "$WORK/detect_add.txt")
+echo "detect.saved_add_ms=$add_ms"
+test "$add_ms" -lt 1500
+
+rm -f "$WORK/trigger-saved"
+"$PROBE_BIN" detect-saved "$WORK/trigger-saved" whyfy-renamed 1 4000 > "$WORK/detect_update.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.saved_ready=1$' "$WORK/detect_update.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-saved"
+python3 - "$DBUS_ADDR" "$NEW_PROFILE" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+c = bus.get_object("org.freedesktop.NetworkManager", sys.argv[2])
+settings = dbus.Dictionary({
+    "802-11-wireless": dbus.Dictionary({
+        "ssid": dbus.Array([dbus.Byte(b) for b in b"whyfy-renamed"], signature="y"),
+    }, signature="sv"),
+}, signature="sa{sv}")
+c.Update(settings, dbus_interface="org.freedesktop.NetworkManager.Settings.Connection")
+PY
+wait "$DPID"
+cat "$WORK/detect_update.txt"
+expect_line "$WORK/detect_update.txt" "detect.saved_ok=1"
+update_ms=$(sed -n 's/^detect\.saved_ms=//p' "$WORK/detect_update.txt")
+echo "detect.saved_update_ms=$update_ms"
+test "$update_ms" -lt 1500
 
 echo "-- join preempted by another connection stops at once and does not roll back"
 "$PROBE_BIN" join whyfy-test-a > "$WORK/jtakeover_start.txt"
@@ -371,13 +536,13 @@ fi
 echo "takeover.from=whyfy-test-a"
 echo "takeover.join=whyfy-test-b"
 echo "takeover.user=whyfy-test-c"
-python3 - "$DBUS_ADDR" <<'PY'
+python3 - "$DBUS_ADDR" "$PROFILE_THREE" <<'PY'
 import dbus
 import sys
 bus = dbus.bus.BusConnection(sys.argv[1])
 nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
 nm.ActivateConnection(
-    dbus.ObjectPath("/org/freedesktop/NetworkManager/Settings/12"),
+    dbus.ObjectPath(sys.argv[2]),
     dbus.ObjectPath("/org/freedesktop/NetworkManager/Devices/0"),
     dbus.ObjectPath("/"),
     dbus_interface="org.freedesktop.NetworkManager",
@@ -410,6 +575,32 @@ done
 cat "$WORK/current_takeover.txt"
 test "$current_c" -eq 1
 echo "takeover.kept=whyfy-test-c"
+
+echo "-- recovery after NetworkManager restarts"
+rm -f "$WORK/trigger-restart" "$WF_MOCK_READY"
+"$PROBE_BIN" detect-current "$WORK/trigger-restart" - 5000 > "$WORK/detect_restart.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/detect_restart.txt" 2>/dev/null && break
+    sleep 0.05
+done
+kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
+sleep 0.2
+python3 "$HERE/nm_mock.py" > "$WORK/mock_restarted.log" 2>&1 &
+MOCK_PID=$!
+for _ in $(seq 1 100); do
+    [ -f "$WF_MOCK_READY" ] && break
+    sleep 0.05
+done
+touch "$WORK/trigger-restart"
+wait "$DPID"
+cat "$WORK/detect_restart.txt"
+expect_line "$WORK/detect_restart.txt" "detect.current_ok=1"
+expect_line "$WORK/detect_restart.txt" "detect.current_rc=0"
+restart_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/detect_restart.txt")
+echo "restart.detect_ms=$restart_ms"
+test "$restart_ms" -lt 2000
 
 echo "-- hung NetworkManager expires cached connected state after about 30 s"
 "$PROBE_BIN" join whyfy-test-b > "$WORK/jstale.txt"

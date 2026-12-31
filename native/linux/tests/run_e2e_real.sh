@@ -267,7 +267,14 @@ nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Missing" ssid 
     wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-m" \
     ipv4.method manual ipv4.addresses 10.43.2.2/24 ipv6.method disabled \
     connection.autoconnect no >/dev/null
-echo "saved NetworkManager profiles: Profile One / Profile Two / Profile Three / Profile Missing"
+for i in 1 2 3 4 5 6 7 8; do
+    nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Extra $i" \
+        ssid "whyfy-extra-$i" \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-x" \
+        ipv4.method manual ipv4.addresses "10.44.$i.2/24" ipv6.method disabled \
+        connection.autoconnect no >/dev/null
+done
+echo "saved NetworkManager profiles: 12 (Profiles One/Two/Three/Missing and Extra 1..8)"
 
 sleep 2
 "$PROBE_BIN" snapshot > "$WORK/snap.txt"
@@ -275,11 +282,12 @@ expect_line "$WORK/snap.txt" "location=4"
 expect_line "$WORK/snap.txt" "power=1"
 expect_line "$WORK/snap.txt" "iface.result=${#CLIENT}"
 expect_line "$WORK/snap.txt" "iface=${CLIENT}"
-expect_line "$WORK/snap.txt" "preferred.result=4"
+expect_line "$WORK/snap.txt" "preferred.result=12"
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-a$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-b$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-c$'
 expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-missing$'
+expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-extra-8$'
 grep '^preferred' "$WORK/snap.txt"
 if grep -q 'Profile' "$WORK/snap.txt"; then
     echo "FAIL: saved networks returned connection profile names" >&2
@@ -369,6 +377,59 @@ expect_regex "$WORK/current.txt" '^current\.rssi=-[0-9]+$'
 expect_regex "$WORK/current.txt" '^current\.bssid=([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
 expect_line "$WORK/current.txt" "current.phy=3"
 expect_line "$WORK/current.txt" "current.security=4"
+
+echo "-- idle connected cost on simulated radios (12 saved profiles)"
+dbus-monitor --system "type='method_call',destination='org.freedesktop.NetworkManager'" \
+    > "$WORK/nm_calls.txt" 2> "$WORK/nm_calls.err" &
+MON_PID=$!
+sleep 0.3
+"$PROBE_BIN" idle 10 > "$WORK/idle.txt"
+sleep 0.3
+kill "$MON_PID" 2>/dev/null || true
+wait "$MON_PID" 2>/dev/null || true
+cat "$WORK/idle.txt"
+radios_calls=$(grep -c '^method call ' "$WORK/nm_calls.txt" || true)
+awk -v c="$radios_calls" 'BEGIN { printf "radios.idle.calls=%d\nradios.idle.calls_per_s=%.2f\n", c, c / 10.0 }'
+echo "radios.idle.cpu_ms=$(sed -n 's/^idle\.cpu_ms=//p' "$WORK/idle.txt")"
+test "$radios_calls" -ge 5
+test "$radios_calls" -le 12
+
+echo "-- change detection on simulated radios: current network"
+rm -f "$WORK/trigger-current"
+"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-a 6000 > "$WORK/detect_current.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/detect_current.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-current"
+nmcli connection up "Profile One" >/dev/null
+wait "$DPID"
+cat "$WORK/detect_current.txt"
+expect_line "$WORK/detect_current.txt" "detect.current_ok=1"
+expect_line "$WORK/detect_current.txt" "detect.current_ssid=whyfy-test-a"
+radios_detect_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/detect_current.txt")
+echo "radios.detect.current_ms=$radios_detect_ms"
+test "$radios_detect_ms" -lt 6000
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_b.txt"
+expect_line "$WORK/jback_b.txt" "join.ssid.result=1"
+
+echo "-- change detection on simulated radios: saved connection removed"
+rm -f "$WORK/trigger-saved"
+"$PROBE_BIN" detect-saved "$WORK/trigger-saved" whyfy-extra-8 0 5000 > "$WORK/detect_remove.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.saved_ready=1$' "$WORK/detect_remove.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-saved"
+nmcli connection delete "Profile Extra 8" >/dev/null
+wait "$DPID"
+cat "$WORK/detect_remove.txt"
+expect_line "$WORK/detect_remove.txt" "detect.saved_ok=1"
+radios_saved_ms=$(sed -n 's/^detect\.saved_ms=//p' "$WORK/detect_remove.txt")
+echo "radios.detect.saved_ms=$radios_saved_ms"
+test "$radios_saved_ms" -lt 5000
 
 echo "-- current network across one scan while connected to B"
 "$PROBE_BIN" scan-watch > "$WORK/watch.txt"
