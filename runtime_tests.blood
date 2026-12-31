@@ -945,6 +945,36 @@ test "removing and plugging in an adapter updates state without a restart" {
     }
 }
 
+test "clicks during startup show an honest notice instead of being ignored" {
+    provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/whyfy")?
+        FakePlatformControl.set_location(whyfy.platform.LOCATION_UNKNOWN)
+        FakePlatformControl.set_power(1i32)
+        FakePlatformControl.set_iface("wlan0")
+        FakePlatformControl.set_preferred(true, vec_names([]))
+        let linux = test_runtime(.Linux)
+        linux.handle_clicks(whyfy.platform.CLICK_SCAN, 1_000u64)
+        let ui_linux = linux.build_ui_model(1_000u64)
+        assert ui_linux.ssid == "Starting…"
+        assert ui_linux.notice == "Still starting…"
+
+        let windows = test_runtime(.Windows)
+        windows.handle_clicks(whyfy.platform.CLICK_RECONNECT, 1_000u64)
+        let ui_windows = windows.build_ui_model(1_000u64)
+        assert ui_windows.ssid == "Starting…"
+        assert ui_windows.notice == "Still starting…"
+        assert FakePlatformControl.scan_starts() == 0u64
+        assert FakePlatformControl.join_starts() == 0u64
+
+        // macOS keeps ignoring clicks while its permission status is unknown.
+        let mac = test_runtime(.MacOs)
+        mac.handle_clicks(whyfy.platform.CLICK_SCAN, 1_000u64)
+        let ui_mac = mac.build_ui_model(1_000u64)
+        assert ui_mac.mode == "permission"
+        assert ui_mac.notice == ""
+    }
+}
+
 test "loop renders and answers a quitting CLI request with a clock start" {
     provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/whyfy")?

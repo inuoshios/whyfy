@@ -1295,6 +1295,8 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.pl
                 r.set_note("Scanning…", now, NOTE_LONG_MS)
                 r.log("manual scan requested")
             }
+        } else if location_starting(r.os, r.loc, now, r.start_ms) {
+            r.set_note("Still starting…", now, NOTE_SHORT_MS)
         }
     }
     if (clicks & whyfy.platform.CLICK_RECONNECT) != 0u32 {
@@ -1306,6 +1308,8 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.pl
                 r.set_note("Finding the best known network…", now, NOTE_LONG_MS)
                 r.log("manual reconnect requested")
             }
+        } else if location_starting(r.os, r.loc, now, r.start_ms) {
+            r.set_note("Still starting…", now, NOTE_SHORT_MS)
         }
     }
     if (clicks & whyfy.platform.CLICK_LOGIN) != 0u32 {
