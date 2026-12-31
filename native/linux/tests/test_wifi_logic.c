@@ -131,6 +131,23 @@ static void test_bssid_and_error_helpers(void) {
     CHECK(!wf_bssid_text_valid("aa-bb-cc-dd-ee-ff", 17u));
     CHECK(!wf_bssid_text_valid("aa:bb:cc:dd:ee:", 17u));
 
+    uint8_t bssid[6];
+    CHECK(wf_parse_bssid_text("aa:bb:cc:dd:ee:ff", bssid));
+    CHECK(bssid[0] == 0xaa && bssid[1] == 0xbb && bssid[2] == 0xcc &&
+          bssid[3] == 0xdd && bssid[4] == 0xee && bssid[5] == 0xff);
+    CHECK(wf_parse_bssid_text("00:11:22:33:44:55", bssid));
+    CHECK(bssid[0] == 0x00 && bssid[1] == 0x11 && bssid[5] == 0x55);
+    CHECK(!wf_parse_bssid_text("not-a-bssid", bssid));
+    CHECK(!wf_parse_bssid_text("aa:bb:cc:dd:ee:fg", bssid));
+    CHECK(!wf_parse_bssid_text(NULL, bssid));
+
+    CHECK(wf_wifi_mode_is_client(NULL));
+    CHECK(wf_wifi_mode_is_client(""));
+    CHECK(wf_wifi_mode_is_client("infrastructure"));
+    CHECK(!wf_wifi_mode_is_client("ap"));
+    CHECK(!wf_wifi_mode_is_client("adhoc"));
+    CHECK(!wf_wifi_mode_is_client("mesh"));
+
     CHECK(wf_error_is_permission("org.freedesktop.NetworkManager.PermissionDenied"));
     CHECK(wf_error_is_permission("org.freedesktop.DBus.Error.AccessDenied"));
     CHECK(wf_error_is_permission("org.freedesktop.NetworkManager.NotAuthorized"));

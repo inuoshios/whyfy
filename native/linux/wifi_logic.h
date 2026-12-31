@@ -329,6 +329,39 @@ static inline int wf_bssid_text_valid(const char *s, size_t len) {
     return 1;
 }
 
+static inline int wf_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static inline int wf_parse_bssid_text(const char *s, uint8_t out[6]) {
+    if (!wf_bssid_text_valid(s, 17u) || out == NULL) {
+        return 0;
+    }
+    for (size_t i = 0; i < 6u; i++) {
+        int hi = wf_hex_nibble(s[i * 3u]);
+        int lo = wf_hex_nibble(s[i * 3u + 1u]);
+        if (hi < 0 || lo < 0) {
+            return 0;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 1;
+}
+
+/* NetworkManager's wireless mode defaults to infrastructure when absent. */
+static inline int wf_wifi_mode_is_client(const char *mode) {
+    return mode == NULL || mode[0] == '\0' || strcmp(mode, "infrastructure") == 0;
+}
+
 static inline int wf_error_is_permission(const char *name) {
     if (name == NULL) {
         return 0;

@@ -218,28 +218,40 @@ class Settings(PropsObject):
 
 
 class Connection(PropsObject):
-    def __init__(self, bus, path, conn_name, conn_type, ssid=None):
-        settings = {
-            "connection": {
-                "id": s(conn_name),
-                "type": s(conn_type),
-                "uuid": s("00000000-0000-4000-8000-" + path.rsplit("/", 1)[-1].rjust(12, "0")),
-                "interface-name": s("wlan-mock0"),
-            }
+    def __init__(self, bus, path, conn_name, conn_type, ssid=None,
+                 iface="wlan-mock0", mode="infrastructure", bssid=None,
+                 refuse=False, broken=False):
+        self.broken = broken
+        self.refuse = refuse
+        self.conn_name = conn_name
+        connection = {
+            "id": s(conn_name),
+            "type": s(conn_type),
+            "uuid": s("00000000-0000-4000-8000-" + path.rsplit("/", 1)[-1].rjust(12, "0")),
         }
+        if iface is not None:
+            connection["interface-name"] = s(iface)
+        settings = {"connection": connection}
         if ssid is not None:
-            settings["802-11-wireless"] = {
+            wireless = {
                 "ssid": byte_array(ssid),
-                "mode": s("infrastructure"),
+                "mode": s(mode),
             }
+            if bssid is not None:
+                wireless["bssid"] = s(bssid)
+            settings["802-11-wireless"] = wireless
         self.settings = settings
         super().__init__(bus, path, {})
 
     @dbus.service.method(CONN_IFACE, in_signature="", out_signature="a{sa{sv}}")
     def GetSettings(self):
         mock_delay()
+        if self.broken:
+            raise dbus.exceptions.DBusException(
+                "Cannot read connection settings",
+                name="org.freedesktop.DBus.Error.Failed",
+            )
         return self.settings
-
 
 class MockState:
     def __init__(self, bus):
@@ -249,7 +261,7 @@ class MockState:
         self.activation_counter = 0
         self.ap_paths = []
         self.aps = []  # (path, ssid bytes, strength)
-        self.connections = {}  # path -> ssid bytes
+        self.connections = {}  # path -> profile metadata
         self.connection_order = []
         self.visible_filter = True
         self.active_target = None
@@ -273,6 +285,12 @@ class MockState:
              "02:00:00:00:00:07", 40, 2412, 54000, 1, 0, 0x00000100),
             ("/org/freedesktop/NetworkManager/AccessPoint/7", b"whyfy-test-fail",
              "02:00:00:00:00:08", 40, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/8", b"whyfy-hotspot",
+             "02:00:00:00:00:09", 50, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/9", b"whyfy-test-bssid",
+             "02:00:00:00:00:0a", 60, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/10", b"whyfy-other-iface",
+             "02:00:00:00:00:0b", 60, 2412, 54000, 1, 0, 0x00000100),
         ]
         self.manager = Manager(bus, self)
         self.device = Device(bus, self)
@@ -285,19 +303,43 @@ class MockState:
             self.aps.append((path, ssid, strength))
 
         # Profile names deliberately do not equal SSIDs.
+        # (name, type, ssid, iface, mode, bssid, refuse, broken)
         profiles = [
-            ("Profile One", "802-11-wireless", b"whyfy-test-a"),
-            ("Profile Two", "802-11-wireless", b"whyfy-test-b"),
-            ("Profile Missing", "802-11-wireless", b"whyfy-test-missing"),
-            ("Profile Denied", "802-11-wireless", b"whyfy-test-denied"),
-            ("Profile Failing", "802-11-wireless", b"whyfy-test-fail"),
-            ("Wired Profile", "802-3-ethernet", None),
+            ("Profile One", "802-11-wireless", b"whyfy-test-a", "wlan-mock0",
+             "infrastructure", "02:00:00:00:00:01", False, False),
+            ("Profile Refused", "802-11-wireless", b"whyfy-test-b", "wlan-mock0",
+             "infrastructure", None, True, False),
+            ("Profile Two", "802-11-wireless", b"whyfy-test-b", "wlan-mock0",
+             "infrastructure", None, False, False),
+            ("Profile Missing", "802-11-wireless", b"whyfy-test-missing", "wlan-mock0",
+             "infrastructure", None, False, False),
+            ("Profile Denied", "802-11-wireless", b"whyfy-test-denied", "wlan-mock0",
+             "infrastructure", None, False, False),
+            ("Profile Failing", "802-11-wireless", b"whyfy-test-fail", "wlan-mock0",
+             "infrastructure", None, False, False),
+            ("Wired Profile", "802-3-ethernet", None, "wlan-mock0",
+             "infrastructure", None, False, False),
+            ("Profile Hotspot", "802-11-wireless", b"whyfy-hotspot", "wlan-mock0",
+             "ap", None, False, False),
+            ("Profile Other Adapter", "802-11-wireless", b"whyfy-other-iface",
+             "wlan-other", "infrastructure", None, False, False),
+            ("Profile BSSID Wrong", "802-11-wireless", b"whyfy-test-bssid",
+             "wlan-mock0", "infrastructure", "02:00:00:00:00:99", False, False),
+            ("Profile BSSID Right", "802-11-wireless", b"whyfy-test-bssid",
+             "wlan-mock0", "infrastructure", "02:00:00:00:00:0a", False, False),
+            ("Profile Broken", "802-11-wireless", b"whyfy-test-broken", "wlan-mock0",
+             "infrastructure", None, False, True),
         ]
-        for idx, (name, ctype, ssid) in enumerate(profiles):
+        for idx, (name, ctype, ssid, iface, mode, bssid, refuse, broken) in enumerate(profiles):
             path = "/org/freedesktop/NetworkManager/Settings/%d" % idx
-            Connection(bus, path, name, ctype, ssid)
+            Connection(bus, path, name, ctype, ssid, iface=iface, mode=mode,
+                       bssid=bssid, refuse=refuse, broken=broken)
             self.connection_order.append(path)
-            self.connections[path] = ssid
+            self.connections[path] = {
+                "name": name,
+                "ssid": ssid,
+                "refuse": refuse,
+            }
 
         self.restart_activation_timer()
 
@@ -379,7 +421,17 @@ class MockState:
                 "Unknown connection",
                 name="org.freedesktop.NetworkManager.UnknownConnection",
             )
-        ssid = self.connections[conn_path]
+        profile = self.connections[conn_path]
+        ssid = profile["ssid"]
+        log_path = os.environ.get("WF_MOCK_ACTIVATION_LOG", "")
+        if log_path:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(profile["name"] + "\n")
+        if profile["refuse"]:
+            raise dbus.exceptions.DBusException(
+                "Connection is not compatible",
+                name="org.freedesktop.NetworkManager.Device.IncompatibleConnection",
+            )
         if ssid == b"whyfy-test-denied":
             raise dbus.exceptions.DBusException(
                 "Not authorized to activate connection",

@@ -57,6 +57,8 @@ export WF_MOCK_DELAY_FILE="$WORK/mock-delay"
 : > "$WF_MOCK_DELAY_FILE"
 export WF_MOCK_SCAN_CONTROL="$WORK/mock-scan"
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
+export WF_MOCK_ACTIVATION_LOG="$WORK/activations.log"
+: > "$WF_MOCK_ACTIVATION_LOG"
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -77,17 +79,23 @@ expect_line "$WORK/snap.txt" "location=4"
 expect_line "$WORK/snap.txt" "power=1"
 expect_line "$WORK/snap.txt" "iface.result=10"
 expect_line "$WORK/snap.txt" "iface=wlan-mock0"
-expect_line "$WORK/snap.txt" "preferred.result=5"
+expect_line "$WORK/snap.txt" "preferred.result=6"
 expect_line "$WORK/snap.txt" "preferred[0]=whyfy-test-a"
 expect_line "$WORK/snap.txt" "preferred[1]=whyfy-test-b"
+grep -qxF 'preferred[5]=whyfy-test-bssid' "$WORK/snap.txt"
 if grep -q 'Profile' "$WORK/snap.txt"; then
     echo "FAIL: saved networks returned connection profile names" >&2
     cat "$WORK/snap.txt" >&2
     exit 1
 fi
+if grep -q 'whyfy-hotspot\|whyfy-other-iface' "$WORK/snap.txt"; then
+    echo "FAIL: hotspot or other-adapter saved network was listed" >&2
+    cat "$WORK/snap.txt" >&2
+    exit 1
+fi
 expect_line "$WORK/snap.txt" "current.result=0"
 expect_line "$WORK/snap.txt" "scan.result=1"
-expect_line "$WORK/snap.txt" "scan.count=5"
+expect_line "$WORK/snap.txt" "scan.count=8"
 expect_line "$WORK/snap.txt" "scan[0].ssid=whyfy-test-a"
 expect_line "$WORK/snap.txt" "scan[0].bssid=02:00:00:00:00:01"
 expect_line "$WORK/snap.txt" "scan[0].rssi=-40"
@@ -97,6 +105,9 @@ expect_line "$WORK/snap.txt" "scan[1].ssid=whyfy-test-b"
 expect_line "$WORK/snap.txt" "scan[1].rssi=-70"
 expect_line "$WORK/snap.txt" "scan[1].phy=4"
 expect_line "$WORK/snap.txt" "scan[1].security=4"
+expect_line "$WORK/snap.txt" "scan[5].ssid=whyfy-hotspot"
+expect_line "$WORK/snap.txt" "scan[6].ssid=whyfy-test-bssid"
+expect_line "$WORK/snap.txt" "scan[7].ssid=whyfy-other-iface"
 # Duplicate SSID stays as two AccessPoint records; hidden/redacted/non-UTF8 are gone.
 test "$(grep -c '^scan\[[0-9]*\]\.ssid=whyfy-test-a$' "$WORK/snap.txt")" -eq 2
 if grep -q '<redacted>' "$WORK/snap.txt"; then
@@ -164,10 +175,17 @@ expect_line "$WORK/off.txt" "scan.result=-2"
 expect_line "$WORK/j.txt" "join.ssid.result=-2"
 rm -f "$WF_MOCK_OFF_FILE"
 
-echo "-- join saved network B by SSID (profile name differs)"
+echo "-- join saved network B by SSID (refused profile then next candidate)"
+: > "$WF_MOCK_ACTIVATION_LOG"
 "$PROBE_BIN" join whyfy-test-b > "$WORK/j.txt"
+cat "$WORK/j.txt"
 expect_line "$WORK/j.txt" "join.ssid.result=1"
 expect_line "$WORK/j.txt" "join.ssid.detail=0"
+grep -qxF 'Profile Refused' "$WF_MOCK_ACTIVATION_LOG"
+grep -qxF 'Profile Two' "$WF_MOCK_ACTIVATION_LOG"
+refused_line=$(grep -n '^Profile Refused$' "$WF_MOCK_ACTIVATION_LOG" | cut -d: -f1)
+two_line=$(grep -n '^Profile Two$' "$WF_MOCK_ACTIVATION_LOG" | cut -d: -f1)
+test "$refused_line" -lt "$two_line"
 "$PROBE_BIN" current > "$WORK/current.txt"
 expect_line "$WORK/current.txt" "current.result=1"
 expect_line "$WORK/current.txt" "current.ssid=whyfy-test-b"
@@ -183,6 +201,20 @@ expect_line "$WORK/latency.txt" "latency.ok=1"
 expect_line "$WORK/latency.txt" "latency.current_same_ssid=1"
 sleep 1.3
 
+echo "-- hotspot and other-adapter saved profiles are never activated"
+: > "$WF_MOCK_ACTIVATION_LOG"
+"$PROBE_BIN" join whyfy-hotspot > "$WORK/j.txt"
+cat "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=-23"
+"$PROBE_BIN" join whyfy-other-iface > "$WORK/j.txt"
+cat "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=-23"
+if grep -q 'Profile Hotspot\|Profile Other Adapter' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: hotspot or other-adapter profile was activated" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+
 echo "-- failed join restores the previous network"
 "$PROBE_BIN" join whyfy-test-fail > "$WORK/jroll.txt"
 cat "$WORK/jroll.txt"
@@ -194,5 +226,20 @@ expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
 
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
+
+echo "-- BSSID-bound saved profiles: wrong BSSID skipped, matching BSSID used"
+: > "$WF_MOCK_ACTIVATION_LOG"
+"$PROBE_BIN" join whyfy-test-bssid > "$WORK/j.txt"
+cat "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=1"
+"$PROBE_BIN" current > "$WORK/current_bssid.txt"
+cat "$WORK/current_bssid.txt"
+expect_line "$WORK/current_bssid.txt" "current.ssid=whyfy-test-bssid"
+expect_line "$WORK/current_bssid.txt" "current.bssid=02:00:00:00:00:0a"
+grep -qxF 'Profile BSSID Right' "$WF_MOCK_ACTIVATION_LOG"
+if grep -qxF 'Profile BSSID Wrong' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: mismatched-BSSID profile was activated" >&2
+    exit 1
+fi
 
 echo "MOCKED NetworkManager D-Bus proof passed"
