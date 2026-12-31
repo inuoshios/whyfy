@@ -828,6 +828,7 @@ static int wf_device_path_present(sd_bus *bus, const char *dev_path) {
     int r = wf_enumerate_wifi(bus, &devs);
     if (r < 0) {
         /* A transient read failure is not evidence the adapter was removed. */
+        wf_devices_free(&devs);
         return 1;
     }
     int present = 0;
