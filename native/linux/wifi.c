@@ -545,7 +545,7 @@ typedef struct {
 static pthread_mutex_t g_snap_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_snap_cond = PTHREAD_COND_INITIALIZER;
 static pthread_once_t g_snap_once = PTHREAD_ONCE_INIT;
-static WFSnapshot g_snap = { -1, {0}, 0, -1, {0}, 0, NULL, NULL, 0 };
+static WFSnapshot g_snap = { .power_state = -1, .current_rc = -1 };
 static int g_snap_attempt_seq = 0;
 static int g_snap_first_wait_given_up = 0;
 static int g_refresh_request_gen = 1;
