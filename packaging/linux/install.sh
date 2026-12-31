@@ -6,6 +6,10 @@ set -eu
 say() { printf '%s\n' "$*"; }
 die() { printf 'whyfy-install: %s\n' "$*" >&2; exit 1; }
 
+if [ "$(id -u)" -eq 0 ]; then
+    die "refusing to run as root; this installs Whyfy for the current user under ~/.local. Run it as your normal user (no root is needed)."
+fi
+
 # Quote a path for the Desktop Entry Exec key: Exec double-quote escaping
 # first (\", \\, \`, \$ and %% for literal percent), then Desktop Entry string
 # escaping (every backslash doubled).

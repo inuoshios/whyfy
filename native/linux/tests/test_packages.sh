@@ -345,6 +345,22 @@ for rel in bin/whyfy share/applications/whyfy.desktop \
 done
 "$tar_dir/bin/whyfy" --version | grep -qF "whyfy ${VERSION} (Blood)" || fail "tarball --version mismatch"
 
+say "== tarball: install.sh and uninstall.sh refuse to run as root =="
+root_home="$WORK/root-home"
+mkdir -p "$root_home"
+if run_sudo env HOME="$root_home" XDG_CONFIG_HOME="$root_home/.config" \
+    XDG_DATA_HOME="$root_home/.local/share" "$tar_dir/install.sh" > "$WORK/root-install.out" 2>&1; then
+    fail "install.sh succeeded as root"
+fi
+grep -qi 'root' "$WORK/root-install.out" || { cat "$WORK/root-install.out" >&2; fail "root refusal message missing"; }
+[ ! -e "$root_home/.local/bin/whyfy" ] || fail "root install created files"
+if run_sudo env HOME="$root_home" XDG_CONFIG_HOME="$root_home/.config" \
+    XDG_DATA_HOME="$root_home/.local/share" "$tar_dir/uninstall.sh" > "$WORK/root-uninstall.out" 2>&1; then
+    fail "uninstall.sh succeeded as root"
+fi
+grep -qi 'root' "$WORK/root-uninstall.out" || { cat "$WORK/root-uninstall.out" >&2; fail "root refusal message missing"; }
+say "-- both tarball scripts refuse root with a clear message"
+
 for attempt in 1 2; do
     (
         export HOME="$TAR_HOME"

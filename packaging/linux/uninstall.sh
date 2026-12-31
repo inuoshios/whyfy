@@ -7,6 +7,10 @@ set -eu
 say() { printf '%s\n' "$*"; }
 die() { printf 'whyfy-uninstall: %s\n' "$*" >&2; exit 1; }
 
+if [ "$(id -u)" -eq 0 ]; then
+    die "refusing to run as root; this removes the current user's Whyfy files under ~/.local. Run it as your normal user (no root is needed)."
+fi
+
 [ -n "${HOME:-}" ] || die "HOME is not set."
 case "$HOME" in
     /*) ;;
