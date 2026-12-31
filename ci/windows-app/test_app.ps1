@@ -178,12 +178,13 @@ $isolatedEnv = @{
 }
 
 # Shared .blood wording expected on a computer with no Wi-Fi adapter.
-# The shared wording change ("No Wi-Fi adapter" instead of "Wi-Fi is off")
+# The shared wording change ("Wi-Fi unavailable" instead of "Wi-Fi is off")
 # only needs these strings updated; every no-adapter check below reads them.
 $NoAdapterPermissionLine = 'permission: authorized'
-$NoAdapterStatusLine = 'not connected (Wi-Fi is off)'
-$NoAdapterScanMessage = 'Scan failed: wi-fi is off'
-$NoAdapterLogLine = 'no Wi-Fi interface found'
+$NoAdapterPowerLine = 'power: unavailable'
+$NoAdapterStatusLine = 'not connected (Wi-Fi unavailable)'
+$NoAdapterScanMessage = 'Scan failed: Wi-Fi unavailable: no adapter found or the Wi-Fi service is not running'
+$NoAdapterLogLine = 'Wi-Fi unavailable'
 
 function Invoke-CliFromCmd([string]$Arguments, [string]$OutFile) {
     $batch = Join-Path $runRoot 'cli_cmd.cmd'
@@ -358,19 +359,20 @@ try {
     # Honest state on a runner with no Wi-Fi adapter.
     $statusOk = Wait-Until {
         $t = Read-TextIfExists $statusPath
-        return ($t.Contains($NoAdapterPermissionLine) -and $t.Contains($NoAdapterStatusLine))
+        return ($t.Contains($NoAdapterPermissionLine) -and $t.Contains($NoAdapterPowerLine) -and $t.Contains($NoAdapterStatusLine))
     } 10000 100
     $statusText = Read-TextIfExists $statusPath
     Check $statusOk 'status file appears in the isolated LOCALAPPDATA state dir'
     Check $statusText.Contains($NoAdapterPermissionLine) 'no-adapter state: permission is authorized (not falsely denied)'
     Check ($statusText -notmatch 'interface:' -and $statusText -notmatch 'ssid:') 'no-adapter state: no interface or SSID is invented'
+    Check $statusText.Contains($NoAdapterPowerLine) ("no-adapter state: power says '{0}'" -f $NoAdapterPowerLine)
     Check $statusText.Contains($NoAdapterStatusLine) ("no-adapter state: status says '{0}'" -f $NoAdapterStatusLine)
     $logOk = Wait-Until {
         $t = Read-TextIfExists $logPath
         return ($t -match 'whyfy starting' -and $t.Contains($NoAdapterLogLine))
     } 10000 100
     $logText = Read-TextIfExists $logPath
-    Check $logOk 'log file is written with startup and no-Wi-Fi-interface lines'
+    Check $logOk ("log file is written with startup and '{0}' lines" -f $NoAdapterLogLine)
     $stampOk = ($logText -match '(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ')
     Check $stampOk 'log lines start with YYYY-MM-DD HH:mm:ss timestamps'
 
@@ -379,11 +381,11 @@ try {
     $cmdStatusOut = (("" + $cmdStatus.Out).Trim() -replace "`r?`n", ' | ')
     $cmdStatusErr = (("" + $cmdStatus.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, $cmdStatusOut, $cmdStatusErr)
-    Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out.Contains($NoAdapterPermissionLine) -and $cmdStatus.Out.Contains($NoAdapterStatusLine)) '--status from cmd reports the running app state'
+    Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out.Contains($NoAdapterPowerLine) -and $cmdStatus.Out.Contains($NoAdapterStatusLine)) '--status from cmd reports the running app state and an unavailable radio'
     $psStatus = Invoke-CliDirect '--status'
-    Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out.Contains($NoAdapterPermissionLine) -and $psStatus.Out.Contains($NoAdapterStatusLine)) '--status from PowerShell reports the running app state'
+    Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out.Contains($NoAdapterPowerLine) -and $psStatus.Out.Contains($NoAdapterStatusLine)) '--status from PowerShell reports the running app state and an unavailable radio'
     $pipeStatus = Invoke-CliPipe '--status'
-    Check ($pipeStatus.ExitCode -eq 0 -and $pipeStatus.Out.Contains($NoAdapterPermissionLine) -and $pipeStatus.Out.Contains($NoAdapterStatusLine)) '--status through a pipe reports the running app state'
+    Check ($pipeStatus.ExitCode -eq 0 -and $pipeStatus.Out.Contains($NoAdapterPowerLine) -and $pipeStatus.Out.Contains($NoAdapterStatusLine)) '--status through a pipe reports the running app state and an unavailable radio'
 
     $cmdScan = Invoke-CliFromCmd '--scan' (Join-Path $runRoot 'scan_cmd.txt')
     $cmdScanOut = (("" + $cmdScan.Out).Trim() -replace "`r?`n", ' | ')
