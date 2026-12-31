@@ -396,6 +396,8 @@ kill "$MON_PID" 2>/dev/null || true
 wait "$MON_PID" 2>/dev/null || true
 wait "$IDLE_PID"
 cat "$WORK/idle.txt"
+expect_line "$WORK/idle.txt" "idle.last_rc=1"
+expect_line "$WORK/idle.txt" "idle.last_power=1"
 python3 - "$WORK/nm_calls.txt" <<'PY'
 import collections
 import re
@@ -440,22 +442,77 @@ if [ "$radios_calls" -gt "$radios_limit" ]; then
 fi
 
 echo "-- change detection on simulated radios: current network"
-rm -f "$WORK/trigger-current"
-"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-a 6000 > "$WORK/detect_current.txt" &
+rm -f "$WORK/trigger-current" "$WORK/nm_monitor.log"
+"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-a 4000 > "$WORK/detect_current.txt" &
 DPID=$!
 for _ in $(seq 1 100); do
     grep -q '^detect.ready=1$' "$WORK/detect_current.txt" 2>/dev/null && break
     sleep 0.05
 done
+python3 - "$WORK/nm_monitor.log" <<'PY' &
+import signal
+import subprocess
+import sys
+import time
+out = open(sys.argv[1], "a", buffering=1)
+p = subprocess.Popen(["nmcli", "monitor"], stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, text=True, bufsize=1)
+def stop(signum, frame):
+    p.terminate()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+for line in p.stdout:
+    out.write("%d %s" % (int(time.time() * 1000), line))
+    out.flush()
+PY
+MONITOR_PID=$!
+sleep 0.2
+nmcli connection up "Profile One" > "$WORK/nmcli_up.txt" 2>&1 &
+NMCLI_PID=$!
+nm_seen_ms=0
+for _ in $(seq 1 400); do
+    state_out=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null || true)
+    if printf '%s\n' "$state_out" | grep -qxF 'GENERAL.CONNECTION:Profile One' &&
+       printf '%s\n' "$state_out" | grep -q '^GENERAL.STATE:100 '; then
+        nm_seen_ms=$(date +%s%3N)
+        break
+    fi
+    sleep 0.05
+done
+if [ "$nm_seen_ms" -eq 0 ]; then
+    echo "FAIL: NetworkManager did not report Profile One connected within 20 s" >&2
+    cat "$WORK/nmcli_up.txt" >&2
+    cat "$WORK/nm_monitor.log" >&2
+    exit 1
+fi
+echo "$nm_seen_ms nmcli device show: Profile One connected" >> "$WORK/nm_monitor.log"
 touch "$WORK/trigger-current"
-nmcli connection up "Profile One" >/dev/null
+wf_trigger_ms=$(date +%s%3N)
 wait "$DPID"
+if ! wait "$NMCLI_PID"; then
+    echo "FAIL: nmcli connection up Profile One failed" >&2
+    cat "$WORK/nmcli_up.txt" >&2
+    exit 1
+fi
+kill "$MONITOR_PID" 2>/dev/null || true
+wait "$MONITOR_PID" 2>/dev/null || true
 cat "$WORK/detect_current.txt"
+echo "radios.nm_monitor_timeline_ms:"
+cat "$WORK/nm_monitor.log"
 expect_line "$WORK/detect_current.txt" "detect.current_ok=1"
 expect_line "$WORK/detect_current.txt" "detect.current_ssid=whyfy-test-a"
 radios_detect_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/detect_current.txt")
-echo "radios.detect.current_ms=$radios_detect_ms"
-test "$radios_detect_ms" -lt 6000
+wf_seen_ms=$((wf_trigger_ms + radios_detect_ms))
+delay_ms=$((wf_seen_ms - nm_seen_ms))
+echo "radios.detect.nm_connected_ms=$nm_seen_ms"
+echo "radios.detect.wf_trigger_ms=$wf_trigger_ms"
+echo "radios.detect.wf_seen_ms=$wf_seen_ms"
+echo "radios.detect.current_since_trigger_ms=$radios_detect_ms"
+echo "radios.detect.whyfy_after_nm_ms=$delay_ms"
+if [ "$delay_ms" -gt 1500 ]; then
+    echo "FAIL: whyfy reported connected ${delay_ms} ms after NetworkManager did (limit 1500 ms)" >&2
+    exit 1
+fi
 "$PROBE_BIN" join whyfy-test-b > "$WORK/jback_b.txt"
 expect_line "$WORK/jback_b.txt" "join.ssid.result=1"
 
@@ -500,6 +557,44 @@ expect_regex "$WORK/jroll.txt" '^join\.ssid\.result=-(12|14|23|24)$'
 cat "$WORK/current_rollback.txt"
 expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
+
+echo "-- disconnect during activation stands instead of rollback"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jdisc.txt" &
+JPID=$!
+seen=0
+for _ in $(seq 1 200); do
+    state_out=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null || true)
+    if printf '%s\n' "$state_out" | grep -qxF 'GENERAL.CONNECTION:Profile One'; then
+        seen=1
+        break
+    fi
+    if ! kill -0 "$JPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if [ "$seen" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-a did not reach activating state" >&2
+    dump_net_state
+    exit 1
+fi
+echo "disconnect.activation.from=whyfy-test-b"
+echo "disconnect.activation.join=whyfy-test-a"
+nmcli device disconnect "$CLIENT" >/dev/null 2>&1 || true
+echo "disconnect.activation.nm_state=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null | tr '\n' ' ')"
+wait "$JPID"
+cat "$WORK/jdisc.txt"
+expect_line "$WORK/jdisc.txt" "join.ssid.result=-24"
+"$PROBE_BIN" current > "$WORK/current_disc.txt"
+cat "$WORK/current_disc.txt"
+expect_line "$WORK/current_disc.txt" "current.result=0"
+sleep 1.5
+"$PROBE_BIN" current > "$WORK/current_disc2.txt"
+cat "$WORK/current_disc2.txt"
+expect_line "$WORK/current_disc2.txt" "current.result=0"
+echo "disconnect.activation.stayed=disconnected"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_after_disc.txt"
+expect_line "$WORK/jback_after_disc.txt" "join.ssid.result=1"
 
 echo "-- join preempted by user picking whyfy-test-c stops at once and does not roll back"
 # Keep Profile One's wrong password so the join to whyfy-test-a stays pending

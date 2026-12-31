@@ -158,12 +158,13 @@ static void test_bssid_and_error_helpers(void) {
 
     CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0));
     CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_FAILED, 0, 0));
-    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
     CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
     CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 1));
     CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 1));
     CHECK(!wf_rollback_allowed(50, 0, 0));
     CHECK(wf_rollback_allowed(50, 1, 0));
+    CHECK(!wf_rollback_allowed(50, 1, 1));
 
     CHECK(wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
     CHECK(wf_join_takeover(50, 0, 0));
@@ -171,6 +172,28 @@ static void test_bssid_and_error_helpers(void) {
     CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 1));
     CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0));
     CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_FAILED, 0, 0));
+
+    /* A user disconnect never allows rollback. */
+    CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_USER_REQUESTED, 1,
+                                     WF_NM_ACTIVE_REASON_NONE, 1));
+    CHECK(!wf_rollback_reasons_allow(0, 0, WF_NM_ACTIVE_REASON_USER_DISCONNECTED, 1));
+    CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_USER_REQUESTED, 1,
+                                     WF_NM_ACTIVE_REASON_NO_SECRETS, 1));
+    CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NO_SECRETS, 1,
+                                     WF_NM_ACTIVE_REASON_USER_DISCONNECTED, 1));
+    /* Known activation failures still allow restoring the previous network. */
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NO_SECRETS, 1, 0, 0));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT, 1,
+                                    WF_NM_ACTIVE_REASON_NONE, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_TIMEOUT, 1, 0, 0));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SSID_NOT_FOUND, 1, 0, 0));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT, 1,
+                                    WF_NM_ACTIVE_REASON_NO_SECRETS, 1));
+    CHECK(wf_rollback_reasons_allow(0, 0, WF_NM_ACTIVE_REASON_CONNECT_TIMEOUT, 1));
+    /* Unknown reasons prefer not reconnecting over undoing a user action. */
+    CHECK(!wf_rollback_reasons_allow(0, 0, 0, 0));
+    CHECK(!wf_rollback_reasons_allow(1, 1, WF_NM_ACTIVE_REASON_NONE, 1));
+    CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NEW_ACTIVATION, 1, 0, 0));
 }
 
 static void test_device_selection(void) {

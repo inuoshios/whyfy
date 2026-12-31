@@ -380,13 +380,88 @@ static inline int wf_error_is_permission(const char *name) {
            strstr(name, "AuthFailed") != NULL;
 }
 
+/* Real NetworkManager state-change reasons. Rollback after a failed join must
+ * not undo a user disconnect: device USER_REQUESTED (39) and active connection
+ * USER_DISCONNECTED (2) are user actions. Known activation failures such as
+ * missing secrets, supplicant failures, timeouts or a missing network remain
+ * real failures that justify restoring the previous network. Unknown reasons
+ * never justify reconnecting. */
+#define WF_NM_DEVICE_REASON_CONFIG_FAILED 4
+#define WF_NM_DEVICE_REASON_IP_CONFIG_UNAVAILABLE 5
+#define WF_NM_DEVICE_REASON_NO_SECRETS 7
+#define WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT 8
+#define WF_NM_DEVICE_REASON_SUPPLICANT_CONFIG_FAILED 9
+#define WF_NM_DEVICE_REASON_SUPPLICANT_FAILED 10
+#define WF_NM_DEVICE_REASON_SUPPLICANT_TIMEOUT 11
+#define WF_NM_DEVICE_REASON_USER_REQUESTED 39
+#define WF_NM_DEVICE_REASON_SSID_NOT_FOUND 53
+#define WF_NM_DEVICE_REASON_NEW_ACTIVATION 60
+
+#define WF_NM_ACTIVE_REASON_UNKNOWN 0
+#define WF_NM_ACTIVE_REASON_NONE 1
+#define WF_NM_ACTIVE_REASON_USER_DISCONNECTED 2
+#define WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED 3
+#define WF_NM_ACTIVE_REASON_IP_CONFIG_INVALID 5
+#define WF_NM_ACTIVE_REASON_CONNECT_TIMEOUT 6
+#define WF_NM_ACTIVE_REASON_SERVICE_START_TIMEOUT 7
+#define WF_NM_ACTIVE_REASON_SERVICE_START_FAILED 8
+#define WF_NM_ACTIVE_REASON_NO_SECRETS 9
+#define WF_NM_ACTIVE_REASON_LOGIN_FAILED 10
+#define WF_NM_ACTIVE_REASON_DEPENDENCY_FAILED 12
+#define WF_NM_ACTIVE_REASON_DEVICE_REALIZE_FAILED 13
+#define WF_NM_ACTIVE_REASON_DEVICE_REMOVED 14
+
+static inline int wf_nm_device_reason_is_failure(uint32_t reason) {
+    return reason == WF_NM_DEVICE_REASON_CONFIG_FAILED ||
+           reason == WF_NM_DEVICE_REASON_IP_CONFIG_UNAVAILABLE ||
+           reason == WF_NM_DEVICE_REASON_NO_SECRETS ||
+           reason == WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT ||
+           reason == WF_NM_DEVICE_REASON_SUPPLICANT_CONFIG_FAILED ||
+           reason == WF_NM_DEVICE_REASON_SUPPLICANT_FAILED ||
+           reason == WF_NM_DEVICE_REASON_SUPPLICANT_TIMEOUT ||
+           reason == WF_NM_DEVICE_REASON_SSID_NOT_FOUND;
+}
+
+static inline int wf_nm_active_reason_is_failure(uint32_t reason) {
+    return reason == WF_NM_ACTIVE_REASON_IP_CONFIG_INVALID ||
+           reason == WF_NM_ACTIVE_REASON_CONNECT_TIMEOUT ||
+           reason == WF_NM_ACTIVE_REASON_SERVICE_START_TIMEOUT ||
+           reason == WF_NM_ACTIVE_REASON_SERVICE_START_FAILED ||
+           reason == WF_NM_ACTIVE_REASON_NO_SECRETS ||
+           reason == WF_NM_ACTIVE_REASON_LOGIN_FAILED ||
+           reason == WF_NM_ACTIVE_REASON_DEPENDENCY_FAILED ||
+           reason == WF_NM_ACTIVE_REASON_DEVICE_REALIZE_FAILED ||
+           reason == WF_NM_ACTIVE_REASON_DEVICE_REMOVED;
+}
+
+static inline int wf_rollback_reasons_allow(uint32_t device_reason,
+                                            int have_device_reason,
+                                            uint32_t active_reason,
+                                            int have_active_reason) {
+    if ((have_device_reason &&
+         device_reason == WF_NM_DEVICE_REASON_USER_REQUESTED) ||
+        (have_active_reason &&
+         active_reason == WF_NM_ACTIVE_REASON_USER_DISCONNECTED)) {
+        return 0;
+    }
+    if (have_device_reason && wf_nm_device_reason_is_failure(device_reason)) {
+        return 1;
+    }
+    if (have_active_reason && wf_nm_active_reason_is_failure(active_reason)) {
+        return 1;
+    }
+    return 0;
+}
+
 /* Rollback after a failed join may reactivate the previous saved connection
  * only when the adapter is disconnected or failed, or its active connection is
- * still one of Whyfy's own attempts. If the previous connection is already
- * active there is nothing to restore, and if the user (or anything else)
- * selected another connection Whyfy must leave it alone. */
+ * still Whyfy's own attempt and is not already activated. An activated
+ * connection (including the target the user chose) is never overridden. */
 static inline int wf_rollback_allowed(uint32_t dev_state, int active_is_own,
                                       int active_is_prev) {
+    if (dev_state == WF_NM_DEVICE_STATE_ACTIVATED) {
+        return 0;
+    }
     if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
         dev_state == WF_NM_DEVICE_STATE_FAILED) {
         return 1;
