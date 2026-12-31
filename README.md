@@ -1,12 +1,19 @@
 # Whyfy
 
-A macOS Wi-Fi switcher written in [Blood](https://github.com/anomalyco/blood).
-It lives in the menu bar, watches your current Wi-Fi connection, and switches to a
-stronger saved network when reception gets weak. It reconnects automatically when
-the connection drops.
+A Wi-Fi switcher written in [Blood](https://github.com/anomalyco/blood) for
+macOS, Linux and Windows. It lives in the menu bar on macOS and in the system
+tray on Linux and Windows, watches your current Wi-Fi connection, and switches to
+a stronger saved network when reception gets weak. It reconnects automatically
+when the connection drops.
 
-Whyfy is one menu bar app that can start at login; there is no separate daemon to
-run or keep out of the way.
+| System | How to install | Status |
+|---|---|---|
+| macOS 15+ (Apple Silicon) | Homebrew cask, curl installer, or DMG/ZIP from [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Stable |
+| Linux x64 | `.deb` or `.tar.gz` from [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | New |
+| Windows 10 and 11 (x64) | `.zip` from [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Experimental |
+
+Whyfy is one app that can start at login; there is no separate daemon to run or
+keep out of the way.
 
 <p align="center">
   <picture>
@@ -17,6 +24,8 @@ run or keep out of the way.
 
 ## Requirements
 
+### macOS
+
 - macOS 15 or newer on Apple Silicon (developed and tested on macOS 27.2)
 - Blood 0.0.27 or newer and Xcode Command Line Tools
 - A local code-signing identity so macOS keeps the Location permission across rebuilds
@@ -26,7 +35,22 @@ curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
+### Linux x64
+
+- x86-64 Linux with glibc 2.35 or newer and GLib 2.72 or newer
+- GTK 3 (3.24.33 or newer), GIO, Cairo/Pango and libsystemd
+- NetworkManager managing the Wi-Fi adapter
+- Runs on Ubuntu 22.04 and 24.04, Debian 12 and 13, and Fedora 45
+
+### Windows 10 and 11 (x64)
+
+- Windows 10 or 11 on x64
+- The free Microsoft Visual C++ Redistributable (x64), linked below under
+  [Install](#windows-10-and-11-x64)
+
 ## Install
+
+### macOS (Apple Silicon)
 
 With Homebrew. Recent Homebrew versions ask you to trust a third-party tap once:
 
@@ -53,11 +77,197 @@ to Applications. Builds are currently signed with a local certificate rather tha
 notarized; the Homebrew cask and curl installer clear the quarantine flag for you.
 For a manual download, right-click `Whyfy.app` and choose **Open** the first time.
 
+### Linux x64
+
+Download the latest release from
+[GitHub Releases](https://github.com/inuoshios/whyfy/releases) and check it
+against its `.sha256` file first. Use `whyfy_<version>_amd64.deb` on Ubuntu and
+Debian, or `whyfy-<version>-linux-x64.tar.gz` on any supported distribution,
+including Fedora. Whyfy uses NetworkManager to read and join networks, and joins
+only connections already saved in NetworkManager.
+
+From the `.deb`:
+
+```sh
+sudo apt install ./whyfy_<version>_amd64.deb
+```
+
+That installs `/usr/bin/whyfy`, a desktop entry and the documentation. Start
+Whyfy from the application menu, or run:
+
+```sh
+/usr/bin/whyfy
+```
+
+Upgrade to a newer release by quitting Whyfy, downloading the new `.deb` and
+running `sudo apt install ./whyfy_<new-version>_amd64.deb`. Remove it with:
+
+```sh
+sudo apt remove whyfy
+```
+
+Removing the package keeps your configuration and logs. If start at login was
+on, turn it off before removing, or delete `~/.config/autostart/whyfy.desktop`;
+the entry is skipped while `/usr/bin/whyfy` is missing and works again after a
+reinstall.
+
+From the `.tar.gz`:
+
+```sh
+tar -xzf whyfy-<version>-linux-x64.tar.gz
+cd whyfy-<version>-linux-x64
+./install.sh
+```
+
+`install.sh` installs for the current user under `~/.local` and needs no root.
+Start Whyfy from the application menu, or run:
+
+```sh
+~/.local/bin/whyfy
+```
+
+Upgrade by quitting Whyfy, extracting the new archive and running `./install.sh`
+again. Remove it by quitting Whyfy and running `./uninstall.sh` from the
+extracted archive. `uninstall.sh` removes the installed files and the autostart
+entry, and keeps `~/.config/whyfy` and `~/.local/state/whyfy`. Both scripts
+refuse to run as root.
+
+Start at login is toggled in the popover, or with:
+
+```sh
+whyfy --enable-login
+whyfy --disable-login
+```
+
+For the `.deb`, use `/usr/bin/whyfy --enable-login` and
+`/usr/bin/whyfy --disable-login`; for the tarball, use `~/.local/bin/whyfy` if
+that directory is not on your `PATH`. The autostart entry is
+`~/.config/autostart/whyfy.desktop`.
+
+Configuration is read from `~/.config/whyfy/config.json` (or
+`$XDG_CONFIG_HOME/whyfy/config.json` when `XDG_CONFIG_HOME` is an absolute path).
+Logs are written to `~/.local/state/whyfy/logs/whyfy.log` (or
+`$XDG_STATE_HOME/whyfy/logs/whyfy.log` when `XDG_STATE_HOME` is an absolute
+path). The example config is at
+`~/.local/share/whyfy/config.example.json` for the tarball and
+`/usr/share/doc/whyfy/config.example.json` for the `.deb`:
+
+```sh
+mkdir -p ~/.config/whyfy
+cp ~/.local/share/whyfy/config.example.json ~/.config/whyfy/config.json
+```
+
+For the `.deb`, run
+`cp /usr/share/doc/whyfy/config.example.json ~/.config/whyfy/config.json` instead.
+
+Tray and desktop notes:
+
+- On GNOME the tray needs the AppIndicator extension (Ubuntu has it). One click
+  opens the tray menu; a double click opens the popover.
+- Elsewhere, such as KDE, one click opens the popover.
+- On Wayland the desktop decides where the popover appears.
+- If a saved password is wrong or missing, the desktop may ask for it.
+- NetworkManager reports signal strength as a 0–100 quality value. Whyfy maps
+  that to -100 to -40 dBm, so signals stronger than about -40 dBm all read as -40.
+- If no tray host is available, the popover opens as a normal window instead.
+
+### Windows 10 and 11 (x64)
+
+Download `whyfy-<version>-windows-x64.zip` from
+[GitHub Releases](https://github.com/inuoshios/whyfy/releases) and check it
+against its `.sha256` file first. The zip contains `whyfy.exe`, `readme.txt` and
+`config.example.json`.
+
+Whyfy needs the free Microsoft Visual C++ Redistributable (x64). It is not
+included in the zip, though many Windows PCs already have it. If it is missing,
+Windows shows an error saying `VCRUNTIME140.dll was not found` and `whyfy.exe`
+does not start. Install it from Microsoft's official link:
+
+<https://aka.ms/vc14/vc_redist.x64.exe>
+
+The Windows build is not code-signed. When you start `whyfy.exe`, Microsoft
+Defender SmartScreen may show "Windows protected your PC" or say it prevented an
+unrecognized app from starting. Click **More info**, then **Run anyway**. Your
+browser may also warn that the file is not commonly downloaded; keep it only if
+you downloaded it from this project's GitHub Releases.
+
+Unzip the whole folder and run `whyfy.exe`. A tray icon appears in the
+notification area (you may need to click the small arrow near the clock). Click
+the icon to open the popover, where you can turn Auto switch on or off, scan now,
+reconnect, turn Start at login on or off, open the log file, or quit. Whyfy never
+turns Wi-Fi on or off.
+
+On Windows 11 24H2 and later, Windows may ask you to allow Location access before
+Whyfy can read Wi-Fi network names. If the popover shows a Location button, click
+it and allow Location access for Whyfy.
+
+Configuration is optional at `%APPDATA%\Whyfy\config.json`. Whyfy does not create
+the `%APPDATA%\Whyfy` folder; create it before copying the example:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:APPDATA\Whyfy"
+Copy-Item .\config.example.json "$env:APPDATA\Whyfy\config.json"
+```
+
+Logs and running state are kept in `%LOCALAPPDATA%\Whyfy`; the log file is
+`%LOCALAPPDATA%\Whyfy\Logs\whyfy.log`. The Logs button in the popover opens it.
+
+To remove Whyfy:
+
+1. Open the popover from the tray icon and turn Start at login off.
+2. Click Quit in the popover.
+3. Delete the folder where you unzipped Whyfy.
+4. Optionally delete `%APPDATA%\Whyfy` and `%LOCALAPPDATA%\Whyfy`.
+
+There is no installer and no uninstall entry in Windows Settings. If you turned
+Start at login on and deleted the app without turning it off first, remove the
+`Whyfy` value under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
+
+## Verify downloads
+
+The download files have a `.sha256` file with the SHA-256 hash and file name.
+Check the download before you run or install it. If the hash does not match,
+delete the download and get it again.
+
+On Linux, put the download and its `.sha256` file in the same folder and run:
+
+```sh
+sha256sum -c whyfy_<version>_amd64.deb.sha256
+sha256sum -c whyfy-<version>-linux-x64.tar.gz.sha256
+```
+
+On macOS:
+
+```sh
+shasum -a 256 -c Whyfy-<version>-macos-arm64.zip.sha256
+shasum -a 256 -c Whyfy-<version>-macos-arm64.dmg.sha256
+```
+
+The curl installer runs this check for you.
+
+On Windows, in PowerShell:
+
+```powershell
+Get-FileHash .\whyfy-<version>-windows-x64.zip -Algorithm SHA256
+```
+
+Or in Command Prompt:
+
+```text
+certutil -hashfile whyfy-<version>-windows-x64.zip SHA256
+```
+
+The hash must match the first part of `whyfy-<version>-windows-x64.zip.sha256`,
+ignoring upper/lower case and spaces.
+
 ## Build from source
+
+### macOS
 
 ```sh
 make cert       # one-time: creates the "Whyfy Local Dev" signing identity
-make test       # 44 tests, no Wi-Fi needed
+make test       # 93 tests, no Wi-Fi needed
 make install    # builds, installs to ~/Applications, enables start at login, launches
 make package    # builds dist/: DMG, ZIP, checksums and the rendered Homebrew cask
 ```
@@ -77,6 +287,47 @@ Other targets:
 | `make uninstall` | Disables start at login, quits, removes the app and CLI; keeps config and logs |
 | `make package` | Builds the DMG/ZIP release artifacts and Homebrew cask under `dist/` |
 | `make clean` | Removes `build/` and the stray root binary |
+
+### Linux x64
+
+Install Blood 0.0.27 or newer, Clang 16 or newer, and the GTK 3 and libsystemd
+development headers. On Ubuntu or Debian:
+
+```sh
+sudo apt-get update
+sudo apt-get install libgtk-3-dev libsystemd-dev
+blood test
+blood build whyfy.main --release --target linux-x64 -o build/whyfy
+./build/whyfy --version
+```
+
+On other distributions, install the GTK 3 and libsystemd development files (the
+libraries are listed in `package.blood`). Release binaries are built in an Ubuntu
+22.04 container with Clang 18 by `scripts/build-linux-release.sh` (needs Docker),
+so one binary runs on Ubuntu 22.04 and Debian 12 as well as newer distributions.
+On Linux x86_64, `scripts/package-linux.sh build/whyfy` builds the `.tar.gz`, the
+`.deb` and their `.sha256` files under `dist/linux/`.
+
+### Windows x64
+
+CI builds on a Windows runner with Clang/LLVM, the Visual Studio C++ tools and
+the Windows SDK, using the pinned Blood 0.0.27. Install Blood 0.0.27 or newer and
+those tools, then run from the repository root:
+
+```powershell
+blood test
+blood build whyfy.main --release --target windows-x64 -o build/whyfy.exe
+./build/whyfy.exe --version
+```
+
+The Windows native C tests run with:
+
+```powershell
+pwsh -File native/windows/tests/run_tests.ps1
+```
+
+`./scripts/package-windows.ps1 -Exe build/whyfy.exe -OutDir dist` packages the
+download as `dist/whyfy-<version>-windows-x64.zip` with its `.sha256` file.
 
 ## Menu bar
 
@@ -108,8 +359,9 @@ updating it and a second join cannot start until the first finishes.
 
 ## How switching works
 
-The rules live in `core.blood` and are independent of macOS. Each scan gives one
-observation; the monitor returns either "do nothing" or "join this SSID".
+The rules live in `core.blood` and are independent of the operating system. Each
+scan gives one observation; the monitor returns either "do nothing" or "join
+this SSID".
 
 1. **Wi-Fi is off**: Whyfy never turns Wi-Fi on, switches, or scans. The menu says
    Wi-Fi is off until you turn it back on.
@@ -128,9 +380,10 @@ observation; the monitor returns either "do nothing" or "join this SSID".
    - the cooldown after the last successful join has passed;
    - it was the strongest allowed network on `confirm_scans` consecutive scans.
 
-Allowed networks are the **whitelist** when non-empty, otherwise your **saved macOS
-networks**. RSSI 0 entries, empty names and `<redacted>` names are never candidates.
-Duplicate SSIDs collapse to their strongest BSSID.
+Allowed networks are the **whitelist** when non-empty, otherwise your **saved system
+networks** (saved macOS networks, NetworkManager connections on Linux, or saved
+Wi-Fi profiles on Windows). RSSI 0 entries, empty names and `<redacted>` names are
+never candidates. Duplicate SSIDs collapse to their strongest BSSID.
 
 The connected network's RSSI is shown as one value everywhere: menu bar title, hero
 card, its row in Saved nearby, the sparkline history and `whyfy --status`. It uses the
@@ -140,7 +393,19 @@ when the connected SSID or that source changes, so it never plots mixed scales.
 
 ## Configuration
 
-Optional file: `~/.whyfy.json`.
+Optional file:
+
+| System | Path |
+|---|---|
+| macOS | `~/.whyfy.json` |
+| Linux | `~/.config/whyfy/config.json` (`$XDG_CONFIG_HOME/whyfy/config.json` when `XDG_CONFIG_HOME` is an absolute path) |
+| Windows | `%APPDATA%\Whyfy\config.json` |
+
+On Windows, Whyfy does not create the `%APPDATA%\Whyfy` folder; create it before
+copying `config.example.json`. The Linux tarball installs the example at
+`~/.local/share/whyfy/config.example.json` and the `.deb` at
+`/usr/share/doc/whyfy/config.example.json`.
+
 Missing keys use the defaults below. Unknown keys are ignored. Invalid values are
 rejected: Whyfy logs the reason, shows "Config error: using defaults" in the menu
 for 30 seconds, and runs with defaults.
@@ -168,8 +433,10 @@ for 30 seconds, and runs with defaults.
 Durations accept Go-style strings such as `"300ms"`, `"1m30s"`, `"1.5s"` and
 `"1h"`. Numbers are seconds.
 
-A whitelist entry must also be a saved network in macOS to be joined without a
-password; the whitelist only narrows what Whyfy is allowed to pick.
+A whitelist entry must also be a saved network in the system to be joined without
+a password: a saved macOS network, a saved NetworkManager connection on Linux, or
+a saved Wi-Fi profile on Windows. The whitelist only narrows what Whyfy is
+allowed to pick.
 
 ## CLI
 
@@ -187,12 +454,21 @@ and waits up to 20 seconds for the app's result. If the app is not running it sa
 `--status` prints `~/Library/Application Support/Whyfy/status.txt`, which the app
 removes on Quit.
 
+On Linux those files are `~/.local/state/whyfy/scan.request` and
+`~/.local/state/whyfy/status.txt` (`$XDG_STATE_HOME/whyfy` when it is an absolute
+path). On Windows they are `%LOCALAPPDATA%\Whyfy\scan.request` and
+`%LOCALAPPDATA%\Whyfy\status.txt`. In PowerShell, run `.\whyfy.exe` from the
+folder with `whyfy.exe`; in Command Prompt, run `whyfy`.
+
 `--enable-login` and `--disable-login` are used by `make install`/`uninstall`; run
-them through `~/Applications/Whyfy.app/Contents/MacOS/whyfy`.
+them through `~/Applications/Whyfy.app/Contents/MacOS/whyfy`. On Linux they enable
+or disable the XDG autostart entry; on Windows, turn Start at login on or off in
+the popover.
 
 ## Architecture
 
-Written in Blood (`.blood` files) with two small Objective-C files for macOS APIs.
+Written in Blood (`.blood` files) with small native bridges: two Objective-C
+files for macOS APIs and C files for Linux and Windows APIs.
 
 ```text
 .
@@ -201,17 +477,32 @@ Written in Blood (`.blood` files) with two small Objective-C files for macOS API
 ├── core.blood              # pure switching policy (no OS calls)
 ├── config.blood            # JSON config parsing, duration parsing, validation
 ├── platform.blood          # typed wrappers over the C bridge
-├── paths.blood             # file locations under $HOME
+├── paths.blood             # file locations under $HOME (per OS)
 ├── protocol.blood          # JSON scan result (CLI) and popover UI model
 ├── cli.blood               # --status, --scan, login-item helpers
+├── app_tests.blood         # 9 app startup, refresh and CLI request tests
 ├── core_tests.blood        # 28 switching, RSSI scale and ranking rule tests
 ├── config_tests.blood      # 16 config and duration tests
+├── paths_tests.blood       # 20 per-OS path resolution tests
+├── runtime_tests.blood     # 20 runtime loop and startup tests
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi join, logs, login item
 ├── native/whyfy_ui.m       # custom AppKit popover: drawing, hit testing, status item
+├── native/linux/           # NetworkManager backend, GTK popover, StatusNotifierItem tray
+├── native/windows/         # Native WLAN backend, Win32 popover, tray icon
+├── packaging/
+│   ├── homebrew/whyfy.rb
+│   ├── linux/              # .deb and tarball metadata, readmes, install/uninstall
+│   └── windows/readme.txt
 ├── install/
 │   ├── app/Info.plist      # LSUIElement app bundle metadata + Location usage text
 │   └── config.example.json
-├── scripts/make-signing-cert.sh
+├── scripts/
+│   ├── make-signing-cert.sh
+│   ├── install.sh
+│   ├── package-macos.sh
+│   ├── build-linux-release.sh
+│   ├── package-linux.sh
+│   └── package-windows.ps1
 ├── Makefile
 └── package.blood           # Blood manifest, FFI symbols, frameworks, native source
 ```
@@ -219,14 +510,37 @@ Written in Blood (`.blood` files) with two small Objective-C files for macOS API
 Blood handles every decision, the loop, UI state and the CLI. Every frame Blood
 encodes a `UiModel` (hero text, signal history, auto caption, ranked rows, notice) as
 JSON and passes it to `wf_ui_update`; the native popover only draws that model and
-reports clicks back as a bitmask. It has no switching logic. Our own `extern service`
-declarations match the C ABI directly, so the project does not depend on Blood's
-`objc` package (which is workspace-only and refused for external packages at the time
-of writing).
+reports clicks back as a bitmask. It has no switching logic. The Linux UI is GTK 3
+with Cairo/Pango drawing and a StatusNotifierItem tray over GIO D-Bus; the Windows
+UI is Win32 with Direct2D/DirectWrite drawing and a notification-area icon. Our own
+`extern service` declarations match the C ABI directly, so the project does not
+depend on Blood's `objc` package (which is workspace-only and refused for external
+packages at the time of writing).
 
 Scans and joins use opaque handles created by the bridge and polled from Blood with
 `ui_pump` keeping the run loop alive in between. `monitor.decide` stays pure, which
 is why the switching rules are tested without real Wi-Fi.
+
+## What was tested
+
+- **macOS:** on real hardware. Live behavior was verified on the development Mac:
+  Location permission across rebuilds, real SSID/RSSI scans, automatic reconnect
+  after disconnection, automatic switching between two saved networks in both
+  directions, and CLI status/scan against the running app.
+- **Linux:** with simulated Wi-Fi (`mac80211_hwsim` radios and hostapd) and the
+  real NetworkManager on a virtual screen (Xvfb). Linux was not tested on real
+  Wi-Fi hardware or in a real desktop session. The release binary was checked on
+  Ubuntu 22.04 and 24.04, Debian 12 and 13 and Fedora 45, and the packages were
+  installed, upgraded and removed on Ubuntu 24.04.
+- **Windows:** with simulated Wi-Fi only, on build machines with no Wi-Fi adapter.
+  Windows was not tested on a real Wi-Fi PC.
+
+Bug reports are welcome at
+[github.com/inuoshios/whyfy/issues](https://github.com/inuoshios/whyfy/issues).
+Please include the Whyfy version (`whyfy --version`), your operating system and
+desktop or Windows version, what you did, what happened, and the relevant log
+lines. Remove or replace Wi-Fi network names (SSIDs), BSSIDs and any personal
+details before posting logs or screenshots.
 
 ## Known limits
 
