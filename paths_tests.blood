@@ -1,0 +1,98 @@
+namespace whyfy.paths.tests
+
+test "macOS paths are pinned to the existing layout" {
+    let p = whyfy.paths.Paths.macos("/Users/example")
+    assert p.config == "/Users/example/.whyfy.json"
+    assert p.support_dir == "/Users/example/Library/Application Support/Whyfy"
+    assert p.log_dir == "/Users/example/Library/Logs/Whyfy"
+    assert p.log_path == "/Users/example/Library/Logs/Whyfy/whyfy.log"
+    assert p.status_path == "/Users/example/Library/Application Support/Whyfy/status.txt"
+    assert p.scan_request == "/Users/example/Library/Application Support/Whyfy/scan.request"
+    assert p.scan_result == "/Users/example/Library/Application Support/Whyfy/scan.result.json"
+}
+
+test "Linux paths use XDG config and state directories" {
+    let p = whyfy.paths.Paths.linux("/home/example", "/xdg/config", "/xdg/state")
+    assert p.config == "/xdg/config/whyfy/config.json"
+    assert p.support_dir == "/xdg/state/whyfy"
+    assert p.log_dir == "/xdg/state/whyfy/logs"
+    assert p.log_path == "/xdg/state/whyfy/logs/whyfy.log"
+    assert p.status_path == "/xdg/state/whyfy/status.txt"
+    assert p.scan_request == "/xdg/state/whyfy/scan.request"
+    assert p.scan_result == "/xdg/state/whyfy/scan.result.json"
+}
+
+test "Linux paths fall back to HOME/.config and HOME/.local/state" {
+    let p = whyfy.paths.Paths.linux("/home/example", "", "")
+    assert p.config == "/home/example/.config/whyfy/config.json"
+    assert p.support_dir == "/home/example/.local/state/whyfy"
+    assert p.log_dir == "/home/example/.local/state/whyfy/logs"
+    assert p.log_path == "/home/example/.local/state/whyfy/logs/whyfy.log"
+    assert p.status_path == "/home/example/.local/state/whyfy/status.txt"
+    assert p.scan_request == "/home/example/.local/state/whyfy/scan.request"
+    assert p.scan_result == "/home/example/.local/state/whyfy/scan.result.json"
+}
+
+test "Linux ignores relative XDG paths and keeps an XDG trailing slash collapsed" {
+    let relative = whyfy.paths.Paths.linux("/home/example", "relative/config", "relative/state")
+    assert relative.config == "/home/example/.config/whyfy/config.json"
+    assert relative.support_dir == "/home/example/.local/state/whyfy"
+    let slash = whyfy.paths.Paths.linux("/home/example", "/xdg/config/", "/xdg/state/")
+    assert slash.config == "/xdg/config/whyfy/config.json"
+    assert slash.support_dir == "/xdg/state/whyfy"
+}
+
+test "Windows paths use APPDATA for config and LOCALAPPDATA for state and logs" {
+    let p = whyfy.paths.Paths.windows(r#"C:\Users\Example"#, r#"D:\Roaming"#, r#"D:\Local"#)
+    assert p.config == r#"D:\Roaming\Whyfy\config.json"#
+    assert p.support_dir == r#"D:\Local\Whyfy"#
+    assert p.log_dir == r#"D:\Local\Whyfy\Logs"#
+    assert p.log_path == r#"D:\Local\Whyfy\Logs\whyfy.log"#
+    assert p.status_path == r#"D:\Local\Whyfy\status.txt"#
+    assert p.scan_request == r#"D:\Local\Whyfy\scan.request"#
+    assert p.scan_result == r#"D:\Local\Whyfy\scan.result.json"#
+}
+
+test "Windows paths fall back under the user profile" {
+    let p = whyfy.paths.Paths.windows(r#"C:\Users\Example"#, "", "")
+    assert p.config == r#"C:\Users\Example\AppData\Roaming\Whyfy\config.json"#
+    assert p.support_dir == r#"C:\Users\Example\AppData\Local\Whyfy"#
+    assert p.log_dir == r#"C:\Users\Example\AppData\Local\Whyfy\Logs"#
+    assert p.log_path == r#"C:\Users\Example\AppData\Local\Whyfy\Logs\whyfy.log"#
+    assert p.status_path == r#"C:\Users\Example\AppData\Local\Whyfy\status.txt"#
+    assert p.scan_request == r#"C:\Users\Example\AppData\Local\Whyfy\scan.request"#
+    assert p.scan_result == r#"C:\Users\Example\AppData\Local\Whyfy\scan.result.json"#
+}
+
+test "for_home follows the target OS and its environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/example")
+        std.sys.Env.Test.set("USERPROFILE", r#"C:\Users\Example"#)
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg/config")
+        std.sys.Env.Test.set("XDG_STATE_HOME", "/xdg/state")
+        std.sys.Env.Test.set("APPDATA", r#"D:\Roaming"#)
+        std.sys.Env.Test.set("LOCALAPPDATA", r#"D:\Local"#)
+        let p = whyfy.paths.Paths.for_home(whyfy.paths.home_dir())
+        match std.os.target() {
+            .MacOs => {
+                assert whyfy.paths.home_dir() == "/home/example"
+                assert p.config == "/home/example/.whyfy.json"
+                assert p.support_dir == "/home/example/Library/Application Support/Whyfy"
+            },
+            .Linux => {
+                assert whyfy.paths.home_dir() == "/home/example"
+                assert p.config == "/xdg/config/whyfy/config.json"
+                assert p.support_dir == "/xdg/state/whyfy"
+            },
+            .Windows => {
+                assert whyfy.paths.home_dir() == r#"C:\Users\Example"#
+                assert p.config == r#"D:\Roaming\Whyfy\config.json"#
+                assert p.support_dir == r#"D:\Local\Whyfy"#
+                assert p.log_dir == r#"D:\Local\Whyfy\Logs"#
+            },
+            .Wasm => {
+                assert p.config == "/home/example/.whyfy.json"
+            },
+        }
+    }
+}

@@ -1,8 +1,14 @@
-/// File locations Whyfy uses under the user's home directory.
+/// File locations Whyfy uses, per operating system.
+///
+/// macOS keeps the existing `~/.whyfy.json`, `~/Library/Application Support/Whyfy`
+/// and `~/Library/Logs/Whyfy` layout byte for byte. Linux follows the XDG base
+/// directory spec (`XDG_CONFIG_HOME` with `~/.config` fallback, `XDG_STATE_HOME`
+/// with `~/.local/state` fallback). Windows uses `%APPDATA%` for config and
+/// `%LOCALAPPDATA%` for state and logs, falling back under the user profile.
 namespace whyfy.paths
 
 pub struct Paths {
-    /// `~/.whyfy.json`: Whyfy's config file.
+    /// Whyfy's JSON config file.
     pub config: str,
     pub support_dir: str,
     pub log_dir: str,
@@ -15,7 +21,33 @@ pub struct Paths {
     pub scan_result: str,
 }
 
-pub fn Paths.for_home(home: str) -> Paths {
+priv fn join_posix(base: str, child: str) -> str {
+    std.path.join_in(std.path.PathFlavor.Posix, base, child)
+}
+
+priv fn join_windows(base: str, child: str) -> str {
+    std.path.join_in(std.path.PathFlavor.Windows, base, child)
+}
+
+priv fn xdg_base(value: str, fallback: str) -> str {
+    // XDG base paths must be absolute; unset, empty and relative values fall back.
+    if value.len() > 0u64 && value.starts_with("/") {
+        value.clone()
+    } else {
+        fallback.clone()
+    }
+}
+
+priv fn env_base(value: str, fallback: str) -> str {
+    if value.len() > 0u64 {
+        value.clone()
+    } else {
+        fallback.clone()
+    }
+}
+
+/// macOS layout. Keep these strings identical to the original app.
+pub fn Paths.macos(home: str) -> Paths {
     let support_dir = "${home}/Library/Application Support/Whyfy"
     let log_dir = "${home}/Library/Logs/Whyfy"
     Paths {
@@ -29,7 +61,71 @@ pub fn Paths.for_home(home: str) -> Paths {
     }
 }
 
+/// Linux layout. Pass the environment values, or "" when unset.
+pub fn Paths.linux(home: str, xdg_config_home: str, xdg_state_home: str) -> Paths {
+    let default_config = join_posix(home, ".config")
+    let default_state = join_posix(home, ".local/state")
+    let config_home = xdg_base(xdg_config_home, default_config)
+    let state_home = xdg_base(xdg_state_home, default_state)
+    let config_dir = join_posix(config_home, "whyfy")
+    let support_dir = join_posix(state_home, "whyfy")
+    let log_dir = join_posix(support_dir, "logs")
+    Paths {
+        config: join_posix(config_dir, "config.json"),
+        support_dir: support_dir,
+        log_dir: log_dir,
+        log_path: join_posix(log_dir, "whyfy.log"),
+        status_path: join_posix(support_dir, "status.txt"),
+        scan_request: join_posix(support_dir, "scan.request"),
+        scan_result: join_posix(support_dir, "scan.result.json"),
+    }
+}
+
+/// Windows layout. Pass `%APPDATA%`, `%LOCALAPPDATA%` and the user profile
+/// directory, or "" when unset.
+pub fn Paths.windows(home: str, appdata: str, local_appdata: str) -> Paths {
+    let default_roaming = join_windows(home, "AppData\\Roaming")
+    let default_local = join_windows(home, "AppData\\Local")
+    let roaming = env_base(appdata, default_roaming)
+    let local = env_base(local_appdata, default_local)
+    let config_dir = join_windows(roaming, "Whyfy")
+    let support_dir = join_windows(local, "Whyfy")
+    let log_dir = join_windows(support_dir, "Logs")
+    Paths {
+        config: join_windows(config_dir, "config.json"),
+        support_dir: support_dir,
+        log_dir: log_dir,
+        log_path: join_windows(log_dir, "whyfy.log"),
+        status_path: join_windows(support_dir, "status.txt"),
+        scan_request: join_windows(support_dir, "scan.request"),
+        scan_result: join_windows(support_dir, "scan.result.json"),
+    }
+}
+
+pub fn Paths.for_home(home: str) -> Paths needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => Paths.macos(home),
+        .Linux => Paths.linux(
+            home,
+            std.sys.Env.var("XDG_CONFIG_HOME") ?? "",
+            std.sys.Env.var("XDG_STATE_HOME") ?? "",
+        ),
+        .Windows => Paths.windows(
+            home,
+            std.sys.Env.var("APPDATA") ?? "",
+            std.sys.Env.var("LOCALAPPDATA") ?? "",
+        ),
+        .Wasm => Paths.macos(home),
+    }
+}
+
 pub fn home_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let profile = std.sys.Env.var("USERPROFILE") ?? ""
+        if profile.len() > 0u64 {
+            return profile
+        }
+    }
     let h = std.sys.Env.var("HOME") ?? ""
     h
 }
