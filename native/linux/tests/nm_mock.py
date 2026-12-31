@@ -124,6 +124,24 @@ class Manager(PropsObject):
 
     def get_prop(self, interface, prop):
         if interface == NM_IFACE and prop in ("WirelessEnabled", "WirelessHardwareEnabled"):
+            if prop == "WirelessHardwareEnabled":
+                hw_file = os.environ.get("WF_MOCK_HW_PROP_FILE", "")
+                if hw_file:
+                    try:
+                        with open(hw_file, encoding="utf-8") as f:
+                            mode = f.read().strip()
+                    except OSError:
+                        mode = ""
+                    if mode == "missing":
+                        raise dbus.exceptions.DBusException(
+                            "No such property",
+                            name="org.freedesktop.DBus.Error.UnknownProperty",
+                        )
+                    if mode == "error":
+                        raise dbus.exceptions.DBusException(
+                            "Property read failed",
+                            name="org.freedesktop.DBus.Error.Failed",
+                        )
             off_file = os.environ.get("WF_MOCK_OFF_FILE", "")
             enabled = not (off_file and os.path.exists(off_file))
             return dbus.Boolean(enabled)
@@ -167,6 +185,13 @@ class Device(PropsObject):
             },
         )
 
+    def get_prop(self, interface, prop):
+        if interface == WIFI_IFACE and prop == "ActiveAccessPoint":
+            bad_file = os.environ.get("WF_MOCK_BAD_DETAILS_FILE", "")
+            if bad_file and os.path.exists(bad_file):
+                return obj("/")
+        return super().get_prop(interface, prop)
+
     @dbus.service.method(WIFI_IFACE, in_signature="a{sv}", out_signature="")
     def RequestScan(self, options):
         mock_delay()
@@ -196,6 +221,17 @@ class AccessPoint(PropsObject):
                 (AP_IFACE, "LastSeen"): dbus.Int32(1),
             },
         )
+
+
+    def get_prop(self, interface, prop):
+        if interface == AP_IFACE and prop == "Flags":
+            bad_file = os.environ.get("WF_MOCK_BAD_DETAILS_FILE", "")
+            if bad_file and os.path.exists(bad_file):
+                raise dbus.exceptions.DBusException(
+                    "Property read failed",
+                    name="org.freedesktop.DBus.Error.Failed",
+                )
+        return super().get_prop(interface, prop)
 
 
 class ActiveConnection(PropsObject):

@@ -61,6 +61,8 @@ export WF_MOCK_ACTIVATION_LOG="$WORK/activations.log"
 : > "$WF_MOCK_ACTIVATION_LOG"
 export WF_MOCK_ACTIVATE_DELAY_FILE="$WORK/mock-activate-delay"
 echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
+export WF_MOCK_BAD_DETAILS_FILE="$WORK/mock-bad-details"
+export WF_MOCK_HW_PROP_FILE="$WORK/mock-hw-prop"
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -74,6 +76,17 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 test -f "$WF_MOCK_READY"
+
+echo "-- only a missing WirelessHardwareEnabled property means hardware enabled"
+echo missing > "$WF_MOCK_HW_PROP_FILE"
+"$PROBE_BIN" power > "$WORK/hw.txt"
+cat "$WORK/hw.txt"
+expect_line "$WORK/hw.txt" "power=1"
+echo error > "$WF_MOCK_HW_PROP_FILE"
+"$PROBE_BIN" power > "$WORK/hw.txt"
+cat "$WORK/hw.txt"
+expect_line "$WORK/hw.txt" "power=-1"
+rm -f "$WF_MOCK_HW_PROP_FILE"
 
 echo "-- initial snapshot: location, power, iface, saved SSIDs, scan with dBm"
 "$PROBE_BIN" snapshot > "$WORK/snap.txt"
@@ -90,7 +103,7 @@ if grep -q 'Profile' "$WORK/snap.txt"; then
     cat "$WORK/snap.txt" >&2
     exit 1
 fi
-if grep -q 'whyfy-hotspot\|whyfy-other-iface' "$WORK/snap.txt"; then
+if grep -q 'whyfy-hotspot\|whyfy-other-iface\|whyfy-test-broken' "$WORK/snap.txt"; then
     echo "FAIL: hotspot or other-adapter saved network was listed" >&2
     cat "$WORK/snap.txt" >&2
     exit 1
@@ -195,6 +208,19 @@ expect_line "$WORK/current.txt" "current.bssid=02:00:00:00:00:02"
 expect_line "$WORK/current.txt" "current.rssi=-70"
 expect_line "$WORK/current.txt" "current.phy=4"
 expect_line "$WORK/current.txt" "current.security=4"
+
+echo "-- detail-less current/scan report unknown security, current stays connected"
+touch "$WF_MOCK_BAD_DETAILS_FILE"
+"$PROBE_BIN" current > "$WORK/bad_current.txt"
+cat "$WORK/bad_current.txt"
+expect_line "$WORK/bad_current.txt" "current.result=1"
+expect_line "$WORK/bad_current.txt" "current.ssid=whyfy-test-b"
+expect_line "$WORK/bad_current.txt" "current.security=-1"
+"$PROBE_BIN" scan > "$WORK/bad_scan.txt"
+cat "$WORK/bad_scan.txt"
+expect_line "$WORK/bad_scan.txt" "scan.result=1"
+expect_line "$WORK/bad_scan.txt" "scan[0].security=-1"
+rm -f "$WF_MOCK_BAD_DETAILS_FILE"
 
 echo "-- slow NetworkManager: main-thread reads stay fast and keep cached current"
 "$PROBE_BIN" latency "$WF_MOCK_DELAY_FILE" > "$WORK/latency.txt"
