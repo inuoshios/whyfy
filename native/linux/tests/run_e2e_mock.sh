@@ -53,6 +53,8 @@ test -n "$DBUS_PID"
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_ADDR"
 export WF_MOCK_OFF_FILE="$WORK/wifi-off"
 export WF_MOCK_READY="$WORK/mock.ready"
+export WF_MOCK_DELAY_FILE="$WORK/mock-delay"
+: > "$WF_MOCK_DELAY_FILE"
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -137,6 +139,13 @@ expect_line "$WORK/current.txt" "current.bssid=02:00:00:00:00:02"
 expect_line "$WORK/current.txt" "current.rssi=-70"
 expect_line "$WORK/current.txt" "current.phy=4"
 expect_line "$WORK/current.txt" "current.security=4"
+
+echo "-- slow NetworkManager: main-thread reads stay fast and keep cached current"
+"$PROBE_BIN" latency "$WF_MOCK_DELAY_FILE" > "$WORK/latency.txt"
+cat "$WORK/latency.txt"
+expect_line "$WORK/latency.txt" "latency.ok=1"
+expect_line "$WORK/latency.txt" "latency.current_same_ssid=1"
+sleep 1.3
 
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a

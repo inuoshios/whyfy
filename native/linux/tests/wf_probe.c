@@ -139,6 +139,100 @@ static int do_join(const uint8_t *ssid, uint64_t len, const char *tag) {
     return 0;
 }
 
+static uint64_t mono_us(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    }
+    return 0;
+}
+
+static int write_text_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (f == NULL) {
+        return -1;
+    }
+    fputs(text, f);
+    fclose(f);
+    return 0;
+}
+
+static void latency_check(const char *delay_path) {
+    wf_location_init();
+    uint8_t warm_ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t warm_len = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t warm_rc = -1;
+    for (int i = 0; i < 300; i++) {
+        warm_rc = wf_wifi_current(warm_ssid, sizeof(warm_ssid), &warm_len,
+                                  bssid, sizeof(bssid), &blen,
+                                  &rssi, &phy, &security, 1);
+        if (warm_rc == 1) {
+            break;
+        }
+        sleep_ms(10);
+    }
+    if (warm_rc != 1 || warm_len == 0 || warm_len > sizeof(warm_ssid)) {
+        printf("latency.ok=0\nlatency.warm_rc=%d\n", (int)warm_rc);
+        return;
+    }
+    int32_t pref = wf_preferred_refresh();
+
+    /* Baseline normal latency. */
+    uint64_t t0 = mono_us();
+    int32_t normal_rc = wf_wifi_current(warm_ssid, sizeof(warm_ssid), &warm_len,
+                                        bssid, sizeof(bssid), &blen,
+                                        &rssi, &phy, &security, 1);
+    uint64_t normal_cur_us = mono_us() - t0;
+
+    if (write_text_file(delay_path, "800\n") != 0) {
+        printf("latency.ok=0\n");
+        return;
+    }
+    sleep_ms(900);
+
+    uint8_t now_ssid[WF_SSID_CAP];
+    uint64_t now_len = 0;
+    int32_t now_rc = 0, now_rssi = 0;
+    t0 = mono_us();
+    now_rc = wf_wifi_current(now_ssid, sizeof(now_ssid), &now_len,
+                             bssid, sizeof(bssid), &blen,
+                             &now_rssi, &phy, &security, 1);
+    uint64_t cur_us = mono_us() - t0;
+    t0 = mono_us();
+    int32_t pw = wf_wifi_power();
+    uint64_t power_us = mono_us() - t0;
+    uint8_t iface[WF_IFACE_CAP];
+    t0 = mono_us();
+    int32_t iface_rc = wf_wifi_iface(iface, sizeof(iface));
+    uint64_t iface_us = mono_us() - t0;
+    t0 = mono_us();
+    int32_t pref_slow = wf_preferred_refresh();
+    uint64_t pref_us = mono_us() - t0;
+    int32_t after_count = wf_preferred_count();
+
+    int same_ssid = (now_rc == 1 && now_len == warm_len &&
+                     memcmp(now_ssid, warm_ssid, (size_t)warm_len) == 0);
+    (void)write_text_file(delay_path, "0\n");
+    printf("latency.normal_current_us=%llu\n", (unsigned long long)normal_cur_us);
+    printf("latency.current_us=%llu\n", (unsigned long long)cur_us);
+    printf("latency.power_us=%llu\n", (unsigned long long)power_us);
+    printf("latency.iface_us=%llu\n", (unsigned long long)iface_us);
+    printf("latency.preferred_us=%llu\n", (unsigned long long)pref_us);
+    printf("latency.current_rc=%d\n", (int)now_rc);
+    printf("latency.current_same_ssid=%d\n", same_ssid);
+    printf("latency.power=%d\n", (int)pw);
+    printf("latency.iface_rc=%d\n", (int)iface_rc);
+    printf("latency.preferred_before=%d\n", (int)pref);
+    printf("latency.preferred_after=%d\n", (int)pref_slow);
+    printf("latency.preferred_count=%d\n", (int)after_count);
+    int ok = normal_rc == 1 && cur_us <= 50000u && power_us <= 50000u &&
+             iface_us <= 50000u && pref_us <= 250000u && same_ssid &&
+             pw >= 0 && iface_rc > 0;
+    printf("latency.ok=%d\n", ok);
+}
+
 static void scan_watch(void) {
     uint64_t handle = wf_scan_start();
     printf("watch.scan_start=%d\n", handle != 0 ? 1 : 0);
@@ -217,6 +311,11 @@ int main(int argc, char **argv) {
         return do_join(bad, sizeof(bad), "invalid");
     } else if (strcmp(argv[1], "scan-watch") == 0) {
         scan_watch();
+    } else if (strcmp(argv[1], "latency") == 0) {
+        if (argc < 3) {
+            return 2;
+        }
+        latency_check(argv[2]);
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;

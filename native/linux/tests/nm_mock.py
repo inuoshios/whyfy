@@ -53,6 +53,21 @@ def obj(value):
     return dbus.ObjectPath(value)
 
 
+def mock_delay():
+    """Optional artificial delay for the slow-NetworkManager regression test."""
+    path = os.environ.get("WF_MOCK_DELAY_FILE", "")
+    if not path:
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+        ms = float(text) if text else 0.0
+    except (OSError, ValueError):
+        return
+    if ms > 0:
+        time.sleep(ms / 1000.0)
+
+
 class PropsObject(dbus.service.Object):
     def __init__(self, bus, path, props):
         self.props = props
@@ -71,10 +86,12 @@ class PropsObject(dbus.service.Object):
 
     @dbus.service.method(PROPS_IFACE, in_signature="ss", out_signature="v")
     def Get(self, interface, prop):
+        mock_delay()
         return self.get_prop(interface, prop)
 
     @dbus.service.method(PROPS_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface):
+        mock_delay()
         out = {}
         for key, value in self.props.items():
             if isinstance(key, tuple) and key[0] == interface:
@@ -105,10 +122,12 @@ class Manager(PropsObject):
 
     @dbus.service.method(NM_IFACE, in_signature="", out_signature="ao")
     def GetDevices(self):
+        mock_delay()
         return dbus.Array([obj(DEV_PATH)], signature="o")
 
     @dbus.service.method(NM_IFACE, in_signature="ooo", out_signature="o")
     def ActivateConnection(self, connection, device, specific_object):
+        mock_delay()
         return self.state.activate(str(connection), str(device), str(specific_object))
 
     @dbus.service.method(NM_IFACE, in_signature="", out_signature="")
@@ -140,6 +159,7 @@ class Device(PropsObject):
 
     @dbus.service.method(WIFI_IFACE, in_signature="a{sv}", out_signature="")
     def RequestScan(self, options):
+        mock_delay()
         self.state.last_scan += 1
         self.props[(WIFI_IFACE, "LastScan")] = i64(self.state.last_scan)
         # A new scan makes the visible set reflect the mock AP list.
@@ -148,6 +168,7 @@ class Device(PropsObject):
 
     @dbus.service.method(WIFI_IFACE, in_signature="", out_signature="ao")
     def GetAccessPoints(self):
+        mock_delay()
         return dbus.Array([obj(p) for p in self.state.visible_ap_paths()], signature="o")
 
 
@@ -190,6 +211,7 @@ class Settings(PropsObject):
 
     @dbus.service.method(SETTINGS_IFACE, in_signature="", out_signature="ao")
     def ListConnections(self):
+        mock_delay()
         return dbus.Array([obj(path) for path in self.state.connections], signature="o")
 
 
@@ -213,6 +235,7 @@ class Connection(PropsObject):
 
     @dbus.service.method(CONN_IFACE, in_signature="", out_signature="a{sa{sv}}")
     def GetSettings(self):
+        mock_delay()
         return self.settings
 
 
