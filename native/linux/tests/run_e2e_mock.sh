@@ -95,7 +95,7 @@ start_fresh_mock() {
     fi
     rm -f "$WF_MOCK_READY" "$WF_MOCK_OFF_FILE" "$WF_MOCK_NO_ADAPTER_FILE" \
         "$WF_MOCK_HANG_FILE" "$WF_MOCK_FAIL_KIND_FILE" "$WF_MOCK_FAIL_REASON_FILE" \
-        "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
+        "$WF_MOCK_SUCCESS_DELAY_FILE" "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
     echo 0 > "$WF_MOCK_DELAY_FILE"
     echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
     echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
@@ -161,6 +161,7 @@ export WF_MOCK_NO_ADAPTER_FILE="$WORK/mock-no-adapter"
 export WF_MOCK_SWITCH_ON_ROLLBACK_FILE="$WORK/mock-switch-rollback"
 export WF_MOCK_FAIL_REASON_FILE="$WORK/mock-fail-reason"
 export WF_MOCK_FAIL_KIND_FILE="$WORK/mock-fail-kind"
+export WF_MOCK_SUCCESS_DELAY_FILE="$WORK/mock-success-delay"
 export WF_MOCK_SIGNAL_LOG="$WORK/mock-signals.log"
 : > "$WF_MOCK_SIGNAL_LOG"
 export WF_MOCK_REQUEST_SCAN_DELAY_FILE="$WORK/mock-request-scan-delay"
@@ -1329,6 +1330,58 @@ expect_regex "$WF_MOCK_SIGNAL_LOG" '^active [^ ]+ 4 3$'
 expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 30 0$'
 rm -f "$WF_MOCK_FAIL_KIND_FILE"
 echo "rollback.dhcp_failure=restored"
+
+echo "-- rollback waits for an 8 s reconnection and restores the old network"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/sr0.txt"
+expect_line "$WORK/sr0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo 8000 > "$WF_MOCK_SUCCESS_DELAY_FILE"
+t_start=$(date +%s%3N)
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/slow_rollback.txt" &
+JPID=$!
+started=0
+for _ in $(seq 1 200); do
+    if grep -qxF 'Profile Failing' "$WF_MOCK_ACTIVATION_LOG"; then
+        started=1
+        break
+    fi
+    if ! kill -0 "$JPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if [ "$started" -ne 1 ]; then
+    echo "FAIL: slow rollback join never started activating" >&2
+    cat "$WORK/mock.log" >&2 || true
+    exit 1
+fi
+restored_ms=0
+for _ in $(seq 1 170); do
+    "$PROBE_BIN" current > "$WORK/slow_rollback_current.txt"
+    if grep -qxF 'current.ssid=whyfy-test-a' "$WORK/slow_rollback_current.txt"; then
+        restored_ms=$(( $(date +%s%3N) - t_start ))
+        break
+    fi
+    sleep 0.1
+done
+cat "$WORK/slow_rollback_current.txt"
+test "$restored_ms" -ne 0
+test "$restored_ms" -le 15000
+wait "$JPID"
+join_ms=$(( $(date +%s%3N) - t_start ))
+cat "$WORK/slow_rollback.txt"
+expect_line "$WORK/slow_rollback.txt" "join.ssid.result=-24"
+echo "rollback.slow_restored_ms=$restored_ms"
+echo "rollback.slow_join_ms=$join_ms"
+if [ "$join_ms" -lt $((restored_ms - 500)) ]; then
+    echo "FAIL: join returned before the old network was restored" >&2
+    cat "$WORK/slow_rollback_current.txt" >&2
+    exit 1
+fi
+"$PROBE_BIN" current > "$WORK/slow_rollback_after.txt"
+expect_line "$WORK/slow_rollback_after.txt" "current.ssid=whyfy-test-a"
+rm -f "$WF_MOCK_SUCCESS_DELAY_FILE"
+echo "rollback.slow_reconnection=restored_within_15s"
 
 echo "-- user reasons stop rollback (device USER_REQUESTED and active USER_DISCONNECTED)"
 "$PROBE_BIN" join whyfy-test-a > "$WORK/ur0.txt"
