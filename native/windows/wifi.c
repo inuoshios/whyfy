@@ -1291,6 +1291,10 @@ typedef struct {
     int connect_failed;
     int connect_event;
     int32_t fail_reason;
+    int have_target;
+    uint8_t target_ssid[32];
+    uint32_t target_ssid_len;
+    wchar_t target_profile[256];
 } NotifyCtx;
 
 static void notify_init(NotifyCtx *ctx, const GUID *iface) {
@@ -1299,6 +1303,37 @@ static void notify_init(NotifyCtx *ctx, const GUID *iface) {
     InitializeConditionVariable(&ctx->cv);
     ctx->iface = *iface;
     ctx->have_iface = 1;
+}
+
+static int profile_array_equals(const WCHAR *profile, size_t cap, const wchar_t *target) {
+    for (size_t i = 0; i < cap; ++i) {
+        if (profile[i] != target[i]) {
+            return 0;
+        }
+        if (profile[i] == L'\0') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Connection notifications are global to the interface. Only treat one as
+ * ours when its SSID or profile name matches the target join. */
+static int connection_notification_matches(const NotifyCtx *ctx,
+                                           const WLAN_CONNECTION_NOTIFICATION_DATA *cn) {
+    if (!ctx->have_target) {
+        return 0;
+    }
+    uint32_t len = cn->dot11Ssid.uSSIDLength;
+    if (len == ctx->target_ssid_len && len <= 32u &&
+        memcmp(cn->dot11Ssid.ucSSID, ctx->target_ssid, len) == 0) {
+        return 1;
+    }
+    if (ctx->target_profile[0] != L'\0' &&
+        profile_array_equals(cn->strProfileName, WLAN_MAX_NAME_LENGTH, ctx->target_profile)) {
+        return 1;
+    }
+    return 0;
 }
 
 static VOID CALLBACK wlan_notify_cb(PWLAN_NOTIFICATION_DATA data, PVOID context) {
@@ -1312,6 +1347,10 @@ static VOID CALLBACK wlan_notify_cb(PWLAN_NOTIFICATION_DATA data, PVOID context)
     AcquireSRWLockExclusive(&ctx->lock);
     int ours = !ctx->have_iface || IsEqualGUID(&data->InterfaceGuid, &ctx->iface);
     if (ours) {
+        int have_cn = data->pData != NULL &&
+                      data->dwDataSize >= sizeof(WLAN_CONNECTION_NOTIFICATION_DATA);
+        const WLAN_CONNECTION_NOTIFICATION_DATA *cn =
+            have_cn ? (const WLAN_CONNECTION_NOTIFICATION_DATA *)data->pData : NULL;
         switch (data->NotificationCode) {
             case wlan_notification_acm_scan_complete:
                 ctx->scan_complete = 1;
@@ -1323,31 +1362,26 @@ static VOID CALLBACK wlan_notify_cb(PWLAN_NOTIFICATION_DATA data, PVOID context)
                 ctx->removed = 1;
                 break;
             case wlan_notification_acm_connection_complete:
-                if (data->pData != NULL &&
-                    data->dwDataSize >= sizeof(WLAN_CONNECTION_NOTIFICATION_DATA)) {
-                    const WLAN_CONNECTION_NOTIFICATION_DATA *cn =
-                        (const WLAN_CONNECTION_NOTIFICATION_DATA *)data->pData;
+                if (have_cn && connection_notification_matches(ctx, cn)) {
                     if (cn->wlanReasonCode != 0) {
                         ctx->connect_failed = 1;
                         ctx->fail_reason = (int32_t)cn->wlanReasonCode;
                     } else {
                         ctx->connect_event = 1;
                     }
-                } else {
-                    ctx->connect_event = 1;
                 }
                 break;
             case wlan_notification_acm_connection_attempt_fail:
-                ctx->connect_failed = 1;
-                if (data->pData != NULL &&
-                    data->dwDataSize >= sizeof(WLAN_CONNECTION_NOTIFICATION_DATA)) {
-                    const WLAN_CONNECTION_NOTIFICATION_DATA *cn =
-                        (const WLAN_CONNECTION_NOTIFICATION_DATA *)data->pData;
+                if (have_cn && connection_notification_matches(ctx, cn)) {
+                    ctx->connect_failed = 1;
                     ctx->fail_reason = (int32_t)cn->wlanReasonCode;
                 }
                 break;
             case wlan_notification_acm_disconnected:
-                ctx->connect_event = 1;
+                if (have_cn && connection_notification_matches(ctx, cn)) {
+                    ctx->connect_failed = 1;
+                    ctx->fail_reason = (int32_t)cn->wlanReasonCode;
+                }
                 break;
             default:
                 break;
@@ -2073,11 +2107,17 @@ static DWORD WINAPI join_worker(LPVOID param) {
     uint32_t join_poll_ms = g_join_poll_ms;
     ReleaseSRWLockShared(&g_config_lock);
 
+    int32_t final_code = WF_JOIN_ERR_NOT_CONNECTED;
+    int32_t final_detail = 0;
+    HANDLE handle = NULL;
+    int registered = 0;
+    NotifyCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+
     if (!is_utf8(job->ssid, job->ssid_len) || job->ssid_len == 0 || job->ssid_len > 32u) {
         join_finish(job, WF_JOIN_ERR_NO_INTERFACE, 0);
         return 0;
     }
-    HANDLE handle = NULL;
     DWORD negotiated = 0;
     DWORD r = ops->open_handle(2u, NULL, &negotiated, &handle);
     if (r != ERROR_SUCCESS || handle == NULL) {
@@ -2100,73 +2140,59 @@ static DWORD WINAPI join_worker(LPVOID param) {
         return 0;
     }
 
-    int found_connected = 0;
-    int access_denied = 0;
-    int any_not_off = 0;
-    int best_score = -1;
     IfaceInfo chosen;
     memset(&chosen, 0, sizeof(chosen));
-    FindProfile chosen_profile;
-    memset(&chosen_profile, 0, sizeof(chosen_profile));
-    int have_chosen = 0;
-
-    for (DWORD i = 0; i < list->dwNumberOfItems && !found_connected; ++i) {
-        const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
-        int radio = query_radio_state(ops, handle, &ii->InterfaceGuid);
-        if (radio == 0) {
-            continue;
-        }
-        any_not_off = 1;
-        if (ii->isState == wlan_interface_state_connected) {
-            int q = query_connected_target(ops, handle, &ii->InterfaceGuid, job->ssid,
-                                           job->ssid_len);
-            if (q == 1) {
-                found_connected = 1;
-                break;
-            }
-            if (q == -1) {
-                access_denied = 1;
-            }
-        }
-        FindProfile fp;
-        int has_profile = find_profile_for_ssid(ops, handle, &ii->InterfaceGuid, job->ssid,
-                                                job->ssid_len, &fp);
-        int score = state_rank(ii->isState) + (radio == 1 ? 200 : 100) +
-                    (has_profile ? 400 : 0);
-        if (score > best_score) {
-            best_score = score;
-            copy_iface_info(&chosen, ii);
-            chosen_profile = fp;
-            have_chosen = has_profile;
-        }
-    }
+    int radio = -1;
+    int sel = select_from_list(ops, handle, list, &chosen, &radio);
     ops->free_memory(list);
-
-    if (found_connected) {
-        ops->close_handle(handle, NULL);
-        join_finish(job, WF_JOIN_OK, 0);
-        return 0;
+    if (sel == -1) {
+        final_code = WF_JOIN_ERR_NO_INTERFACE;
+        final_detail = 0;
+        goto done;
     }
-    if (!any_not_off) {
-        ops->close_handle(handle, NULL);
-        join_finish(job, WF_JOIN_ERR_POWER_OFF, 0);
-        return 0;
-    }
-    if (!have_chosen) {
-        int banned = access_denied;
-        ops->close_handle(handle, NULL);
-        join_finish(job, banned ? WF_JOIN_ERR_REJECTED : WF_JOIN_ERR_NOT_CONNECTED,
-                    banned ? (int32_t)ERROR_ACCESS_DENIED : (int32_t)ERROR_NOT_FOUND);
-        return 0;
+    if (sel == -2) {
+        final_code = WF_JOIN_ERR_POWER_OFF;
+        final_detail = 0;
+        goto done;
     }
 
-    NotifyCtx ctx;
+    if (chosen.state == wlan_interface_state_connected) {
+        int q = query_connected_target(ops, handle, &chosen.guid, job->ssid, job->ssid_len);
+        if (q == 1) {
+            final_code = WF_JOIN_OK;
+            final_detail = 0;
+            goto done;
+        }
+        if (q == -1) {
+            location_mark_denied();
+            final_code = WF_JOIN_ERR_REJECTED;
+            final_detail = (int32_t)ERROR_ACCESS_DENIED;
+            goto done;
+        }
+        if (q == -2) {
+            final_code = WF_JOIN_ERR_NO_INTERFACE;
+            final_detail = 0;
+            goto done;
+        }
+    }
+
+    FindProfile fp;
+    memset(&fp, 0, sizeof(fp));
+    if (!find_profile_for_ssid(ops, handle, &chosen.guid, job->ssid, job->ssid_len, &fp)) {
+        final_code = WF_JOIN_ERR_NOT_CONNECTED;
+        final_detail = (int32_t)ERROR_NOT_FOUND;
+        goto done;
+    }
+
     notify_init(&ctx, &chosen.guid);
-    if (!register_acm_notifications(ops, handle, &ctx)) {
-        ops->close_handle(handle, NULL);
-        join_finish(job, WF_JOIN_ERR_NOT_CONNECTED, 0);
-        return 0;
+    r = ops->register_notification(handle, WLAN_NOTIFICATION_SOURCE_ACM, TRUE, wlan_notify_cb,
+                                   &ctx, NULL, NULL);
+    if (r != ERROR_SUCCESS) {
+        final_code = WF_JOIN_ERR_NOT_CONNECTED;
+        final_detail = (int32_t)r;
+        goto done;
     }
+    registered = 1;
 
     ScanRecord *records = NULL;
     int32_t record_count = 0;
@@ -2182,38 +2208,36 @@ static DWORD WINAPI join_worker(LPVOID param) {
     }
     free(records);
     if (outcome != SCAN_OK) {
-        unregister_notifications(ops, handle);
-        ops->close_handle(handle, NULL);
-        int32_t code = WF_JOIN_ERR_NOT_CONNECTED;
-        int32_t detail = 0;
         switch (outcome) {
             case SCAN_ERR_NO_INTERFACE:
             case SCAN_ERR_REMOVED:
-                code = WF_JOIN_ERR_NO_INTERFACE;
+                final_code = WF_JOIN_ERR_NO_INTERFACE;
+                final_detail = 0;
                 break;
             case SCAN_ERR_POWER_OFF:
-                code = WF_JOIN_ERR_POWER_OFF;
+                final_code = WF_JOIN_ERR_POWER_OFF;
+                final_detail = 0;
                 break;
             case SCAN_ERR_DENIED:
-                code = WF_JOIN_ERR_REJECTED;
-                detail = (int32_t)ERROR_ACCESS_DENIED;
+                final_code = WF_JOIN_ERR_REJECTED;
+                final_detail = (int32_t)ERROR_ACCESS_DENIED;
                 break;
             case SCAN_ERR_NO_MEMORY:
-                code = WF_JOIN_ERR_INVALID_HANDLE;
+                final_code = WF_JOIN_ERR_INVALID_HANDLE;
+                final_detail = 0;
                 break;
             case SCAN_ERR_FAILED:
             default:
-                code = WF_JOIN_ERR_NOT_CONNECTED;
+                final_code = WF_JOIN_ERR_NOT_CONNECTED;
+                final_detail = 0;
                 break;
         }
-        join_finish(job, code, detail);
-        return 0;
+        goto done;
     }
     if (!target_seen) {
-        unregister_notifications(ops, handle);
-        ops->close_handle(handle, NULL);
-        join_finish(job, WF_JOIN_ERR_NOT_IN_SCAN, 0);
-        return 0;
+        final_code = WF_JOIN_ERR_NOT_IN_SCAN;
+        final_detail = 0;
+        goto done;
     }
 
     DOT11_SSID dot11;
@@ -2223,23 +2247,31 @@ static DWORD WINAPI join_worker(LPVOID param) {
     WLAN_CONNECTION_PARAMETERS params;
     memset(&params, 0, sizeof(params));
     params.wlanConnectionMode = wlan_connection_mode_profile;
-    params.strProfile = chosen_profile.profile;
+    params.strProfile = fp.profile;
     params.pDot11Ssid = &dot11;
     params.pDesiredBssidList = NULL;
-    params.dot11BssType = chosen_profile.bss_type;
+    params.dot11BssType = fp.bss_type;
     params.dwFlags = 0;
 
     AcquireSRWLockExclusive(&ctx.lock);
+    ctx.have_target = 1;
+    ctx.target_ssid_len = job->ssid_len;
+    memcpy(ctx.target_ssid, job->ssid, job->ssid_len);
+    size_t pn = 0;
+    while (pn < 255u && fp.profile[pn] != L'\0') {
+        ctx.target_profile[pn] = fp.profile[pn];
+        ++pn;
+    }
+    ctx.target_profile[pn] = L'\0';
     ctx.connect_failed = 0;
     ctx.connect_event = 0;
     ctx.fail_reason = 0;
     int removed_before = ctx.removed;
     ReleaseSRWLockExclusive(&ctx.lock);
     if (removed_before) {
-        unregister_notifications(ops, handle);
-        ops->close_handle(handle, NULL);
-        join_finish(job, WF_JOIN_ERR_NO_INTERFACE, 0);
-        return 0;
+        final_code = WF_JOIN_ERR_NO_INTERFACE;
+        final_detail = 0;
+        goto done;
     }
 
     r = ops->connect(handle, &chosen.guid, &params, NULL);
@@ -2247,22 +2279,29 @@ static DWORD WINAPI join_worker(LPVOID param) {
         AcquireSRWLockExclusive(&ctx.lock);
         int removed = ctx.removed;
         ReleaseSRWLockExclusive(&ctx.lock);
-        unregister_notifications(ops, handle);
-        ops->close_handle(handle, NULL);
-        int32_t code = WF_JOIN_ERR_REJECTED;
         if (removed) {
-            code = WF_JOIN_ERR_NO_INTERFACE;
+            final_code = WF_JOIN_ERR_NO_INTERFACE;
+            final_detail = 0;
         } else if (r == ERROR_NDIS_DOT11_POWER_STATE_INVALID) {
-            code = WF_JOIN_ERR_POWER_OFF;
+            final_code = WF_JOIN_ERR_POWER_OFF;
+            final_detail = (int32_t)r;
+        } else {
+            final_code = WF_JOIN_ERR_REJECTED;
+            final_detail = (int32_t)r;
         }
-        join_finish(job, code, (int32_t)r);
-        return 0;
+        goto done;
     }
 
-    int32_t final_code = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;
-    int32_t final_detail = 0;
+    final_code = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;
+    final_detail = 0;
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)join_timeout_ms;
     for (;;) {
+        int radio_now = query_radio_state(ops, handle, &chosen.guid);
+        if (radio_now == 0) {
+            final_code = WF_JOIN_ERR_POWER_OFF;
+            final_detail = (int32_t)ERROR_NDIS_DOT11_POWER_STATE_INVALID;
+            break;
+        }
         int q = query_connected_target(ops, handle, &chosen.guid, job->ssid, job->ssid_len);
         if (q == 1) {
             final_code = WF_JOIN_OK;
@@ -2321,8 +2360,14 @@ static DWORD WINAPI join_worker(LPVOID param) {
         }
         ReleaseSRWLockExclusive(&ctx.lock);
     }
-    unregister_notifications(ops, handle);
-    ops->close_handle(handle, NULL);
+
+done:
+    if (registered) {
+        unregister_notifications(ops, handle);
+    }
+    if (handle != NULL) {
+        ops->close_handle(handle, NULL);
+    }
     join_finish(job, final_code, final_detail);
     return 0;
 }
