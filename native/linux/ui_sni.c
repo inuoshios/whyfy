@@ -1,0 +1,549 @@
+/* StatusNotifierItem implementation over GLib/GIO D-Bus.
+ *
+ * The item owns org.kde.StatusNotifierItem-<pid>-1, exports
+ * /StatusNotifierItem with org.kde.StatusNotifierItem and registers with
+ * org.kde.StatusNotifierWatcher when a host is present. No tray host means
+ * no availability, and the UI falls back to a visible window.
+ */
+#include "ui_sni.h"
+#include "ui_internal.h"
+
+#include <string.h>
+#include <unistd.h>
+
+#define WF_SNI_PATH "/StatusNotifierItem"
+#define WF_SNI_IFACE "org.kde.StatusNotifierItem"
+#define WF_WATCHER_NAME "org.kde.StatusNotifierWatcher"
+#define WF_WATCHER_PATH "/StatusNotifierWatcher"
+#define WF_WATCHER_IFACE "org.kde.StatusNotifierWatcher"
+
+typedef struct WfSni {
+    GDBusConnection *conn;
+    WfSniTrayFn on_tray;
+    WfSniActivateFn on_activate;
+    void *user;
+    GDBusNodeInfo *node;
+    guint reg_id;
+    guint own_id;
+    guint watch_id;
+    guint prop_sub;
+    guint host_sub;
+    char *bus_name;
+    char *title;
+    gboolean dark;
+    gboolean name_owned;
+    gboolean watcher_present;
+    gboolean host_known;
+    gboolean host_registered;
+    gboolean register_pending;
+    gboolean registered;
+    gboolean available;
+    gboolean available_known;
+} WfSni;
+
+static const char sni_xml[] =
+    "<node>"
+    " <interface name='org.kde.StatusNotifierItem'>"
+    "  <property name='Category' type='s' access='read'/>"
+    "  <property name='Id' type='s' access='read'/>"
+    "  <property name='Title' type='s' access='read'/>"
+    "  <property name='Status' type='s' access='read'/>"
+    "  <property name='WindowId' type='i' access='read'/>"
+    "  <property name='IconName' type='s' access='read'/>"
+    "  <property name='IconPixmap' type='a(iiay)' access='read'/>"
+    "  <property name='OverlayIconName' type='s' access='read'/>"
+    "  <property name='OverlayIconPixmap' type='a(iiay)' access='read'/>"
+    "  <property name='AttentionIconName' type='s' access='read'/>"
+    "  <property name='AttentionIconPixmap' type='a(iiay)' access='read'/>"
+    "  <property name='AttentionMovieName' type='s' access='read'/>"
+    "  <property name='ToolTip' type='(sa(iiay)ss)' access='read'/>"
+    "  <property name='ItemIsMenu' type='b' access='read'/>"
+    "  <property name='Menu' type='o' access='read'/>"
+    "  <method name='ContextMenu'>"
+    "   <arg name='x' type='i' direction='in'/>"
+    "   <arg name='y' type='i' direction='in'/>"
+    "  </method>"
+    "  <method name='Activate'>"
+    "   <arg name='x' type='i' direction='in'/>"
+    "   <arg name='y' type='i' direction='in'/>"
+    "  </method>"
+    "  <method name='SecondaryActivate'>"
+    "   <arg name='x' type='i' direction='in'/>"
+    "   <arg name='y' type='i' direction='in'/>"
+    "  </method>"
+    "  <method name='Scroll'>"
+    "   <arg name='delta' type='i' direction='in'/>"
+    "   <arg name='orientation' type='s' direction='in'/>"
+    "  </method>"
+    "  <signal name='NewTitle'/>"
+    "  <signal name='NewIcon'/>"
+    "  <signal name='NewAttentionIcon'/>"
+    "  <signal name='NewOverlayIcon'/>"
+    "  <signal name='NewToolTip'/>"
+    "  <signal name='NewStatus'>"
+    "   <arg name='status' type='s'/>"
+    "  </signal>"
+    " </interface>"
+    "</node>";
+
+static GVariant *build_pixmaps(gboolean dark, gboolean empty) {
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a(iiay)"));
+    if (!empty) {
+        static const int sizes[] = { 16, 22, 24, 32, 48 };
+        for (size_t i = 0; i < G_N_ELEMENTS(sizes); i++) {
+            int sz = sizes[i];
+            cairo_surface_t *surf = wf_draw_status_icon(sz, dark);
+            cairo_surface_flush(surf);
+            int sw = cairo_image_surface_get_width(surf);
+            int sh = cairo_image_surface_get_height(surf);
+            int stride = cairo_image_surface_get_stride(surf);
+            const unsigned char *src = cairo_image_surface_get_data(surf);
+            guint8 *out = g_malloc((gsize)sw * (gsize)sh * 4u);
+            for (int y = 0; y < sh; y++) {
+                const guint32 *row = (const guint32 *)(const void *)(src + y * stride);
+                for (int x = 0; x < sw; x++) {
+                    guint32 px = row[x];
+                    guint32 a = (px >> 24) & 0xFFu;
+                    guint32 r = (px >> 16) & 0xFFu;
+                    guint32 g = (px >> 8) & 0xFFu;
+                    guint32 b = px & 0xFFu;
+                    if (a > 0u && a < 255u) {
+                        r = (r * 255u + a / 2u) / a;
+                        g = (g * 255u + a / 2u) / a;
+                        b = (b * 255u + a / 2u) / a;
+                        if (r > 255u) r = 255u;
+                        if (g > 255u) g = 255u;
+                        if (b > 255u) b = 255u;
+                    }
+                    guint8 *dst = out + ((gsize)y * (gsize)sw + (gsize)x) * 4u;
+                    /* Network byte order ARGB32. */
+                    dst[0] = (guint8)a;
+                    dst[1] = (guint8)r;
+                    dst[2] = (guint8)g;
+                    dst[3] = (guint8)b;
+                }
+            }
+            cairo_surface_destroy(surf);
+            GBytes *bytes = g_bytes_new_take(out, (gsize)sw * (gsize)sh * 4u);
+            GVariant *ay = g_variant_ref_sink(g_variant_new_from_bytes(G_VARIANT_TYPE("ay"), bytes, TRUE));
+            g_bytes_unref(bytes);
+            g_variant_builder_add(&b, "(ii@ay)", sw, sh, ay);
+            g_variant_unref(ay);
+        }
+    }
+    return g_variant_ref_sink(g_variant_builder_end(&b));
+}
+
+static GVariant *build_tooltip(WfSni *sni) {
+    GVariant *pix = build_pixmaps(sni->dark, FALSE);
+    const char *desc = sni->title != NULL ? sni->title : "";
+    GVariant *v = g_variant_new("(s@a(iiay)ss)", "", pix, "Whyfy", desc);
+    g_variant_unref(pix);
+    return g_variant_ref_sink(v);
+}
+
+static GVariant *get_property_cb(GDBusConnection *conn, const char *sender,
+                                 const char *object_path, const char *interface_name,
+                                 const char *property_name, GError **error,
+                                 gpointer user_data) {
+    (void)conn;
+    (void)sender;
+    (void)object_path;
+    (void)interface_name;
+    WfSni *sni = user_data;
+    if (strcmp(property_name, "Category") == 0) return g_variant_new_string("ApplicationStatus");
+    if (strcmp(property_name, "Id") == 0) return g_variant_new_string("whyfy");
+    if (strcmp(property_name, "Title") == 0) return g_variant_new_string(sni->title != NULL ? sni->title : "");
+    if (strcmp(property_name, "Status") == 0) return g_variant_new_string("Active");
+    if (strcmp(property_name, "WindowId") == 0) return g_variant_new_int32(0);
+    if (strcmp(property_name, "IconName") == 0) return g_variant_new_string("");
+    if (strcmp(property_name, "IconPixmap") == 0) return build_pixmaps(sni->dark, FALSE);
+    if (strcmp(property_name, "OverlayIconName") == 0) return g_variant_new_string("");
+    if (strcmp(property_name, "OverlayIconPixmap") == 0) return build_pixmaps(sni->dark, TRUE);
+    if (strcmp(property_name, "AttentionIconName") == 0) return g_variant_new_string("");
+    if (strcmp(property_name, "AttentionIconPixmap") == 0) return build_pixmaps(sni->dark, TRUE);
+    if (strcmp(property_name, "AttentionMovieName") == 0) return g_variant_new_string("");
+    if (strcmp(property_name, "ToolTip") == 0) return build_tooltip(sni);
+    if (strcmp(property_name, "ItemIsMenu") == 0) return g_variant_new_boolean(FALSE);
+    if (strcmp(property_name, "Menu") == 0) return g_variant_new_object_path("/NO_DBUSMENU");
+    g_set_error(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_PROPERTY,
+                "Unknown property %s", property_name);
+    return NULL;
+}
+
+static void activate_from_tray(WfSni *sni, int x, int y) {
+    if (sni->on_activate != NULL) {
+        sni->on_activate(sni->user, x, y);
+    }
+}
+
+static void method_call_cb(GDBusConnection *conn, const char *sender,
+                           const char *object_path, const char *interface_name,
+                           const char *method_name, GVariant *parameters,
+                           GDBusMethodInvocation *invocation, gpointer user_data) {
+    (void)conn;
+    (void)sender;
+    (void)object_path;
+    (void)interface_name;
+    WfSni *sni = user_data;
+    if (strcmp(method_name, "Activate") == 0 || strcmp(method_name, "SecondaryActivate") == 0 ||
+        strcmp(method_name, "ContextMenu") == 0) {
+        gint32 x = 0, y = 0;
+        g_variant_get(parameters, "(ii)", &x, &y);
+        activate_from_tray(sni, (int)x, (int)y);
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        return;
+    }
+    if (strcmp(method_name, "Scroll") == 0) {
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        return;
+    }
+    g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.UnknownMethod",
+                                               "Unknown method");
+}
+
+static const GDBusInterfaceVTable sni_vtable = {
+    method_call_cb,
+    get_property_cb,
+    NULL,
+    { 0 }
+};
+
+static void set_available(WfSni *sni, gboolean available) {
+    if (sni->available_known && sni->available == available) {
+        return;
+    }
+    sni->available_known = TRUE;
+    sni->available = available;
+    if (sni->on_tray != NULL) {
+        sni->on_tray(sni->user, available);
+    }
+}
+
+static void emit_props_changed(WfSni *sni, GVariantBuilder *changed, const char *signal_name) {
+    if (sni->conn == NULL) {
+        return;
+    }
+    GVariant *dict = g_variant_ref_sink(g_variant_builder_end(changed));
+    GVariant *empty = g_variant_ref_sink(g_variant_new_strv(NULL, 0));
+    GVariant *params = g_variant_new("(s@a{sv}@as)", WF_SNI_IFACE, dict, empty);
+    g_variant_unref(dict);
+    g_variant_unref(empty);
+    g_dbus_connection_emit_signal(sni->conn, NULL, WF_SNI_PATH,
+                                  "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                  params, NULL);
+    if (signal_name != NULL) {
+        g_dbus_connection_emit_signal(sni->conn, NULL, WF_SNI_PATH, WF_SNI_IFACE,
+                                      signal_name, NULL, NULL);
+    }
+}
+
+static void query_host_property(WfSni *sni);
+
+static void on_register_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
+    WfSni *sni = user_data;
+    GError *error = NULL;
+    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &error);
+    if (reply != NULL) {
+        g_variant_unref(reply);
+    }
+    sni->register_pending = FALSE;
+    gboolean ok = (error == NULL);
+    if (error != NULL) {
+        g_error_free(error);
+    }
+    if (!sni->watcher_present || !sni->host_registered || !sni->name_owned) {
+        sni->registered = FALSE;
+        set_available(sni, FALSE);
+        return;
+    }
+    sni->registered = ok;
+    set_available(sni, ok);
+}
+
+static void update_registration(WfSni *sni) {
+    if (!sni->watcher_present) {
+        if (sni->registered || sni->available || !sni->available_known) {
+            sni->registered = FALSE;
+            set_available(sni, FALSE);
+        }
+        return;
+    }
+    if (!sni->host_known) {
+        /* Wait for the IsStatusNotifierHostRegistered query reply. */
+        return;
+    }
+    if (!sni->host_registered) {
+        if (sni->registered || sni->available || !sni->available_known) {
+            sni->registered = FALSE;
+            set_available(sni, FALSE);
+        }
+        return;
+    }
+    if (!sni->name_owned) {
+        /* Wait for on_name_acquired; on_name_lost reports unavailable. */
+        return;
+    }
+    if (sni->registered) {
+        set_available(sni, TRUE);
+        return;
+    }
+    if (sni->register_pending) {
+        return;
+    }
+    sni->register_pending = TRUE;
+    g_dbus_connection_call(sni->conn, WF_WATCHER_NAME, WF_WATCHER_PATH,
+                           WF_WATCHER_IFACE, "RegisterStatusNotifierItem",
+                           g_variant_new("(s)", sni->bus_name), NULL,
+                           G_DBUS_CALL_FLAGS_NONE, 1500, NULL, on_register_reply, sni);
+}
+
+static void on_host_property_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
+    WfSni *sni = user_data;
+    GError *error = NULL;
+    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &error);
+    gboolean host = TRUE;
+    if (reply != NULL) {
+        GVariant *v = NULL;
+        g_variant_get(reply, "(v)", &v);
+        if (v != NULL) {
+            if (g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN)) {
+                host = g_variant_get_boolean(v);
+            }
+            g_variant_unref(v);
+        }
+        g_variant_unref(reply);
+    }
+    if (error != NULL) {
+        /* Minimal watchers may omit the property; assume they have a host. */
+        g_error_free(error);
+        host = TRUE;
+    }
+    if (!sni->watcher_present) {
+        return;
+    }
+    sni->host_known = TRUE;
+    sni->host_registered = host;
+    update_registration(sni);
+}
+
+static void query_host_property(WfSni *sni) {
+    if (sni->conn == NULL || !sni->watcher_present) {
+        return;
+    }
+    g_dbus_connection_call(sni->conn, WF_WATCHER_NAME, WF_WATCHER_PATH,
+                           "org.freedesktop.DBus.Properties", "Get",
+                           g_variant_new("(ss)", WF_WATCHER_IFACE,
+                                         "IsStatusNotifierHostRegistered"),
+                           G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 1000,
+                           NULL, on_host_property_reply, sni);
+}
+
+static void on_watcher_props(GDBusConnection *conn, const char *sender,
+                             const char *object_path, const char *interface_name,
+                             const char *signal_name, GVariant *parameters,
+                             gpointer user_data) {
+    (void)conn;
+    (void)sender;
+    (void)object_path;
+    (void)interface_name;
+    (void)signal_name;
+    WfSni *sni = user_data;
+    if (!sni->watcher_present) {
+        return;
+    }
+    const char *iface = NULL;
+    GVariant *changed = NULL;
+    GVariant *invalidated = NULL;
+    g_variant_get(parameters, "(&s@a{sv}@as)", &iface, &changed, &invalidated);
+    if (iface != NULL && strcmp(iface, WF_WATCHER_IFACE) == 0) {
+        GVariant *v = g_variant_lookup_value(changed, "IsStatusNotifierHostRegistered",
+                                             G_VARIANT_TYPE_BOOLEAN);
+        if (v != NULL) {
+            sni->host_known = TRUE;
+            sni->host_registered = g_variant_get_boolean(v);
+            g_variant_unref(v);
+            update_registration(sni);
+        }
+    }
+    if (changed != NULL) g_variant_unref(changed);
+    if (invalidated != NULL) g_variant_unref(invalidated);
+}
+
+static void on_host_registered_signal(GDBusConnection *conn, const char *sender,
+                                      const char *object_path, const char *interface_name,
+                                      const char *signal_name, GVariant *parameters,
+                                      gpointer user_data) {
+    (void)conn; (void)sender; (void)object_path; (void)interface_name;
+    (void)signal_name; (void)parameters;
+    WfSni *sni = user_data;
+    if (sni->watcher_present) {
+        query_host_property(sni);
+    }
+}
+
+static void on_watcher_appeared(GDBusConnection *conn, const char *name,
+                                const char *name_owner, gpointer user_data) {
+    (void)conn; (void)name; (void)name_owner;
+    WfSni *sni = user_data;
+    sni->watcher_present = TRUE;
+    sni->host_known = FALSE;
+    sni->host_registered = FALSE;
+    sni->registered = FALSE;
+    query_host_property(sni);
+}
+
+static void on_watcher_vanished(GDBusConnection *conn, const char *name, gpointer user_data) {
+    (void)conn; (void)name;
+    WfSni *sni = user_data;
+    sni->watcher_present = FALSE;
+    sni->host_known = FALSE;
+    sni->host_registered = FALSE;
+    sni->registered = FALSE;
+    set_available(sni, FALSE);
+}
+
+static void on_name_acquired(GDBusConnection *conn, const char *name, gpointer user_data) {
+    (void)conn; (void)name;
+    WfSni *sni = user_data;
+    sni->name_owned = TRUE;
+    update_registration(sni);
+}
+
+static void on_name_lost(GDBusConnection *conn, const char *name, gpointer user_data) {
+    (void)conn; (void)name;
+    WfSni *sni = user_data;
+    sni->name_owned = FALSE;
+    sni->registered = FALSE;
+    set_available(sni, FALSE);
+}
+
+static void on_bus_closed(GDBusConnection *conn, gboolean remote_peer_vanished,
+                          GError *error, gpointer user_data) {
+    (void)conn; (void)remote_peer_vanished; (void)error;
+    WfSni *sni = user_data;
+    sni->watcher_present = FALSE;
+    sni->host_known = FALSE;
+    sni->host_registered = FALSE;
+    sni->registered = FALSE;
+    sni->name_owned = FALSE;
+    set_available(sni, FALSE);
+}
+
+WfSni *wf_sni_new(GDBusConnection *conn, WfSniTrayFn on_tray,
+                  WfSniActivateFn on_activate, void *user) {
+    if (conn == NULL) {
+        return NULL;
+    }
+    WfSni *sni = g_new0(WfSni, 1);
+    sni->conn = conn;
+    sni->on_tray = on_tray;
+    sni->on_activate = on_activate;
+    sni->user = user;
+    sni->title = g_strdup("∞");
+    sni->bus_name = g_strdup_printf("org.kde.StatusNotifierItem-%ld-1", (long)getpid());
+    sni->node = g_dbus_node_info_new_for_xml(sni_xml, NULL);
+    if (sni->node == NULL || sni->node->interfaces == NULL ||
+        sni->node->interfaces[0] == NULL) {
+        if (sni->node != NULL) g_dbus_node_info_unref(sni->node);
+        g_free(sni->title);
+        g_free(sni->bus_name);
+        g_free(sni);
+        return NULL;
+    }
+    GError *error = NULL;
+    sni->reg_id = g_dbus_connection_register_object(
+        conn, WF_SNI_PATH, sni->node->interfaces[0], &sni_vtable, sni, NULL, &error);
+    if (sni->reg_id == 0) {
+        if (error != NULL) g_error_free(error);
+        g_dbus_node_info_unref(sni->node);
+        g_free(sni->title);
+        g_free(sni->bus_name);
+        g_free(sni);
+        return NULL;
+    }
+    g_signal_connect(conn, "closed", G_CALLBACK(on_bus_closed), sni);
+    sni->own_id = g_bus_own_name_on_connection(conn, sni->bus_name,
+                                               G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,
+                                               on_name_acquired, on_name_lost, sni, NULL);
+    sni->watch_id = g_bus_watch_name_on_connection(conn, WF_WATCHER_NAME,
+                                                   G_BUS_NAME_WATCHER_FLAGS_NONE,
+                                                   on_watcher_appeared, on_watcher_vanished,
+                                                   sni, NULL);
+    sni->prop_sub = g_dbus_connection_signal_subscribe(
+        conn, WF_WATCHER_NAME, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+        WF_WATCHER_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_watcher_props, sni, NULL);
+    sni->host_sub = g_dbus_connection_signal_subscribe(
+        conn, WF_WATCHER_NAME, WF_WATCHER_IFACE, "StatusNotifierHostRegistered",
+        WF_WATCHER_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_host_registered_signal, sni, NULL);
+    /* g_bus_watch_name only reports a vanished name after it has appeared, so
+     * probe whether a watcher exists right now; no watcher means fallback UI. */
+    GError *probe_error = NULL;
+    GVariant *probe = g_dbus_connection_call_sync(
+        conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "NameHasOwner", g_variant_new("(s)", WF_WATCHER_NAME), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &probe_error);
+    gboolean has_watcher = FALSE;
+    if (probe != NULL) {
+        g_variant_get(probe, "(b)", &has_watcher);
+        g_variant_unref(probe);
+    }
+    if (probe_error != NULL) {
+        g_error_free(probe_error);
+    }
+    sni->watcher_present = has_watcher;
+    if (!has_watcher) {
+        on_watcher_vanished(conn, WF_WATCHER_NAME, sni);
+    }
+    return sni;
+}
+
+void wf_sni_set_title(WfSni *sni, const char *title) {
+    if (sni == NULL) {
+        return;
+    }
+    if (title == NULL) title = "";
+    if (sni->title != NULL && strcmp(sni->title, title) == 0) {
+        return;
+    }
+    g_free(sni->title);
+    sni->title = g_strdup(title);
+    if (sni->conn == NULL) {
+        return;
+    }
+    GVariantBuilder changed;
+    g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&changed, "{sv}", "Title", g_variant_new_string(sni->title));
+    GVariant *tip = build_tooltip(sni);
+    g_variant_builder_add(&changed, "{sv}", "ToolTip", tip);
+    g_variant_unref(tip);
+    emit_props_changed(sni, &changed, "NewTitle");
+    if (sni->conn != NULL) {
+        g_dbus_connection_emit_signal(sni->conn, NULL, WF_SNI_PATH, WF_SNI_IFACE,
+                                      "NewToolTip", NULL, NULL);
+    }
+}
+
+void wf_sni_set_dark(WfSni *sni, gboolean dark) {
+    if (sni == NULL || sni->dark == dark) {
+        return;
+    }
+    sni->dark = dark;
+    if (sni->conn == NULL) {
+        return;
+    }
+    GVariantBuilder changed;
+    g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
+    GVariant *pix = build_pixmaps(dark, FALSE);
+    g_variant_builder_add(&changed, "{sv}", "IconPixmap", pix);
+    g_variant_unref(pix);
+    GVariant *tip = build_tooltip(sni);
+    g_variant_builder_add(&changed, "{sv}", "ToolTip", tip);
+    g_variant_unref(tip);
+    emit_props_changed(sni, &changed, "NewIcon");
+}
+
+gboolean wf_sni_available(const WfSni *sni) {
+    return sni != NULL && sni->available;
+}
