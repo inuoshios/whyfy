@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macOS arm64
+            target: macos-arm64
+            probe_out: ../../build/ffi-probe
+            probe_run: ./build/ffi-probe
+          - os: ubuntu-24.04
+            name: Ubuntu 24.04 x64
+            target: linux-x64
+            probe_out: ../../build/ffi-probe
+            probe_run: ./build/ffi-probe
+          - os: windows-2025
+            name: Windows x64
+            target: windows-x64
+            probe_out: ../../build/ffi-probe.exe
+            probe_run: ./build/ffi-probe.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Run unit tests
+        shell: bash
+        run: blood test core_tests.blood config_tests.blood
+      - name: Build FFI probe
+        shell: bash
+        working-directory: ci/ffi-probe
+        run: blood build ffi_probe.main --target ${{ matrix.target }} -o ${{ matrix.probe_out }}
+      - name: Run FFI probe
+        shell: bash
+        run: ${{ matrix.probe_run }}
+
+  macos-app:
+    name: macOS app check, lint and release build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Check
+        run: blood check
+      - name: Lint
+        run: blood lint
+      - name: Release build (unsigned)
+        run: blood build whyfy.main --release -o build/whyfy

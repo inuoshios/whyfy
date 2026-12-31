@@ -1,0 +1,14 @@
+/// Calls a C function compiled through package.blood `c_sources` on the host OS.
+namespace ffi_probe
+
+extern service Probe {
+    fn add(a: i32, b: i32) -> i32 = "ffi_probe_add"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Probe } {
+        let sum = Probe.add(40, 2)
+        std.sys.Stdio.write_out("ffi-probe: ffi_probe_add(40, 2) = ${sum}\n")?
+        if sum == 42 { 0u8 } else { 1u8 }
+    }
+}
