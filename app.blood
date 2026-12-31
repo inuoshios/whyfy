@@ -1260,13 +1260,19 @@ fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.
 }
 
 /// Run the menu bar app until Quit. Returns the process exit code.
-pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     whyfy.platform.app_init()
     if !whyfy.platform.single_instance() {
         return 0u8
     }
     let home = whyfy.paths.home_dir()
-    let p = whyfy.paths.Paths.for_home(home)
+    let p = match whyfy.paths.Paths.for_home(home) {
+        .Ok(value) => value,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Whyfy: ${e.message}")
+            return 1u8
+        },
+    }
 
     match try { std.sys.Fs.make_dir_all(p.support_dir)? } {
         .Ok(_) => {}

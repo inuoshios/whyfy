@@ -9,11 +9,17 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if mode.len() == 0u64 || mode == "--menu" {
             return whyfy.app.run()
         }
-        let p = whyfy.paths.Paths.for_home(whyfy.paths.home_dir())
-        if mode == "--status" {
-            return whyfy.cli.status(p)?
-        }
-        if mode == "--scan" {
+        if mode == "--status" || mode == "--scan" {
+            let p = match whyfy.paths.Paths.for_home(whyfy.paths.home_dir()) {
+                .Ok(value) => value,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("Whyfy: ${e.message}")
+                    return 1u8
+                },
+            }
+            if mode == "--status" {
+                return whyfy.cli.status(p)?
+            }
             return whyfy.cli.scan(p)?
         }
         if mode == "--enable-login" {
