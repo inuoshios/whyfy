@@ -1178,6 +1178,127 @@ cat "$WORK/idle_hung.txt"
 expect_line "$WORK/idle_hung.txt" "idle.last_rc=1"
 expect_line "$WORK/idle_hung.txt" "idle.last_power=1"
 
+echo "-- dynamic changes: radio, disconnect, roaming and adapter changes within about a second"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/dyn0.txt"
+expect_line "$WORK/dyn0.txt" "join.ssid.result=1"
+rm -f "$WORK/trigger-dyn"
+"$PROBE_BIN" detect-power "$WORK/trigger-dyn" 0 4000 > "$WORK/dyn_off.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.power_ready=1$' "$WORK/dyn_off.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-dyn"
+touch "$WF_MOCK_OFF_FILE"
+wait "$DPID"
+cat "$WORK/dyn_off.txt"
+expect_line "$WORK/dyn_off.txt" "detect.power_ok=1"
+off_ms=$(sed -n 's/^detect\.power_ms=//p' "$WORK/dyn_off.txt")
+echo "detect.radio_off_ms=$off_ms"
+test "$off_ms" -lt 1500
+rm -f "$WORK/trigger-dyn"
+"$PROBE_BIN" detect-power "$WORK/trigger-dyn" 1 4000 > "$WORK/dyn_on.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.power_ready=1$' "$WORK/dyn_on.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-dyn"
+rm -f "$WF_MOCK_OFF_FILE"
+wait "$DPID"
+cat "$WORK/dyn_on.txt"
+expect_line "$WORK/dyn_on.txt" "detect.power_ok=1"
+on_ms=$(sed -n 's/^detect\.power_ms=//p' "$WORK/dyn_on.txt")
+echo "detect.radio_on_ms=$on_ms"
+test "$on_ms" -lt 1500
+"$PROBE_BIN" current > "$WORK/dyn_after_on.txt"
+expect_line "$WORK/dyn_after_on.txt" "current.ssid=whyfy-test-b"
+
+rm -f "$WORK/trigger-dyn"
+"$PROBE_BIN" detect-current "$WORK/trigger-dyn" - 4000 > "$WORK/dyn_disc.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/dyn_disc.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-dyn"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+dev = bus.get_object("org.freedesktop.NetworkManager",
+                     "/org/freedesktop/NetworkManager/Devices/0")
+dev.Disconnect(dbus_interface="org.freedesktop.NetworkManager.Device")
+PY
+wait "$DPID"
+cat "$WORK/dyn_disc.txt"
+expect_line "$WORK/dyn_disc.txt" "detect.current_ok=1"
+expect_line "$WORK/dyn_disc.txt" "detect.current_rc=0"
+disc_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/dyn_disc.txt")
+echo "detect.disconnect_ms=$disc_ms"
+test "$disc_ms" -lt 1500
+
+"$PROBE_BIN" join whyfy-test-a > "$WORK/dyn_a.txt"
+expect_line "$WORK/dyn_a.txt" "join.ssid.result=1"
+rm -f "$WORK/trigger-dyn"
+"$PROBE_BIN" detect-bssid "$WORK/trigger-dyn" "02:00:00:00:00:03" 4000 > "$WORK/dyn_roam.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.bssid_ready=1$' "$WORK/dyn_roam.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-dyn"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetActiveAccessPoint(
+    dbus.ObjectPath("/org/freedesktop/NetworkManager/AccessPoint/2"),
+    dbus_interface="org.whyfy.Mock")
+PY
+wait "$DPID"
+cat "$WORK/dyn_roam.txt"
+expect_line "$WORK/dyn_roam.txt" "detect.bssid_ok=1"
+roam_ms=$(sed -n 's/^detect\.bssid_ms=//p' "$WORK/dyn_roam.txt")
+echo "detect.roam_ms=$roam_ms"
+test "$roam_ms" -lt 1500
+"$PROBE_BIN" current > "$WORK/dyn_roam_current.txt"
+expect_line "$WORK/dyn_roam_current.txt" "current.bssid=02:00:00:00:00:03"
+
+rm -f "$WORK/trigger-dyn"
+"$PROBE_BIN" detect-power "$WORK/trigger-dyn" -1 4000 > "$WORK/dyn_remove.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.power_ready=1$' "$WORK/dyn_remove.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-dyn"
+touch "$WF_MOCK_NO_ADAPTER_FILE"
+wait "$DPID"
+cat "$WORK/dyn_remove.txt"
+expect_line "$WORK/dyn_remove.txt" "detect.power_ok=1"
+remove_ms=$(sed -n 's/^detect\.power_ms=//p' "$WORK/dyn_remove.txt")
+echo "detect.adapter_removed_ms=$remove_ms"
+test "$remove_ms" -lt 1500
+rm -f "$WORK/trigger-dyn"
+"$PROBE_BIN" detect-power "$WORK/trigger-dyn" 1 4000 > "$WORK/dyn_add.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.power_ready=1$' "$WORK/dyn_add.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-dyn"
+rm -f "$WF_MOCK_NO_ADAPTER_FILE"
+wait "$DPID"
+cat "$WORK/dyn_add.txt"
+expect_line "$WORK/dyn_add.txt" "detect.power_ok=1"
+add_ms=$(sed -n 's/^detect\.power_ms=//p' "$WORK/dyn_add.txt")
+echo "detect.adapter_added_ms=$add_ms"
+test "$add_ms" -lt 1500
+"$PROBE_BIN" current > "$WORK/dyn_after_add.txt"
+expect_line "$WORK/dyn_after_add.txt" "current.ssid=whyfy-test-a"
+
 echo "-- scan deadline: slow start plus hanging RequestScan stays in one absolute 12 s budget"
 sleep 2.3
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
