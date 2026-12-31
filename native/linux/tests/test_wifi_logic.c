@@ -203,6 +203,17 @@ static void test_bssid_and_error_helpers(void) {
     CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NEW_ACTIVATION, 1, 0, 0));
 }
 
+static void test_changing_refresh_delay(void) {
+    CHECK(wf_snapshot_changing_delay_ms(0u) == 1000u);
+    CHECK(wf_snapshot_changing_delay_ms(1u) == 2000u);
+    CHECK(wf_snapshot_changing_delay_ms(2u) == 4000u);
+    CHECK(wf_snapshot_changing_delay_ms(3u) == 8000u);
+    CHECK(wf_snapshot_changing_delay_ms(4u) == 16000u);
+    CHECK(wf_snapshot_changing_delay_ms(5u) == 20000u);
+    CHECK(wf_snapshot_changing_delay_ms(6u) == 20000u);
+    CHECK(wf_snapshot_changing_delay_ms(1000u) == 20000u);
+}
+
 static void test_device_selection(void) {
     CHECK(wf_choose_wifi_device(NULL, 0) == -1);
 
@@ -275,6 +286,7 @@ int main(void) {
     test_utf8();
     test_ssid_rules();
     test_bssid_and_error_helpers();
+    test_changing_refresh_delay();
     test_device_selection();
     if (g_failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);

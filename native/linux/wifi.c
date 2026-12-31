@@ -66,7 +66,6 @@
 #define WF_SNAPSHOT_FIRST_WAIT_MS 200ULL
 #define WF_PREFERRED_WAIT_MS 150ULL
 #define WF_SNAPSHOT_SAFETY_MS 20000ULL
-#define WF_SNAPSHOT_CHANGING_MS 1000ULL
 #define WF_SNAPSHOT_STRENGTH_MS 4000ULL
 #define WF_SNAPSHOT_RETRY_MS 1000ULL
 #define WF_SNAPSHOT_STALE_MS 30000ULL
@@ -1722,6 +1721,7 @@ static void *wf_snapshot_thread(void *arg) {
     sig.state_dirty = 1;
     uint64_t next_safety_ms = 0;
     uint64_t next_strength_ms = 0;
+    unsigned changing_level = 0;
     int saved_done_gen = 1;
     int had_signal_bus = 0;
 
@@ -1775,10 +1775,16 @@ static void *wf_snapshot_thread(void *arg) {
                 int recovered = 0;
                 wf_snapshot_publish_state(&next, &recovered);
                 uint64_t done = wf_now_ms();
-                uint64_t refresh_ms =
-                    wf_device_state_is_changing((uint32_t)next.device_state)
-                        ? WF_SNAPSHOT_CHANGING_MS
-                        : WF_SNAPSHOT_SAFETY_MS;
+                uint64_t refresh_ms;
+                if (wf_device_state_is_changing((uint32_t)next.device_state)) {
+                    refresh_ms = wf_snapshot_changing_delay_ms(changing_level);
+                    if (changing_level < 5u) {
+                        changing_level++;
+                    }
+                } else {
+                    changing_level = 0;
+                    refresh_ms = WF_SNAPSHOT_SAFETY_MS;
+                }
                 next_safety_ms = done + refresh_ms;
                 next_strength_ms = 0;
                 if (recovered) {

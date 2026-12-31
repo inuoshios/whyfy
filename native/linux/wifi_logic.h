@@ -122,6 +122,19 @@ static inline int wf_device_state_is_changing(uint32_t state) {
            state == WF_NM_DEVICE_STATE_DEACTIVATING;
 }
 
+/* Refresh delay while NetworkManager keeps reporting an in-between device
+ * state (for example NEED_AUTH while a secret prompt waits). The first refresh
+ * is after 1 s, then the interval grows to the normal 20 s safety refresh, so a
+ * device stuck in a changing state still costs only a bounded number of D-Bus
+ * calls over time. */
+static inline uint64_t wf_snapshot_changing_delay_ms(unsigned level) {
+    if (level > 5u) {
+        level = 5u;
+    }
+    uint64_t delay = 1000ULL << level;
+    return delay > 20000ULL ? 20000ULL : delay;
+}
+
 /* Choose the single managed client-mode Wi-Fi adapter used consistently by
  * iface, power, scan, current and join: the first connected (ACTIVATED) client
  * adapter wins; otherwise the first eligible client adapter in enumeration

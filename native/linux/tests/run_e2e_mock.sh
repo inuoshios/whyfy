@@ -1865,4 +1865,19 @@ fi
 echo "adapter_removed.during_activation=no_rollback"
 rm -f "$WF_MOCK_NO_ADAPTER_FILE" "$WF_MOCK_HANG_FILE"
 
+echo "-- device stuck in CONFIG has bounded refresh calls (growing interval, max 20 s)"
+start_fresh_mock stuck_changing
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetSilentDeviceState(dbus.UInt32(50), dbus.ObjectPath("/"),
+                        dbus_interface="org.whyfy.Mock")
+nm.SetActiveAccessPoint(dbus.ObjectPath("/org/freedesktop/NetworkManager/AccessPoint/0"),
+                        dbus_interface="org.whyfy.Mock")
+PY
+sleep 1.2
+run_idle_state stuck-changing 0 1 20
+
 echo "MOCKED NetworkManager D-Bus proof passed"
