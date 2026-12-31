@@ -92,6 +92,10 @@ jobs:
       - name: Build release
         shell: bash
         run: blood build whyfy.main --release --target ${{ matrix.target }} -o ${{ matrix.binary }}
+      - name: Check Windows PE resources, VERSION and runtime imports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ci/windows-ui/check_pe.ps1 -Path build/whyfy.exe
       - name: Check --version
         shell: bash
         run: |
@@ -117,6 +121,34 @@ jobs:
               exit 1
               ;;
           esac
+      - name: Package Windows download
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Exe build/whyfy.exe -OutDir dist
+      - name: Verify Windows zip and SHA-256 file
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content -Raw VERSION).Trim()
+          $leaf = "whyfy-$version-windows-x64.zip"
+          $zip = Join-Path 'dist' $leaf
+          $sha = "$zip.sha256"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "missing $zip" }
+          if (-not (Test-Path -LiteralPath $sha)) { throw "missing $sha" }
+          $line = (Get-Content -Raw -LiteralPath $sha).Trim()
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($line -ne "$actual  $leaf") { throw "sha256 file '$line' does not match $actual  $leaf" }
+          Write-Host "PASS: $leaf SHA-256 $actual"
+      - name: Upload Windows download artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: whyfy-windows-x64
+          path: |
+            dist/whyfy-*-windows-x64.zip
+            dist/whyfy-*-windows-x64.zip.sha256
+          if-no-files-found: error
 
   windows-native-tests:
     name: Windows native Wi-Fi and system tests (simulated + real)

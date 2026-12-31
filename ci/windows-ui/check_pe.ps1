@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Path
+    [string]$Path,
+    [string]$ExpectedVersion = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -8,6 +9,14 @@ $ErrorActionPreference = 'Stop'
 function Fail([string]$Message) {
     Write-Host "FAIL: $Message"
     exit 1
+}
+
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if (-not $ExpectedVersion) {
+    $ExpectedVersion = (Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
+}
+if ($ExpectedVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+    Fail "invalid expected version '$ExpectedVersion'"
 }
 
 $full = (Resolve-Path -LiteralPath $Path).Path
@@ -27,11 +36,21 @@ Write-Host "PASS: PE32+ Windows GUI subsystem (no console window on double-click
 $vi = (Get-Item -LiteralPath $full).VersionInfo
 if ($vi.ProductName -ne "Whyfy") { Fail "ProductName is '$($vi.ProductName)', expected 'Whyfy'" }
 if ($vi.FileDescription -ne "Whyfy Wi-Fi switcher") { Fail "FileDescription is '$($vi.FileDescription)'" }
-if (-not $vi.FileVersion.StartsWith("1.0.6")) { Fail "FileVersion is '$($vi.FileVersion)'" }
-if (-not $vi.ProductVersion.StartsWith("1.0.6")) { Fail "ProductVersion is '$($vi.ProductVersion)'" }
+$parts = $ExpectedVersion.Split('.')
+if ($vi.FileMajorPart -ne [int]$parts[0] -or $vi.FileMinorPart -ne [int]$parts[1] -or
+    $vi.FilePrivatePart -ne [int]$parts[2]) {
+    Fail "FileVersion is '$($vi.FileVersion)', expected $ExpectedVersion (from VERSION)"
+}
+if (-not $vi.FileVersion.StartsWith("$ExpectedVersion.") -and $vi.FileVersion -ne $ExpectedVersion) {
+    Fail "FileVersion is '$($vi.FileVersion)', expected $ExpectedVersion (from VERSION)"
+}
+$pv = $vi.ProductVersion
+if (-not ($pv -eq $ExpectedVersion -or $pv.StartsWith("$ExpectedVersion."))) {
+    Fail "ProductVersion is '$pv', expected $ExpectedVersion (from VERSION)"
+}
 if ($vi.OriginalFilename -ne "whyfy.exe") { Fail "OriginalFilename is '$($vi.OriginalFilename)'" }
 if (-not $vi.LegalCopyright) { Fail "LegalCopyright is empty" }
-Write-Host "PASS: VERSIONINFO resource ($($vi.ProductName), $($vi.FileVersion), $($vi.OriginalFilename))"
+Write-Host "PASS: VERSIONINFO resource matches VERSION $ExpectedVersion ($($vi.ProductName), $($vi.FileVersion), $($vi.OriginalFilename))"
 
 Add-Type -TypeDefinition @"
 using System;
@@ -85,3 +104,68 @@ try {
 finally {
     [void][PeRes]::FreeLibrary($h)
 }
+
+# PE import table: list every DLL the exe loads and refuse VC++ runtime DLLs,
+# which are not part of a clean Windows 10/11 install.
+$numSections = [BitConverter]::ToUInt16($bytes, $peOff + 6)
+$optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+$secOff = $opt + $optSize
+$sections = @()
+for ($i = 0; $i -lt $numSections; $i++) {
+    $s = $secOff + $i * 40
+    $sections += [pscustomobject]@{
+        VAddr = [BitConverter]::ToUInt32($bytes, $s + 12)
+        VSize = [BitConverter]::ToUInt32($bytes, $s + 8)
+        RawPtr = [BitConverter]::ToUInt32($bytes, $s + 20)
+        RawSize = [BitConverter]::ToUInt32($bytes, $s + 16)
+    }
+}
+function Convert-RvaToOffset([uint32]$Rva) {
+    foreach ($sec in $sections) {
+        $span = [Math]::Max($sec.VSize, $sec.RawSize)
+        if ($Rva -ge $sec.VAddr -and $Rva -lt ($sec.VAddr + $span)) {
+            return [int]($sec.RawPtr + ($Rva - $sec.VAddr))
+        }
+    }
+    return -1
+}
+$importRva = [BitConverter]::ToUInt32($bytes, $opt + 112 + 8)
+$importSize = [BitConverter]::ToUInt32($bytes, $opt + 112 + 12)
+if ($importRva -eq 0 -or $importSize -eq 0) { Fail "PE import directory is empty" }
+$descOff = Convert-RvaToOffset $importRva
+if ($descOff -lt 0) { Fail "could not map import directory RVA" }
+$imports = New-Object 'System.Collections.Generic.List[string]'
+while ($descOff + 20 -le $bytes.Length) {
+    $ofThunk = [BitConverter]::ToUInt32($bytes, $descOff)
+    $tstamp = [BitConverter]::ToUInt32($bytes, $descOff + 4)
+    $fwd = [BitConverter]::ToUInt32($bytes, $descOff + 8)
+    $nameRva = [BitConverter]::ToUInt32($bytes, $descOff + 12)
+    $firstThunk = [BitConverter]::ToUInt32($bytes, $descOff + 16)
+    if ($ofThunk -eq 0 -and $tstamp -eq 0 -and $fwd -eq 0 -and $nameRva -eq 0 -and $firstThunk -eq 0) {
+        break
+    }
+    $nameOff = Convert-RvaToOffset $nameRva
+    if ($nameOff -lt 0) { Fail "could not map import DLL name RVA" }
+    $sb = New-Object System.Text.StringBuilder
+    while ($nameOff -lt $bytes.Length -and $bytes[$nameOff] -ne 0 -and $sb.Length -lt 256) {
+        [void]$sb.Append([char]$bytes[$nameOff])
+        $nameOff++
+    }
+    $dll = $sb.ToString()
+    if (-not $dll) { Fail "empty import DLL name" }
+    if (-not ($imports -contains $dll)) { $imports.Add($dll) }
+    $descOff += 20
+}
+if ($imports.Count -eq 0) { Fail "no imported DLLs found in PE import directory" }
+$forbidden = @()
+foreach ($dll in $imports) {
+    $low = $dll.ToLowerInvariant()
+    if ($low -match '^(vcruntime|msvcp|concrt|vccorlib|mfc)[0-9a-z_]*\.dll$' -or
+        $low -eq 'ucrtbased.dll' -or $low -eq 'vcruntime140d.dll') {
+        $forbidden += $dll
+    }
+}
+if ($forbidden.Count -gt 0) {
+    Fail "exe imports VC++ runtime DLL(s) not present on clean Windows 10/11: $($forbidden -join ', ')"
+}
+Write-Host "PASS: imports are Windows system DLLs only: $($imports -join ', ')"
