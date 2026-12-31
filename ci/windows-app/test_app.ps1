@@ -177,6 +177,14 @@ $isolatedEnv = @{
     LOCALAPPDATA = $localappdata
 }
 
+# Shared .blood wording expected on a computer with no Wi-Fi adapter.
+# The shared wording change ("No Wi-Fi adapter" instead of "Wi-Fi is off")
+# only needs these strings updated; every no-adapter check below reads them.
+$NoAdapterPermissionLine = 'permission: authorized'
+$NoAdapterStatusLine = 'not connected (Wi-Fi is off)'
+$NoAdapterScanMessage = 'Scan failed: wi-fi is off'
+$NoAdapterLogLine = 'no Wi-Fi interface found'
+
 function Invoke-CliFromCmd([string]$Arguments, [string]$OutFile) {
     $batch = Join-Path $runRoot 'cli_cmd.cmd'
     $codeFile = Join-Path $runRoot 'cli_cmd.code'
@@ -350,16 +358,16 @@ try {
     # Honest state on a runner with no Wi-Fi adapter.
     $statusOk = Wait-Until {
         $t = Read-TextIfExists $statusPath
-        return ($t -match 'permission: authorized' -and $t -match 'not connected')
+        return ($t.Contains($NoAdapterPermissionLine) -and $t.Contains($NoAdapterStatusLine))
     } 10000 100
     $statusText = Read-TextIfExists $statusPath
     Check $statusOk 'status file appears in the isolated LOCALAPPDATA state dir'
-    Check ($statusText -match 'permission: authorized') 'no-adapter state: permission is authorized (not falsely denied)'
+    Check $statusText.Contains($NoAdapterPermissionLine) 'no-adapter state: permission is authorized (not falsely denied)'
     Check ($statusText -notmatch 'interface:' -and $statusText -notmatch 'ssid:') 'no-adapter state: no interface or SSID is invented'
-    Check ($statusText -match 'not connected') 'no-adapter state: status says not connected'
+    Check $statusText.Contains($NoAdapterStatusLine) ("no-adapter state: status says '{0}'" -f $NoAdapterStatusLine)
     $logOk = Wait-Until {
         $t = Read-TextIfExists $logPath
-        return ($t -match 'whyfy starting' -and $t -match 'no Wi-Fi interface found')
+        return ($t -match 'whyfy starting' -and $t.Contains($NoAdapterLogLine))
     } 10000 100
     $logText = Read-TextIfExists $logPath
     Check $logOk 'log file is written with startup and no-Wi-Fi-interface lines'
@@ -371,21 +379,21 @@ try {
     $cmdStatusOut = (("" + $cmdStatus.Out).Trim() -replace "`r?`n", ' | ')
     $cmdStatusErr = (("" + $cmdStatus.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, $cmdStatusOut, $cmdStatusErr)
-    Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
+    Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out.Contains($NoAdapterPermissionLine) -and $cmdStatus.Out.Contains($NoAdapterStatusLine)) '--status from cmd reports the running app state'
     $psStatus = Invoke-CliDirect '--status'
-    Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out -match 'permission: authorized' -and $psStatus.Out -match 'not connected') '--status from PowerShell reports the running app state'
+    Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out.Contains($NoAdapterPermissionLine) -and $psStatus.Out.Contains($NoAdapterStatusLine)) '--status from PowerShell reports the running app state'
     $pipeStatus = Invoke-CliPipe '--status'
-    Check ($pipeStatus.ExitCode -eq 0 -and $pipeStatus.Out -match 'permission: authorized' -and $pipeStatus.Out -match 'not connected') '--status through a pipe reports the running app state'
+    Check ($pipeStatus.ExitCode -eq 0 -and $pipeStatus.Out.Contains($NoAdapterPermissionLine) -and $pipeStatus.Out.Contains($NoAdapterStatusLine)) '--status through a pipe reports the running app state'
 
     $cmdScan = Invoke-CliFromCmd '--scan' (Join-Path $runRoot 'scan_cmd.txt')
     $cmdScanOut = (("" + $cmdScan.Out).Trim() -replace "`r?`n", ' | ')
     $cmdScanErr = (("" + $cmdScan.Err).Trim() -replace "`r?`n", ' | ')
     Add-ReportLine ("NOTE: cmd --scan exit={0} out='{1}' err='{2}'" -f $cmdScan.ExitCode, $cmdScanOut, $cmdScanErr)
-    Check ($cmdScan.ExitCode -ne 0 -and $cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
+    Check ($cmdScan.ExitCode -ne 0 -and $cmdScan.Out.Contains($NoAdapterScanMessage)) '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
     $psScan = Invoke-CliDirect '--scan'
-    Check ($psScan.ExitCode -ne 0 -and $psScan.Out -match 'Scan failed:') '--scan from PowerShell against the running no-adapter app fails clearly'
+    Check ($psScan.ExitCode -ne 0 -and $psScan.Out.Contains($NoAdapterScanMessage)) '--scan from PowerShell against the running no-adapter app fails clearly'
     $pipeScan = Invoke-CliPipe '--scan'
-    Check ($pipeScan.ExitCode -ne 0 -and $pipeScan.Out -match 'Scan failed:') '--scan through a pipe against the running no-adapter app fails clearly'
+    Check ($pipeScan.ExitCode -ne 0 -and $pipeScan.Out.Contains($NoAdapterScanMessage)) '--scan through a pipe against the running no-adapter app fails clearly'
     Add-ReportLine ("NOTE: no-adapter --scan message: {0}" -f $cmdScanOut)
 
     # Second start must exit quickly and not create a second window/icon.
