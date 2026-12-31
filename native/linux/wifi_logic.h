@@ -71,7 +71,14 @@
 #define WF_NM_DEVICE_STATE_UNMANAGED 10
 #define WF_NM_DEVICE_STATE_UNAVAILABLE 20
 #define WF_NM_DEVICE_STATE_DISCONNECTED 30
+#define WF_NM_DEVICE_STATE_PREPARE 40
+#define WF_NM_DEVICE_STATE_CONFIG 50
+#define WF_NM_DEVICE_STATE_NEED_AUTH 60
+#define WF_NM_DEVICE_STATE_IP_CONFIG 70
+#define WF_NM_DEVICE_STATE_IP_CHECK 80
+#define WF_NM_DEVICE_STATE_SECONDARIES 90
 #define WF_NM_DEVICE_STATE_ACTIVATED 100
+#define WF_NM_DEVICE_STATE_DEACTIVATING 110
 #define WF_NM_DEVICE_STATE_FAILED 120
 #define WF_NM_WIFI_MODE_UNKNOWN 0
 #define WF_NM_WIFI_MODE_ADHOC 1
@@ -103,6 +110,29 @@ static inline int wf_device_choice_is_client(const WFDeviceChoice *d) {
         return 0;
     }
     return 1;
+}
+
+static inline int wf_device_state_is_changing(uint32_t state) {
+    return state == WF_NM_DEVICE_STATE_PREPARE ||
+           state == WF_NM_DEVICE_STATE_CONFIG ||
+           state == WF_NM_DEVICE_STATE_NEED_AUTH ||
+           state == WF_NM_DEVICE_STATE_IP_CONFIG ||
+           state == WF_NM_DEVICE_STATE_IP_CHECK ||
+           state == WF_NM_DEVICE_STATE_SECONDARIES ||
+           state == WF_NM_DEVICE_STATE_DEACTIVATING;
+}
+
+/* Refresh delay while NetworkManager keeps reporting an in-between device
+ * state (for example NEED_AUTH while a secret prompt waits). The first refresh
+ * is after 1 s, then the interval grows to the normal 20 s safety refresh, so a
+ * device stuck in a changing state still costs only a bounded number of D-Bus
+ * calls over time. */
+static inline uint64_t wf_snapshot_changing_delay_ms(unsigned level) {
+    if (level > 5u) {
+        level = 5u;
+    }
+    uint64_t delay = 1000ULL << level;
+    return delay > 20000ULL ? 20000ULL : delay;
 }
 
 /* Choose the single managed client-mode Wi-Fi adapter used consistently by
@@ -381,11 +411,13 @@ static inline int wf_error_is_permission(const char *name) {
 }
 
 /* Real NetworkManager state-change reasons. Rollback after a failed join must
- * not undo a user disconnect: device USER_REQUESTED (39) and active connection
- * USER_DISCONNECTED (2) are user actions. Known activation failures such as
- * missing secrets, supplicant failures, timeouts or a missing network remain
- * real failures that justify restoring the previous network. Unknown reasons
- * never justify reconnecting. */
+ * not undo a user action: device USER_REQUESTED (39) and active connection
+ * USER_DISCONNECTED (2) are positive evidence that the user stopped the join.
+ * Every other reason, including NONE (0) and UNKNOWN (1), counts as a join
+ * failure, so the previous network is restored. NetworkManager resets a failed
+ * device to DISCONNECTED with reason NONE right after FAILED, and its active
+ * connection reports DEVICE_DISCONNECTED (3) even for authentication and DHCP
+ * failures; those remembered failure reasons are diagnostic only. */
 #define WF_NM_DEVICE_REASON_CONFIG_FAILED 4
 #define WF_NM_DEVICE_REASON_IP_CONFIG_UNAVAILABLE 5
 #define WF_NM_DEVICE_REASON_NO_SECRETS 7
@@ -393,6 +425,9 @@ static inline int wf_error_is_permission(const char *name) {
 #define WF_NM_DEVICE_REASON_SUPPLICANT_CONFIG_FAILED 9
 #define WF_NM_DEVICE_REASON_SUPPLICANT_FAILED 10
 #define WF_NM_DEVICE_REASON_SUPPLICANT_TIMEOUT 11
+#define WF_NM_DEVICE_REASON_DHCP_START_FAILED 15
+#define WF_NM_DEVICE_REASON_DHCP_ERROR 16
+#define WF_NM_DEVICE_REASON_DHCP_FAILED 17
 #define WF_NM_DEVICE_REASON_USER_REQUESTED 39
 #define WF_NM_DEVICE_REASON_SSID_NOT_FOUND 53
 #define WF_NM_DEVICE_REASON_NEW_ACTIVATION 60
@@ -411,29 +446,6 @@ static inline int wf_error_is_permission(const char *name) {
 #define WF_NM_ACTIVE_REASON_DEVICE_REALIZE_FAILED 13
 #define WF_NM_ACTIVE_REASON_DEVICE_REMOVED 14
 
-static inline int wf_nm_device_reason_is_failure(uint32_t reason) {
-    return reason == WF_NM_DEVICE_REASON_CONFIG_FAILED ||
-           reason == WF_NM_DEVICE_REASON_IP_CONFIG_UNAVAILABLE ||
-           reason == WF_NM_DEVICE_REASON_NO_SECRETS ||
-           reason == WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT ||
-           reason == WF_NM_DEVICE_REASON_SUPPLICANT_CONFIG_FAILED ||
-           reason == WF_NM_DEVICE_REASON_SUPPLICANT_FAILED ||
-           reason == WF_NM_DEVICE_REASON_SUPPLICANT_TIMEOUT ||
-           reason == WF_NM_DEVICE_REASON_SSID_NOT_FOUND;
-}
-
-static inline int wf_nm_active_reason_is_failure(uint32_t reason) {
-    return reason == WF_NM_ACTIVE_REASON_IP_CONFIG_INVALID ||
-           reason == WF_NM_ACTIVE_REASON_CONNECT_TIMEOUT ||
-           reason == WF_NM_ACTIVE_REASON_SERVICE_START_TIMEOUT ||
-           reason == WF_NM_ACTIVE_REASON_SERVICE_START_FAILED ||
-           reason == WF_NM_ACTIVE_REASON_NO_SECRETS ||
-           reason == WF_NM_ACTIVE_REASON_LOGIN_FAILED ||
-           reason == WF_NM_ACTIVE_REASON_DEPENDENCY_FAILED ||
-           reason == WF_NM_ACTIVE_REASON_DEVICE_REALIZE_FAILED ||
-           reason == WF_NM_ACTIVE_REASON_DEVICE_REMOVED;
-}
-
 static inline int wf_rollback_reasons_allow(uint32_t device_reason,
                                             int have_device_reason,
                                             uint32_t active_reason,
@@ -444,45 +456,25 @@ static inline int wf_rollback_reasons_allow(uint32_t device_reason,
          active_reason == WF_NM_ACTIVE_REASON_USER_DISCONNECTED)) {
         return 0;
     }
-    if (have_device_reason && wf_nm_device_reason_is_failure(device_reason)) {
-        return 1;
-    }
-    if (have_active_reason && wf_nm_active_reason_is_failure(active_reason)) {
-        return 1;
-    }
-    return 0;
+    /* Missing or unrecognised reasons are a failed join, never a user action. */
+    return 1;
 }
 
-/* Rollback after a failed join may reactivate the previous saved connection
- * only when the adapter is disconnected or failed, or its active connection is
- * still Whyfy's own attempt and is not already activated. An activated
- * connection (including the target the user chose) is never overridden. */
+/* Rollback after a failed join reactivates the previous saved connection
+ * unless there is positive evidence the user acted (user_acted: device
+ * USER_REQUESTED or active connection USER_DISCONNECTED), the adapter is
+ * already ACTIVATED, or the previous connection is already active. An unknown
+ * or missing reason does not block rollback. */
 static inline int wf_rollback_allowed(uint32_t dev_state, int active_is_own,
-                                      int active_is_prev) {
+                                      int active_is_prev, int user_acted) {
+    (void)active_is_own;
+    if (user_acted) {
+        return 0;
+    }
     if (dev_state == WF_NM_DEVICE_STATE_ACTIVATED) {
         return 0;
     }
-    if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
-        dev_state == WF_NM_DEVICE_STATE_FAILED) {
-        return 1;
-    }
     if (active_is_prev) {
-        return 0;
-    }
-    return active_is_own ? 1 : 0;
-}
-
-/* True while a join is still pending and the adapter has moved to a
- * connection that is neither Whyfy's attempt nor the connection that was
- * active before the join started (for example the user picked a third
- * network). */
-static inline int wf_join_takeover(uint32_t dev_state, int active_is_own,
-                                   int active_is_prev) {
-    if (active_is_own || active_is_prev) {
-        return 0;
-    }
-    if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
-        dev_state == WF_NM_DEVICE_STATE_FAILED) {
         return 0;
     }
     return 1;

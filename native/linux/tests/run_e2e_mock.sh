@@ -62,6 +62,61 @@ dev.Disconnect(dbus_interface="org.freedesktop.NetworkManager.Device")
 PY
 }
 
+mock_connection_down() {
+    python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+dev = bus.get_object("org.freedesktop.NetworkManager",
+                     "/org/freedesktop/NetworkManager/Devices/0")
+active = dev.Get("org.freedesktop.NetworkManager.Device", "ActiveConnection",
+                 dbus_interface="org.freedesktop.DBus.Properties")
+nm = bus.get_object("org.freedesktop.NetworkManager",
+                    "/org/freedesktop/NetworkManager")
+nm.DeactivateConnection(dbus.ObjectPath(str(active)),
+                        dbus_interface="org.freedesktop.NetworkManager")
+PY
+}
+
+expect_no_user_reasons() {
+    local file=$1
+    if grep -Eq '^device [^ ]+ [0-9]+ 39$|^active [^ ]+ [0-9]+ 2$' "$file"; then
+        echo "FAIL: NetworkManager user-action reason appeared during Whyfy's own replacement" >&2
+        cat "$file" >&2
+        exit 1
+    fi
+}
+
+start_fresh_mock() {
+    local tag=$1
+    if [ -n "${MOCK_PID:-}" ] && kill -0 "$MOCK_PID" 2>/dev/null; then
+        kill "$MOCK_PID" 2>/dev/null || true
+        wait "$MOCK_PID" 2>/dev/null || true
+    fi
+    rm -f "$WF_MOCK_READY" "$WF_MOCK_OFF_FILE" "$WF_MOCK_NO_ADAPTER_FILE" \
+        "$WF_MOCK_HANG_FILE" "$WF_MOCK_FAIL_KIND_FILE" "$WF_MOCK_FAIL_REASON_FILE" \
+        "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
+    echo 0 > "$WF_MOCK_DELAY_FILE"
+    echo 0 > "$WF_MOCK_SETTINGS_DELAY_FILE"
+    echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
+    echo 0 > "$WF_MOCK_REQUEST_SCAN_DELAY_FILE"
+    echo immediate > "$WF_MOCK_SCAN_CONTROL"
+    python3 "$HERE/nm_mock.py" > "$WORK/mock_fresh_${tag}.log" 2>&1 &
+    MOCK_PID=$!
+    for _ in $(seq 1 100); do
+        [ -f "$WF_MOCK_READY" ] && return 0
+        if ! kill -0 "$MOCK_PID" 2>/dev/null; then
+            echo "mock exited early" >&2
+            cat "$WORK/mock_fresh_${tag}.log" >&2
+            exit 1
+        fi
+        sleep 0.05
+    done
+    echo "mock did not become ready" >&2
+    cat "$WORK/mock_fresh_${tag}.log" >&2
+    exit 1
+}
+
 wait_current_state() {
     local want=$1
     local file=$2
@@ -105,6 +160,9 @@ export WF_MOCK_HANG_FILE="$WORK/mock-hang"
 export WF_MOCK_NO_ADAPTER_FILE="$WORK/mock-no-adapter"
 export WF_MOCK_SWITCH_ON_ROLLBACK_FILE="$WORK/mock-switch-rollback"
 export WF_MOCK_FAIL_REASON_FILE="$WORK/mock-fail-reason"
+export WF_MOCK_FAIL_KIND_FILE="$WORK/mock-fail-kind"
+export WF_MOCK_SIGNAL_LOG="$WORK/mock-signals.log"
+: > "$WF_MOCK_SIGNAL_LOG"
 export WF_MOCK_REQUEST_SCAN_DELAY_FILE="$WORK/mock-request-scan-delay"
 export WF_MOCK_AP_C=1
 
@@ -1102,6 +1160,70 @@ if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
 fi
 echo "disconnect.activation.stayed=disconnected"
 
+echo "-- connection down during activation stands instead of rollback"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/cd0.txt"
+expect_line "$WORK/cd0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo whyfy-test-b > "$WF_MOCK_HANG_FILE"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/cd_activation.txt" &
+JPID=$!
+started=0
+for _ in $(seq 1 200); do
+    if grep -qxF 'Profile Two' "$WF_MOCK_ACTIVATION_LOG"; then
+        started=1
+        break
+    fi
+    sleep 0.05
+done
+if [ "$started" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-b never started activating" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "connection_down.activation.from=whyfy-test-a"
+echo "connection_down.activation.join=whyfy-test-b"
+mock_connection_down
+taken_ms0=$(date +%s%3N)
+wait "$JPID"
+taken_ms=$(( $(date +%s%3N) - taken_ms0 ))
+rm -f "$WF_MOCK_HANG_FILE"
+cat "$WORK/cd_activation.txt"
+echo "connection_down.activation.ms=$taken_ms"
+expect_line "$WORK/cd_activation.txt" "join.ssid.result=-24"
+test "$taken_ms" -lt 2000
+wait_current_state "current.result=0" "$WORK/cd_current.txt"
+cat "$WORK/cd_current.txt"
+sleep 0.5
+"$PROBE_BIN" current > "$WORK/cd_current2.txt"
+expect_line "$WORK/cd_current2.txt" "current.result=0"
+if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback reconnected Profile One after nmcli connection down" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "connection_down.activation.stayed=disconnected"
+
+echo "-- disconnect after the target failed but before rollback stands"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/df0.txt"
+expect_line "$WORK/df0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo disconnect > "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/disc_after_fail.txt"
+rm -f "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
+cat "$WORK/disc_after_fail.txt"
+expect_line "$WORK/disc_after_fail.txt" "join.ssid.result=-24"
+wait_current_state "current.result=0" "$WORK/df_current.txt"
+cat "$WORK/df_current.txt"
+sleep 0.5
+"$PROBE_BIN" current > "$WORK/df_current2.txt"
+expect_line "$WORK/df_current2.txt" "current.result=0"
+if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback reconnected Profile One after the user disconnect" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "disconnect.after_failed_target.stayed=disconnected"
+
 echo "-- disconnect during rollback stands and stops the wait"
 "$PROBE_BIN" join whyfy-test-a > "$WORK/dr0.txt"
 expect_line "$WORK/dr0.txt" "join.ssid.result=1"
@@ -1143,25 +1265,117 @@ one_count=$(grep -c '^Profile One$' "$WF_MOCK_ACTIVATION_LOG" || true)
 test "$one_count" -eq 1
 echo "disconnect.rollback.stayed=disconnected"
 
-echo "-- wrong-password and other real failure reasons still restore the old network"
-for pair in "7 9" "11 6" "53 3"; do
+echo "-- wrong-password and every real failure reason restore the old network"
+for dev_reason in 4 7 8 9 10 11 53 5 15 16 17 1; do
     "$PROBE_BIN" join whyfy-test-a > "$WORK/fr0.txt"
     expect_line "$WORK/fr0.txt" "join.ssid.result=1"
-    echo "$pair" > "$WF_MOCK_FAIL_REASON_FILE"
+    echo "$dev_reason 3" > "$WF_MOCK_FAIL_REASON_FILE"
     "$PROBE_BIN" join whyfy-test-fail > "$WORK/fail_reason.txt"
     expect_line "$WORK/fail_reason.txt" "join.ssid.result=-24"
     wait_current_state "current.ssid=whyfy-test-a" "$WORK/fr_current.txt"
-    echo "rollback.reason_${pair// /_}="restored
+    echo "rollback.device_reason_${dev_reason}="restored
 done
 rm -f "$WF_MOCK_FAIL_REASON_FILE"
-echo "1 1" > "$WF_MOCK_FAIL_REASON_FILE"
-"$PROBE_BIN" join whyfy-test-a > "$WORK/fr_unknown0.txt"
-expect_line "$WORK/fr_unknown0.txt" "join.ssid.result=1"
-"$PROBE_BIN" join whyfy-test-fail > "$WORK/fail_unknown.txt"
-expect_line "$WORK/fail_unknown.txt" "join.ssid.result=-24"
-wait_current_state "current.result=0" "$WORK/fr_unknown_current.txt"
-echo "rollback.unknown_reason=not_reconnected"
+
+echo "-- missing reasons count as a failed join and restore the old network"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/fr_missing0.txt"
+expect_line "$WORK/fr_missing0.txt" "join.ssid.result=1"
+echo "0 0" > "$WF_MOCK_FAIL_REASON_FILE"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/fail_missing.txt"
+expect_line "$WORK/fail_missing.txt" "join.ssid.result=-24"
+wait_current_state "current.ssid=whyfy-test-a" "$WORK/fr_missing_current.txt"
+echo "rollback.missing_reason=restored"
 rm -f "$WF_MOCK_FAIL_REASON_FILE"
+
+echo "-- wrong-password sequence is replayed and Whyfy's own replacement uses no user reason"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/wp0.txt"
+expect_line "$WORK/wp0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_SIGNAL_LOG"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/wp_fail.txt"
+expect_line "$WORK/wp_fail.txt" "join.ssid.result=-24"
+wait_current_state "current.ssid=whyfy-test-a" "$WORK/wp_current.txt"
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 60 8$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 120 7$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^active [^ ]+ 4 3$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 30 0$'
+expect_no_user_reasons "$WF_MOCK_SIGNAL_LOG"
+echo "rollback.wrong_password_sequence=replayed"
+
+echo "-- target vanished sequence (SSID_NOT_FOUND 53) restores the old network"
+echo vanish > "$WF_MOCK_FAIL_KIND_FILE"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/tv0.txt"
+expect_line "$WORK/tv0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_SIGNAL_LOG"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/tv_fail.txt"
+expect_line "$WORK/tv_fail.txt" "join.ssid.result=-24"
+wait_current_state "current.ssid=whyfy-test-a" "$WORK/tv_current.txt"
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 120 53$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^active [^ ]+ 4 3$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 30 0$'
+rm -f "$WF_MOCK_FAIL_KIND_FILE"
+echo "rollback.target_vanished=restored"
+
+echo "-- DHCP failure sequence (IP_CONFIG_UNAVAILABLE 5) restores the old network"
+echo dhcp > "$WF_MOCK_FAIL_KIND_FILE"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/dh0.txt"
+expect_line "$WORK/dh0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_SIGNAL_LOG"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/dh_fail.txt"
+expect_line "$WORK/dh_fail.txt" "join.ssid.result=-24"
+wait_current_state "current.ssid=whyfy-test-a" "$WORK/dh_current.txt"
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 70 0$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 120 5$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^active [^ ]+ 4 3$'
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 30 0$'
+rm -f "$WF_MOCK_FAIL_KIND_FILE"
+echo "rollback.dhcp_failure=restored"
+
+echo "-- user reasons stop rollback (device USER_REQUESTED and active USER_DISCONNECTED)"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/ur0.txt"
+expect_line "$WORK/ur0.txt" "join.ssid.result=1"
+echo "7 2" > "$WF_MOCK_FAIL_REASON_FILE"
+: > "$WF_MOCK_ACTIVATION_LOG"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/ur_active.txt"
+expect_line "$WORK/ur_active.txt" "join.ssid.result=-24"
+wait_current_state "current.result=0" "$WORK/ur_active_current.txt"
+if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback overrode active USER_DISCONNECTED reason" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "user_reason.active_user_disconnected=stayed_disconnected"
+rm -f "$WF_MOCK_FAIL_REASON_FILE"
+
+"$PROBE_BIN" join whyfy-test-a > "$WORK/ur1.txt"
+expect_line "$WORK/ur1.txt" "join.ssid.result=1"
+echo "39 3" > "$WF_MOCK_FAIL_REASON_FILE"
+: > "$WF_MOCK_ACTIVATION_LOG"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/ur_device.txt"
+expect_line "$WORK/ur_device.txt" "join.ssid.result=-24"
+wait_current_state "current.result=0" "$WORK/ur_device_current.txt"
+if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback overrode device USER_REQUESTED reason" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "user_reason.device_user_requested=stayed_disconnected"
+rm -f "$WF_MOCK_FAIL_REASON_FILE"
+
+echo "-- activation refused leaves the old network alone and emits no state change"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/ar0.txt"
+expect_line "$WORK/ar0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_SIGNAL_LOG"
+"$PROBE_BIN" join whyfy-test-denied > "$WORK/ar_denied.txt"
+expect_line "$WORK/ar_denied.txt" "join.ssid.result=-23"
+"$PROBE_BIN" current > "$WORK/ar_current.txt"
+expect_line "$WORK/ar_current.txt" "current.ssid=whyfy-test-a"
+if [ -s "$WF_MOCK_SIGNAL_LOG" ]; then
+    echo "FAIL: refused activation changed device/active state" >&2
+    cat "$WF_MOCK_SIGNAL_LOG" >&2
+    exit 1
+fi
+echo "activation.refused=old_network_unchanged"
+
 "$PROBE_BIN" join whyfy-test-b > "$WORK/pre_recovery.txt"
 expect_line "$WORK/pre_recovery.txt" "join.ssid.result=1"
 
@@ -1490,6 +1704,40 @@ test "$add_ms" -lt 1500
 "$PROBE_BIN" current > "$WORK/dyn_after_add.txt"
 expect_line "$WORK/dyn_after_add.txt" "current.ssid=whyfy-test-a"
 
+echo "-- missed signal while the device is changing refreshes within about a second"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetSilentDeviceState(dbus.UInt32(50), dbus.ObjectPath("/"),
+                        dbus_interface="org.whyfy.Mock")
+PY
+rm -f "$WORK/trigger-changing"
+"$PROBE_BIN" detect-current "$WORK/trigger-changing" whyfy-test-a 4000 > "$WORK/changing_detect.txt" &
+DPID=$!
+for _ in $(seq 1 100); do
+    grep -q '^detect.ready=1$' "$WORK/changing_detect.txt" 2>/dev/null && break
+    sleep 0.05
+done
+touch "$WORK/trigger-changing"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetSilentDeviceState(dbus.UInt32(100),
+                        dbus.ObjectPath("/org/freedesktop/NetworkManager/AccessPoint/0"),
+                        dbus_interface="org.whyfy.Mock")
+PY
+wait "$DPID"
+cat "$WORK/changing_detect.txt"
+expect_line "$WORK/changing_detect.txt" "detect.current_ok=1"
+expect_line "$WORK/changing_detect.txt" "detect.current_ssid=whyfy-test-a"
+changing_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/changing_detect.txt")
+echo "detect.changing_state_ms=$changing_ms"
+test "$changing_ms" -lt 2000
+
 echo "-- scan deadline: slow start plus hanging RequestScan stays in one absolute 12 s budget"
 sleep 2.3
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
@@ -1517,5 +1765,119 @@ echo "scan.request_hang_ms=$hang_req_ms"
 test "$hang_req_ms" -lt 14500
 echo 0 > "$WF_MOCK_REQUEST_SCAN_DELAY_FILE"
 echo immediate > "$WF_MOCK_SCAN_CONTROL"
+
+echo "-- Whyfy's own 12 s timeout with device in CONFIG or IP_CONFIG and no reason restores old"
+start_fresh_mock timeout
+"$PROBE_BIN" join whyfy-test-b > "$WORK/to0.txt"
+expect_line "$WORK/to0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+: > "$WF_MOCK_SIGNAL_LOG"
+printf 'whyfy-test-fail\n50\n' > "$WF_MOCK_HANG_FILE"
+t0=$(date +%s%3N)
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/to_config.txt"
+elapsed=$(( $(date +%s%3N) - t0 ))
+cat "$WORK/to_config.txt"
+echo "timeout.config_ms=$elapsed"
+expect_line "$WORK/to_config.txt" "join.ssid.result=-14"
+test "$elapsed" -ge 11500
+test "$elapsed" -lt 15000
+wait_current_state "current.ssid=whyfy-test-b" "$WORK/to_config_current.txt"
+expect_no_user_reasons "$WF_MOCK_SIGNAL_LOG"
+echo "timeout.config_reason_empty=restored"
+
+: > "$WF_MOCK_ACTIVATION_LOG"
+: > "$WF_MOCK_SIGNAL_LOG"
+printf 'whyfy-test-fail\n70\n' > "$WF_MOCK_HANG_FILE"
+t0=$(date +%s%3N)
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/to_ipconfig.txt"
+elapsed=$(( $(date +%s%3N) - t0 ))
+cat "$WORK/to_ipconfig.txt"
+echo "timeout.ip_config_ms=$elapsed"
+expect_line "$WORK/to_ipconfig.txt" "join.ssid.result=-14"
+test "$elapsed" -ge 11500
+test "$elapsed" -lt 15000
+wait_current_state "current.ssid=whyfy-test-b" "$WORK/to_ipconfig_current.txt"
+expect_regex "$WF_MOCK_SIGNAL_LOG" '^device [^ ]+ 70 0$'
+if grep -Eq '^device [^ ]+ 120 ' "$WF_MOCK_SIGNAL_LOG"; then
+    echo "FAIL: IP_CONFIG timeout should have no FAILED reason" >&2
+    cat "$WF_MOCK_SIGNAL_LOG" >&2
+    exit 1
+fi
+expect_no_user_reasons "$WF_MOCK_SIGNAL_LOG"
+echo "timeout.ip_config_reason_empty=restored"
+rm -f "$WF_MOCK_HANG_FILE"
+
+echo "-- radio switched off during activation does not roll back"
+start_fresh_mock radio_off
+"$PROBE_BIN" join whyfy-test-b > "$WORK/rowoff0.txt"
+expect_line "$WORK/rowoff0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo whyfy-test-fail > "$WF_MOCK_HANG_FILE"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/rowoff_join.txt" &
+JPID=$!
+started=0
+for _ in $(seq 1 200); do
+    if grep -qxF 'Profile Failing' "$WF_MOCK_ACTIVATION_LOG"; then
+        started=1
+        break
+    fi
+    sleep 0.05
+done
+test "$started" -eq 1
+touch "$WF_MOCK_OFF_FILE"
+wait "$JPID"
+cat "$WORK/rowoff_join.txt"
+expect_line "$WORK/rowoff_join.txt" "join.ssid.result=-2"
+if grep -qxF 'Profile Two' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback ran after Wi-Fi was switched off" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "radio_off.during_activation=no_rollback"
+rm -f "$WF_MOCK_OFF_FILE" "$WF_MOCK_HANG_FILE"
+
+echo "-- adapter removed during activation does not roll back"
+start_fresh_mock adapter_removed
+"$PROBE_BIN" join whyfy-test-b > "$WORK/rm0.txt"
+expect_line "$WORK/rm0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo whyfy-test-fail > "$WF_MOCK_HANG_FILE"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/removed_join.txt" &
+JPID=$!
+started=0
+for _ in $(seq 1 200); do
+    if grep -qxF 'Profile Failing' "$WF_MOCK_ACTIVATION_LOG"; then
+        started=1
+        break
+    fi
+    sleep 0.05
+done
+test "$started" -eq 1
+touch "$WF_MOCK_NO_ADAPTER_FILE"
+wait "$JPID"
+cat "$WORK/removed_join.txt"
+expect_line "$WORK/removed_join.txt" "join.ssid.result=-1"
+if grep -qxF 'Profile Two' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback ran after the adapter was removed" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "adapter_removed.during_activation=no_rollback"
+rm -f "$WF_MOCK_NO_ADAPTER_FILE" "$WF_MOCK_HANG_FILE"
+
+echo "-- device stuck in CONFIG has bounded refresh calls (growing interval, max 20 s)"
+start_fresh_mock stuck_changing
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.SetSilentDeviceState(dbus.UInt32(50), dbus.ObjectPath("/"),
+                        dbus_interface="org.whyfy.Mock")
+nm.SetActiveAccessPoint(dbus.ObjectPath("/org/freedesktop/NetworkManager/AccessPoint/0"),
+                        dbus_interface="org.whyfy.Mock")
+PY
+sleep 1.2
+run_idle_state stuck-changing 0 1 20
 
 echo "MOCKED NetworkManager D-Bus proof passed"

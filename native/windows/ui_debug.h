@@ -51,6 +51,7 @@ void wf_ui_debug_shutdown(void);
 void wf_render_debug_reset_clip(void);
 int wf_render_debug_clip_violations(void);
 const char *wf_render_debug_clip_note(void);
+const char *wf_render_debug_list_note(void);
 int wf_ui_debug_row_bars(int idx);
 int wf_ui_debug_spark_count(void);
 double wf_ui_debug_spark_value(int idx);

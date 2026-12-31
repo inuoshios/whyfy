@@ -309,6 +309,10 @@ static void wf_layout_model(const WfModel *m, WfLayout *l, float max_body_h) {
             l->list.y = y;
             l->list.w = WF_DESIGN_W - 32.0f;
             l->list.h = listH;
+        } else if (n_rows > 0 && n_rows > visible) {
+            /* No row fits, but rows are in range: keep the section header so
+             * the chip can say how many are shown. */
+            l->section.h = 18.0f;
         } else {
             l->section.h = 0.0f;
         }

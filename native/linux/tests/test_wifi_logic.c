@@ -156,24 +156,22 @@ static void test_bssid_and_error_helpers(void) {
     CHECK(!wf_error_is_permission("org.freedesktop.NetworkManager.UnknownDevice"));
     CHECK(!wf_error_is_permission("org.freedesktop.DBus.Error.NoReply"));
 
-    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0));
-    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_FAILED, 0, 0));
-    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
-    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
-    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 1));
-    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 1));
-    CHECK(!wf_rollback_allowed(50, 0, 0));
-    CHECK(wf_rollback_allowed(50, 1, 0));
-    CHECK(!wf_rollback_allowed(50, 1, 1));
+    /* Rollback happens for every unsuccessful join unless the user acted or
+     * another connection is already active. */
+    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0, 0));
+    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_FAILED, 0, 0, 0));
+    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_CONFIG, 0, 0, 0));
+    CHECK(wf_rollback_allowed(WF_NM_DEVICE_STATE_CONFIG, 1, 0, 0));
+    CHECK(wf_rollback_allowed(0, 0, 0, 0));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0, 1));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_FAILED, 0, 0, 1));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_CONFIG, 1, 0, 1));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0, 0));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0, 0));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 1, 0));
+    CHECK(!wf_rollback_allowed(WF_NM_DEVICE_STATE_FAILED, 1, 1, 0));
 
-    CHECK(wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
-    CHECK(wf_join_takeover(50, 0, 0));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 1));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_FAILED, 0, 0));
-
-    /* A user disconnect never allows rollback. */
+    /* Only explicit user reasons stop rollback. */
     CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_USER_REQUESTED, 1,
                                      WF_NM_ACTIVE_REASON_NONE, 1));
     CHECK(!wf_rollback_reasons_allow(0, 0, WF_NM_ACTIVE_REASON_USER_DISCONNECTED, 1));
@@ -181,19 +179,39 @@ static void test_bssid_and_error_helpers(void) {
                                      WF_NM_ACTIVE_REASON_NO_SECRETS, 1));
     CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NO_SECRETS, 1,
                                      WF_NM_ACTIVE_REASON_USER_DISCONNECTED, 1));
-    /* Known activation failures still allow restoring the previous network. */
+    /* Known failures, unknown reasons and missing reasons all roll back. */
     CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NO_SECRETS, 1, 0, 0));
     CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT, 1,
                                     WF_NM_ACTIVE_REASON_NONE, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_CONFIG_FAILED, 1, 0, 0));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_FAILED, 1, 0, 0));
     CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_TIMEOUT, 1, 0, 0));
     CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SSID_NOT_FOUND, 1, 0, 0));
-    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_SUPPLICANT_DISCONNECT, 1,
-                                    WF_NM_ACTIVE_REASON_NO_SECRETS, 1));
-    CHECK(wf_rollback_reasons_allow(0, 0, WF_NM_ACTIVE_REASON_CONNECT_TIMEOUT, 1));
-    /* Unknown reasons prefer not reconnecting over undoing a user action. */
-    CHECK(!wf_rollback_reasons_allow(0, 0, 0, 0));
-    CHECK(!wf_rollback_reasons_allow(1, 1, WF_NM_ACTIVE_REASON_NONE, 1));
-    CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NEW_ACTIVATION, 1, 0, 0));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_IP_CONFIG_UNAVAILABLE, 1,
+                                    WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_DHCP_START_FAILED, 1,
+                                    WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_DHCP_ERROR, 1,
+                                    WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_DHCP_FAILED, 1,
+                                    WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_CONFIG_FAILED, 1, 0, 0));
+    CHECK(wf_rollback_reasons_allow(WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED,
+                                    1, WF_NM_ACTIVE_REASON_DEVICE_DISCONNECTED, 1));
+    CHECK(wf_rollback_reasons_allow(0, 0, 0, 0));
+    CHECK(wf_rollback_reasons_allow(1, 1, WF_NM_ACTIVE_REASON_NONE, 1));
+    CHECK(wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_NEW_ACTIVATION, 1, 0, 0));
+}
+
+static void test_changing_refresh_delay(void) {
+    CHECK(wf_snapshot_changing_delay_ms(0u) == 1000u);
+    CHECK(wf_snapshot_changing_delay_ms(1u) == 2000u);
+    CHECK(wf_snapshot_changing_delay_ms(2u) == 4000u);
+    CHECK(wf_snapshot_changing_delay_ms(3u) == 8000u);
+    CHECK(wf_snapshot_changing_delay_ms(4u) == 16000u);
+    CHECK(wf_snapshot_changing_delay_ms(5u) == 20000u);
+    CHECK(wf_snapshot_changing_delay_ms(6u) == 20000u);
+    CHECK(wf_snapshot_changing_delay_ms(1000u) == 20000u);
 }
 
 static void test_device_selection(void) {
@@ -247,6 +265,18 @@ static void test_device_selection(void) {
         {WF_NM_WIFI_MODE_INFRA, 1, 30},
     };
     CHECK(wf_choose_wifi_device(unavailable_client, 2) == 0);
+
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_PREPARE));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_CONFIG));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_NEED_AUTH));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_IP_CONFIG));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_IP_CHECK));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_SECONDARIES));
+    CHECK(wf_device_state_is_changing(WF_NM_DEVICE_STATE_DEACTIVATING));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_DISCONNECTED));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_ACTIVATED));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_FAILED));
+    CHECK(!wf_device_state_is_changing(WF_NM_DEVICE_STATE_UNAVAILABLE));
 }
 
 int main(void) {
@@ -256,6 +286,7 @@ int main(void) {
     test_utf8();
     test_ssid_rules();
     test_bssid_and_error_helpers();
+    test_changing_refresh_delay();
     test_device_selection();
     if (g_failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);

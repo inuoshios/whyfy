@@ -134,7 +134,8 @@ $common = @(
     '-Wextra',
     '-Werror',
     '-DWIN32_LEAN_AND_MEAN',
-    '-D_CRT_SECURE_NO_WARNINGS'
+    '-D_CRT_SECURE_NO_WARNINGS',
+    '-DWF_WIFI_TEST'
 )
 $libs = @('-lwlanapi', '-lshell32', '-ladvapi32', '-lole32', '-luser32')
 $sources = @(
