@@ -1660,8 +1660,9 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
         r.update_pending_cli_scan(now)
         r.update_ui_open()
         r.sync_wifi(now)
-        r.poll_job(now)
+        // Refresh due saved networks before a finished scan can decide a join.
         r.update_saved(now)
+        r.poll_job(now)
         r.update_login(now)
         r.schedule(now_ms())
         r.expire_note(now_ms())
