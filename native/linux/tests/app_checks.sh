@@ -60,10 +60,6 @@ trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 cat > "$BASE/config/whyfy/config.json" <<'JSON'
 {
-  "scan_interval": "1s",
-  "switch_threshold_dbm": 10,
-  "cooldown_period": "1s",
-  "confirm_scans": 1,
   "whitelist": []
 }
 JSON
@@ -90,7 +86,7 @@ cleanup_app() {
 trap cleanup_app EXIT
 
 switched=0
-for _ in $(seq 1 400); do
+for _ in $(seq 1 1500); do
     if ! kill -0 "$APP_PID" 2>/dev/null; then
         echo "Whyfy exited before switching" >&2
         cat "$BASE/app.out" >&2 || true
@@ -115,7 +111,7 @@ echo "-- app switched; checking logs"
 test -f "$LOG"
 grep -q 'whyfy starting' "$LOG"
 grep -q "connected to ${INITIAL_SSID}" "$LOG"
-grep -q "switching to ${TARGET_SSID}" "$LOG"
+grep -q "switching to ${TARGET_SSID}: stronger signal passed threshold and 3 confirmations" "$LOG"
 grep -q "switched to ${TARGET_SSID}" "$LOG"
 # Every log line starts with the contract timestamp.
 if grep -Ev '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ' "$LOG" >/dev/null; then

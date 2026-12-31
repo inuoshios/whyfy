@@ -91,7 +91,7 @@ jobs:
             ./build/test_desktop
 
   linux-wifi-e2e:
-    name: Linux Wi-Fi end-to-end proof (simulated radios or mock)
+    name: Linux Wi-Fi end-to-end proof (simulated radios and mock)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -114,25 +114,16 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -O2 -o build/wf_probe \
             native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
             -lsystemd -pthread
-      - name: Run simulated-radio proof (falls back to mock if module cannot load)
+      - name: Run simulated-radio proof
         shell: bash
         run: |
           set -euo pipefail
-          echo "Checking mac80211_hwsim..."
-          set +e
-          sudo modprobe mac80211_hwsim radios=3 > build/modprobe.out 2>&1
-          modprobe_rc=$?
-          set -e
-          cat build/modprobe.out
-          if [ "$modprobe_rc" -eq 0 ]; then
-            echo "mac80211_hwsim loaded; running REAL simulated-radio proof"
-            sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-              bash native/linux/tests/run_e2e_real.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
-          else
-            echo "::warning::mac80211_hwsim could not load (exit $modprobe_rc); output above. Running MOCKED NetworkManager D-Bus proof instead."
-            bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
-          fi
-      - name: Validate mocked NetworkManager D-Bus fallback
+          echo "Loading mac80211_hwsim..."
+          sudo modprobe mac80211_hwsim radios=3
+          echo "mac80211_hwsim loaded; running REAL simulated-radio proof"
+          sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            bash native/linux/tests/run_e2e_real.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
+      - name: Validate mocked NetworkManager D-Bus regression tests
         shell: bash
         run: bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
 
