@@ -11,6 +11,9 @@ priv const PHASE_DENIED: i32 = 2i32
 priv const NOTE_SHORT_MS: u64 = 8_000u64
 priv const NOTE_LONG_MS: u64 = 12_000u64
 
+/// How long startup waits for a non-macOS location status before falling back
+/// to the permission view. Kept below the CLI --scan timeout so it answers.
+pub const STARTUP_GRACE_MS: u64 = 10_000u64
 pub const SAVED_REFRESH_MS: u64 = 60_000u64
 pub const SAVED_RETRY_BASE_MS: u64 = 2_000u64
 pub const SAVED_RETRY_MAX_MS: u64 = 60_000u64
@@ -22,12 +25,26 @@ enum ManualRequest {
     Reconnect,
 }
 
+/// What a CLI --scan request should do with the current location status.
+@derive(Copy, Eq)
+pub enum ScanGate {
+    Accept,
+    WaitStarting,
+    Refuse,
+}
+
 /// Scheduling and log decision for one saved-network refresh.
 @derive(Copy)
 pub struct SavedPlan {
     pub failures: u32,
     pub delay_ms: u64,
     pub log: bool,
+}
+
+@derive(Copy, Eq)
+pub enum StartingAuto {
+    On,
+    Off,
 }
 
 @derive(Copy, Eq)
@@ -61,11 +78,13 @@ pub struct Runtime {
     auto_on: bool,
     pending_manual: ManualRequest,
     pending_cli_token: str,
+    pending_cli_starting: bool,
     note_text: str,
     note_until_ms: u64,
 
     loc: i32,
     loc_phase: i32,
+    start_ms: u64,
     power_known: bool,
     power_on: bool,
     iface: str,
@@ -116,10 +135,12 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         auto_on: true,
         pending_manual: ManualRequest.None,
         pending_cli_token: "",
+        pending_cli_starting: false,
         note_text: "",
         note_until_ms: 0u64,
         loc: whyfy.platform.LOCATION_UNKNOWN,
         loc_phase: PHASE_WAITING,
+        start_ms: 0u64,
         power_known: false,
         power_on: false,
         iface: "",
@@ -219,6 +240,38 @@ priv fn location_phase(st: i32) -> i32 {
     }
 }
 
+/// True only on Linux and Windows while the location status is still unknown
+/// within the short startup grace. macOS always keeps its existing behaviour.
+pub fn location_starting(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> bool {
+    if loc != whyfy.platform.LOCATION_UNKNOWN {
+        return false
+    }
+    let early = now >= started_ms && now - started_ms < STARTUP_GRACE_MS
+    match os {
+        .Linux => early,
+        .Windows => early,
+        _ => false,
+    }
+}
+
+pub fn status_permission_label(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> str {
+    if location_starting(os, loc, now, started_ms) {
+        "starting"
+    } else {
+        permission_label(loc)
+    }
+}
+
+pub fn scan_gate(os: std.os.Os, loc: i32, now: u64, started_ms: u64) -> ScanGate {
+    if loc == whyfy.platform.LOCATION_ALWAYS || loc == whyfy.platform.LOCATION_WHEN_IN_USE {
+        .Accept
+    } else if location_starting(os, loc, now, started_ms) {
+        .WaitStarting
+    } else {
+        .Refuse
+    }
+}
+
 /// Backoff for failed saved-network reads on Linux and Windows; macOS keeps the
 /// existing fixed 60 s interval even though it never rereads it.
 priv fn saved_failure_delay(failures: u32) -> u64 {
@@ -305,6 +358,35 @@ pub fn saved_refresh_due(
         .Linux => authorized && whitelist_len == 0u64 && now >= next_saved_ms,
         .Windows => authorized && whitelist_len == 0u64 && now >= next_saved_ms,
         _ => false,
+    }
+}
+
+/// Starting card for Linux and Windows, built only from existing UiModel
+/// fields. It uses "live" mode because the permission view always draws the
+/// hardcoded "PERMISSION NEEDED" heading in all three native popovers.
+pub fn starting_ui_model(login_on: bool, notice: str, auto_state: StartingAuto) -> whyfy.protocol.UiModel {
+    let auto_on = auto_state == StartingAuto.On
+    let auto_caption = if auto_on { "On · starting" } else { "Off · monitoring only" }
+    whyfy.protocol.UiModel {
+        mode: "live",
+        menu_title: "∞ ?",
+        chip: "Starting",
+        chip_tone: "muted",
+        ssid: "Starting…",
+        meta: "Checking Wi-Fi access",
+        rssi: "—",
+        rssi_unit: "",
+        mood: "weak",
+        spark: Vec.new<i64>(),
+        auto_on: auto_on,
+        auto_caption: auto_caption,
+        nearby_chip: "",
+        rows: Vec.new<whyfy.protocol.UiRow>(),
+        login_on: login_on,
+        permission_title: "",
+        permission_body: "",
+        permission_button: "",
+        notice: notice.clone(),
     }
 }
 
@@ -708,7 +790,7 @@ fn Runtime.update_login(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     r.login_status = whyfy.platform.login_item_status()
 }
 
-fn Runtime.poll_scan_request(mut r: Runtime) needs { whyfy.platform.Sys, std.sys.Fs } {
+fn Runtime.poll_scan_request(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
         std.sys.IoError { .. } => false,
     }
@@ -728,13 +810,40 @@ fn Runtime.poll_scan_request(mut r: Runtime) needs { whyfy.platform.Sys, std.sys
     if token.len() == 0u64 && raw.len() == 0u64 {
         return
     }
-    if !r.is_authorized() {
-        r.write_scan_error(token, "location permission is not granted")
-        r.log("CLI scan request refused: location permission is not granted")
+    match scan_gate(std.os.target(), r.loc, now, r.start_ms) {
+        .Accept => {
+            r.pending_cli_token = token
+            r.pending_cli_starting = false
+            r.log("CLI scan requested")
+        },
+        .WaitStarting => {
+            r.pending_cli_token = token
+            r.pending_cli_starting = true
+            r.log("CLI scan requested; waiting for location status")
+        },
+        .Refuse => {
+            r.write_scan_error(token, "location permission is not granted")
+            r.log("CLI scan request refused: location permission is not granted")
+        },
+    }
+}
+
+fn Runtime.update_pending_cli_scan(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+    if !r.pending_cli_starting || r.pending_cli_token.len() == 0u64 {
         return
     }
-    r.pending_cli_token = token
-    r.log("CLI scan requested")
+    match scan_gate(std.os.target(), r.loc, now, r.start_ms) {
+        .Accept => {
+            r.pending_cli_starting = false
+        },
+        .WaitStarting => {}
+        .Refuse => {
+            let token = std.mem.replace(mut r.pending_cli_token, move "")
+            r.pending_cli_starting = false
+            r.write_scan_error(token, "location permission is not granted")
+            r.log("CLI scan request refused: location permission is not granted")
+        },
+    }
 }
 
 fn core_from_entries(entries: [whyfy.platform.ScanEntry]) -> Vec<whyfy.core.Network> {
@@ -978,6 +1087,7 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sy
     }
     if r.pending_cli_token.len() > 0u64 {
         let token = std.mem.replace(mut r.pending_cli_token, move "")
+        r.pending_cli_starting = false
         if !r.power_on {
             r.write_scan_error(token, "wi-fi is off")
             return
@@ -1099,8 +1209,9 @@ fn Runtime.handle_clicks(mut r: Runtime, clicks: u32, now: u64) needs { whyfy.pl
     }
 }
 
-fn Runtime.build_snapshot(r: Runtime) -> str {
-    let snap = "permission: ${permission_label(r.loc)}\n"
+fn Runtime.build_snapshot(r: Runtime, now: u64) -> str {
+    let perm_label = status_permission_label(std.os.target(), r.loc, now, r.start_ms)
+    let snap = "permission: ${perm_label}\n"
     if r.iface.len() > 0u64 {
         snap.push("interface: ${r.iface}\n")
     }
@@ -1114,7 +1225,7 @@ fn Runtime.build_snapshot(r: Runtime) -> str {
     snap.push("power: ${power_text}\n")
     snap.push("auto switch: ${if r.auto_on { "on" } else { "off" }}\n")
     if !r.is_authorized() {
-        snap.push("not connected (location permission ${permission_label(r.loc)})\n")
+        snap.push("not connected (location permission ${perm_label})\n")
     } else if !r.power_on {
         snap.push("not connected (Wi-Fi is off)\n")
     } else if r.current is .Some(c) {
@@ -1134,6 +1245,10 @@ fn Runtime.build_snapshot(r: Runtime) -> str {
 fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     let login_on = r.login_status == whyfy.platform.LOGIN_ENABLED || r.login_status == whyfy.platform.LOGIN_REQUIRES_APPROVAL
     let notice = r.note_text.clone()
+    if location_starting(std.os.target(), r.loc, now, r.start_ms) {
+        let auto_state = if r.auto_on { StartingAuto.On } else { StartingAuto.Off }
+        return starting_ui_model(login_on, notice, auto_state)
+    }
     if !r.is_authorized() {
         let denied = r.loc == whyfy.platform.LOCATION_DENIED || r.loc == whyfy.platform.LOCATION_RESTRICTED
         let perm_title = if denied { "Location access is off" } else { "Location access is needed" }
@@ -1386,7 +1501,7 @@ fn Runtime.render(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.
         r.ui_json = json
     }
 
-    let snap = r.build_snapshot()
+    let snap = r.build_snapshot(now)
     if snap != r.snapshot_text {
         let written = try { std.sys.Fs.write_atomic(r.paths.status_path, snap)? }
         match written {
@@ -1444,6 +1559,7 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
         r.set_note(startup_note, note_now, 30_000u64)
     }
 
+    r.start_ms = now_ms()
     whyfy.platform.location_init()
     whyfy.platform.location_request()
 
@@ -1463,7 +1579,8 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
         }
         let now = now_ms()
         r.update_location(now)
-        r.poll_scan_request()
+        r.poll_scan_request(now)
+        r.update_pending_cli_scan(now)
         r.update_ui_open()
         r.sync_wifi(now)
         r.poll_job(now)
