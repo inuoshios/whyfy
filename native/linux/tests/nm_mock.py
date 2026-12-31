@@ -640,7 +640,9 @@ class MockState:
                     conn_path = f.read().strip()
             except OSError:
                 conn_path = ""
-            if conn_path and conn_path in self.connections:
+            if conn_path == "disconnect":
+                self.disconnect()
+            elif conn_path and conn_path in self.connections:
                 self.activate(conn_path, DEV_PATH, "/")
 
     def set_active_ap(self, path):

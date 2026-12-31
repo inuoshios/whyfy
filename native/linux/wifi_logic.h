@@ -454,20 +454,24 @@ static inline int wf_rollback_reasons_allow(uint32_t device_reason,
 }
 
 /* Rollback after a failed join may reactivate the previous saved connection
- * only when the adapter is disconnected or failed, or its active connection is
- * still Whyfy's own attempt and is not already activated. An activated
- * connection (including the target the user chose) is never overridden. */
+ * only for a known activation failure reason, when the adapter is disconnected
+ * or failed, or its active connection is still Whyfy's own attempt and is not
+ * already activated. A user disconnect and an unknown reason never allow it;
+ * an activated connection (including the target) is never overridden. */
 static inline int wf_rollback_allowed(uint32_t dev_state, int active_is_own,
-                                      int active_is_prev) {
+                                      int active_is_prev, int reason_allows) {
+    if (!reason_allows) {
+        return 0;
+    }
     if (dev_state == WF_NM_DEVICE_STATE_ACTIVATED) {
+        return 0;
+    }
+    if (active_is_prev) {
         return 0;
     }
     if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
         dev_state == WF_NM_DEVICE_STATE_FAILED) {
         return 1;
-    }
-    if (active_is_prev) {
-        return 0;
     }
     return active_is_own ? 1 : 0;
 }

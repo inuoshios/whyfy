@@ -2894,8 +2894,7 @@ static int wf_join_route_check(sd_bus *bus, const char *dev_path,
                                size_t attempt_active_count,
                                const char *const *attempt_conns,
                                size_t attempt_conn_count,
-                               int allow_disconnected, WFDeviceActive *act,
-                               int *own_out) {
+                               WFDeviceActive *act, int *own_out) {
     wf_join_events_pump(bus);
     if (wf_get_device_active_state(bus, dev_path, act) != 0) {
         return -1;
@@ -2906,10 +2905,6 @@ static int wf_join_route_check(sd_bus *bus, const char *dev_path,
         *own_out = own;
     }
     if (wf_active_unchanged(act, base_active, base_conn) || own) {
-        return 1;
-    }
-    if (allow_disconnected && act->active_path != NULL &&
-        strcmp(act->active_path, "/") == 0) {
         return 1;
     }
     return 0;
@@ -2924,8 +2919,7 @@ static int wf_join_check_unchanged(sd_bus *bus, const char *dev_path,
     WFDeviceActive act;
     int r = wf_join_route_check(bus, dev_path, base_active, base_conn,
                                 attempt_actives, attempt_active_count,
-                                attempt_conns, attempt_conn_count, 0, &act,
-                                NULL);
+                                attempt_conns, attempt_conn_count, &act, NULL);
     wf_device_active_free(&act);
     return r;
 }
@@ -3131,13 +3125,11 @@ static void wf_rollback_previous(sd_bus *bus, const char *dev_path,
         /* Another connection took over: leave it alone. */
         allowed = 0;
     } else {
-        allowed = wf_rollback_allowed(dstate_now, own, 0);
+        int reason_allows = wf_join_events_allow_rollback(bus, dev_path, events);
+        allowed = wf_rollback_allowed(dstate_now, own, 0, reason_allows);
     }
     wf_device_active_free(&act);
     if (!allowed) {
-        return;
-    }
-    if (!wf_join_events_allow_rollback(bus, dev_path, events)) {
         return;
     }
     sd_bus_error err = SD_BUS_ERROR_NULL;
@@ -3845,7 +3837,7 @@ static void wf_join_worker(WFJoinJob *job) {
             int route_ok = wf_join_route_check(
                 bus, dev->path, baseline.active_path, baseline.conn_path,
                 attempt_actives, attempt_active_count, attempt_conns, attempt_count,
-                1, &dact, NULL);
+                &dact, NULL);
             if (route_ok < 0) {
                 wf_device_active_free(&dact);
                 last_result = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;

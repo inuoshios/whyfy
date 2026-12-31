@@ -1102,6 +1102,27 @@ if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
 fi
 echo "disconnect.activation.stayed=disconnected"
 
+echo "-- disconnect after the target failed but before rollback stands"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/df0.txt"
+expect_line "$WORK/df0.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo disconnect > "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
+"$PROBE_BIN" join whyfy-test-fail > "$WORK/disc_after_fail.txt"
+rm -f "$WF_MOCK_SWITCH_ON_ROLLBACK_FILE"
+cat "$WORK/disc_after_fail.txt"
+expect_line "$WORK/disc_after_fail.txt" "join.ssid.result=-24"
+wait_current_state "current.result=0" "$WORK/df_current.txt"
+cat "$WORK/df_current.txt"
+sleep 0.5
+"$PROBE_BIN" current > "$WORK/df_current2.txt"
+expect_line "$WORK/df_current2.txt" "current.result=0"
+if grep -qxF 'Profile One' "$WF_MOCK_ACTIVATION_LOG"; then
+    echo "FAIL: rollback reconnected Profile One after the user disconnect" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "disconnect.after_failed_target.stayed=disconnected"
+
 echo "-- disconnect during rollback stands and stops the wait"
 "$PROBE_BIN" join whyfy-test-a > "$WORK/dr0.txt"
 expect_line "$WORK/dr0.txt" "join.ssid.result=1"
