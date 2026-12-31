@@ -97,32 +97,46 @@ $common = @(
     '-DWIN32_LEAN_AND_MEAN',
     '-D_CRT_SECURE_NO_WARNINGS'
 )
-$libs = @('wlanapi.lib', 'shell32.lib', 'advapi32.lib', 'ole32.lib', 'user32.lib')
+$libs = @('-lwlanapi', '-lshell32', '-ladvapi32', '-lole32', '-luser32')
 $sources = @(
     'native\windows\wifi.c',
     'native\windows\sys.c',
     'native\windows\tests\windows_native_tests.c'
 )
 
-# Probe AddressSanitizer availability (compile and run a tiny program).
+# Probe AddressSanitizer availability (compile and run a tiny program). Try
+# the static runtime first as well as Clang's default on Windows.
 $probeSrc = Join-Path $outDir 'asan_probe.c'
 Set-Content -Path $probeSrc -Value 'int main(void) { return 0; }' -Encoding Ascii
 $probeExe = Join-Path $outDir 'asan_probe.exe'
+$asanFlags = @()
 $asan = $false
 $asanReason = 'not supported'
-$rc = Invoke-Native $clang ($common + @('-fsanitize=address', '-g', '-O1', $probeSrc, '-o', $probeExe))
-if ($rc -eq 0 -and (Test-Path $probeExe)) {
+$asanAttempts = @(
+    @('-fsanitize=address'),
+    @('-fsanitize=address', '-static-libsan'),
+    @('-fsanitize=address', '-static-libasan'),
+    @('-fsanitize=address', '-shared-libasan')
+)
+foreach ($attempt in $asanAttempts) {
+    if (Test-Path $probeExe) {
+        Remove-Item -Force $probeExe
+    }
+    $rc = Invoke-Native $clang ($common + $attempt + @('-g', '-O1', $probeSrc, '-o', $probeExe))
+    if ($rc -ne 0 -or -not (Test-Path $probeExe)) {
+        $asanReason = "compile exit code $rc with $($attempt -join ' ')"
+        continue
+    }
     $runRc = Invoke-Native $probeExe @()
     if ($runRc -eq 0) {
         $asan = $true
-    } else {
-        $asanReason = "runtime exit code $runRc"
+        $asanFlags = @($attempt + @('-fno-omit-frame-pointer', '-g', '-O1'))
+        break
     }
-} else {
-    $asanReason = "compile exit code $rc"
+    $asanReason = "runtime exit code $runRc with $($attempt -join ' ')"
 }
 if ($asan) {
-    Write-Host 'AddressSanitizer: available, building tests with it'
+    Write-Host "AddressSanitizer: available ($($asanFlags -join ' ')), building tests with it"
 } else {
     Write-Host "AddressSanitizer: unavailable ($asanReason), building tests without it"
 }
@@ -130,7 +144,7 @@ if ($asan) {
 $testExe = Join-Path $outDir 'windows_native_tests.exe'
 $compileFlags = @($common)
 if ($asan) {
-    $compileFlags += @('-fsanitize=address', '-fno-omit-frame-pointer', '-g', '-O1')
+    $compileFlags += $asanFlags
 }
 $compileArgs = $compileFlags + $sources + @('-o', $testExe) + $libs
 $rc = Invoke-Native $clang $compileArgs
