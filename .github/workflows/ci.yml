@@ -210,3 +210,65 @@ jobs:
           name: windows-ui-artifacts
           path: build/ui-artifacts/
           if-no-files-found: warn
+
+  windows-sim-app:
+    name: Windows simulated WLAN app loop (test build)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Stage simulated app-loop test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=build/win-app-sim
+          rm -rf "$pkg"
+          mkdir -p "$pkg/native/windows"
+          cp ci/windows-app-sim/package.blood ci/windows-app-sim/sim_main.blood "$pkg/"
+          cp app.blood core.blood config.blood paths.blood platform.blood protocol.blood "$pkg/"
+          cp native/whyfy.h "$pkg/native/"
+          cp native/windows/wifi.c native/windows/sys.c \
+             native/windows/ui.c native/windows/ui_json.c native/windows/ui_json.h \
+             native/windows/ui_render.c native/windows/ui_render.h \
+             native/windows/ui_d2d.h native/windows/ui_debug.h \
+             native/windows/wifi_internal.h "$pkg/native/windows/"
+          cp ci/windows-app-sim/sim_wlan.c "$pkg/native/windows/sim_wlan.c"
+      - name: Build simulated app-loop test build
+        shell: bash
+        working-directory: build/win-app-sim
+        run: blood build whyfy_sim.main --target windows-x64 -o ../win-app-sim.exe
+      - name: Run simulated WLAN app loop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path (Get-Location) 'build\win-sim-run'
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $env:WF_SIM_ROOT = $root
+          $status = 0
+          try {
+            & .\build\win-app-sim.exe
+            $status = $LASTEXITCODE
+          } catch {
+            Write-Host "Failed to run simulated app-loop binary: $($_.Exception.Message)"
+            $status = 1
+          }
+          $reportPath = Join-Path $root 'report.txt'
+          if (Test-Path -LiteralPath $reportPath) {
+            Get-Content -LiteralPath $reportPath | ForEach-Object { Write-Host $_ }
+          }
+          if ($status -ne 0) { throw "simulated app-loop build exited with code $status" }
+          if (-not (Test-Path -LiteralPath $reportPath)) { throw 'simulated app-loop report was not written' }
+          $report = Get-Content -LiteralPath $reportPath -Raw
+          if ($report -notmatch 'NOTE: WLAN API calls were simulated') { throw 'report is missing the simulated disclaimer' }
+          if ($report -notmatch 'RESULT PASS') { throw 'simulated app-loop report did not pass' }
+      - name: Upload simulated app-loop report and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-sim-app-artifacts
+          path: build/win-sim-run/
+          if-no-files-found: warn

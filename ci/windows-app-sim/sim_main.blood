@@ -1,0 +1,23 @@
+/// Separate test build entry: drives the real whyfy.app.run() loop against the
+/// simulated WLAN function table (never compiled into the shipped binary).
+namespace whyfy.sim
+
+extern service Sim {
+    fn prepare() = "wf_sim_prepare"
+    fn start() = "wf_sim_start"
+    fn finish(rc: i32) -> i32 = "wf_sim_finish"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, whyfy.platform.Sys, Sim } {
+        Sim.prepare()
+        Sim.start()
+        let rc = whyfy.app.run()
+        let failures = Sim.finish(rc.to_i32())
+        if failures != 0i32 {
+            1u8
+        } else {
+            0u8
+        }
+    }
+}

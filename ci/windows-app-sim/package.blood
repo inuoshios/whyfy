@@ -1,0 +1,21 @@
+Package {
+    name: "whyfy_sim"
+    version: "1.0.6"
+    entry: "whyfy.sim.main"
+    ffi: Ffi {
+        symbols: ["wf_*"]
+        windows: Link {
+            c_sources: [
+                "native/windows/wifi.c",
+                "native/windows/sys.c",
+                "native/windows/ui.c",
+                "native/windows/ui_json.c",
+                "native/windows/ui_render.c",
+                "native/windows/sim_wlan.c",
+            ]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DWF_WIFI_TEST"]
+            libs: ["wlanapi", "shell32", "user32", "gdi32", "ole32", "advapi32", "d2d1", "dwrite", "windowscodecs", "shcore", "oleacc", "oleaut32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}
