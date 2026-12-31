@@ -63,6 +63,8 @@ export WF_MOCK_ACTIVATE_DELAY_FILE="$WORK/mock-activate-delay"
 echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
 export WF_MOCK_BAD_DETAILS_FILE="$WORK/mock-bad-details"
 export WF_MOCK_HW_PROP_FILE="$WORK/mock-hw-prop"
+export WF_MOCK_HANG_FILE="$WORK/mock-hang"
+export WF_MOCK_THIRD=1
 
 python3 "$HERE/nm_mock.py" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
@@ -94,7 +96,7 @@ expect_line "$WORK/snap.txt" "location=4"
 expect_line "$WORK/snap.txt" "power=1"
 expect_line "$WORK/snap.txt" "iface.result=10"
 expect_line "$WORK/snap.txt" "iface=wlan-mock0"
-expect_line "$WORK/snap.txt" "preferred.result=6"
+expect_line "$WORK/snap.txt" "preferred.result=7"
 expect_line "$WORK/snap.txt" "preferred[0]=whyfy-test-a"
 expect_line "$WORK/snap.txt" "preferred[1]=whyfy-test-b"
 grep -qxF 'preferred[5]=whyfy-test-bssid' "$WORK/snap.txt"
@@ -110,7 +112,7 @@ if grep '^preferred' "$WORK/snap.txt" | grep -q 'whyfy-hotspot\|whyfy-other-ifac
 fi
 expect_line "$WORK/snap.txt" "current.result=0"
 expect_line "$WORK/snap.txt" "scan.result=1"
-expect_line "$WORK/snap.txt" "scan.count=8"
+expect_line "$WORK/snap.txt" "scan.count=9"
 expect_line "$WORK/snap.txt" "scan[0].ssid=whyfy-test-a"
 expect_line "$WORK/snap.txt" "scan[0].bssid=02:00:00:00:00:01"
 expect_line "$WORK/snap.txt" "scan[0].rssi=-40"
@@ -123,6 +125,7 @@ expect_line "$WORK/snap.txt" "scan[1].security=4"
 expect_line "$WORK/snap.txt" "scan[5].ssid=whyfy-hotspot"
 expect_line "$WORK/snap.txt" "scan[6].ssid=whyfy-test-bssid"
 expect_line "$WORK/snap.txt" "scan[7].ssid=whyfy-other-iface"
+expect_line "$WORK/snap.txt" "scan[8].ssid=whyfy-test-c"
 # Duplicate SSID stays as two AccessPoint records; hidden/redacted/non-UTF8 are gone.
 test "$(grep -c '^scan\[[0-9]*\]\.ssid=whyfy-test-a$' "$WORK/snap.txt")" -eq 2
 if grep -q '<redacted>' "$WORK/snap.txt"; then
@@ -282,5 +285,69 @@ elapsed=$(( $(date +%s%3N) - t0 ))
 echo "join.timeout_ms=$elapsed"
 test "$elapsed" -ge 3000
 echo 0 > "$WF_MOCK_ACTIVATE_DELAY_FILE"
+
+echo "-- join preempted by another connection stops at once and does not roll back"
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jtakeover_start.txt"
+cat "$WORK/jtakeover_start.txt"
+expect_line "$WORK/jtakeover_start.txt" "join.ssid.result=1"
+: > "$WF_MOCK_ACTIVATION_LOG"
+echo whyfy-test-b > "$WF_MOCK_HANG_FILE"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jtakeover.txt" &
+JOIN_PID=$!
+started=0
+for _ in $(seq 1 100); do
+    if grep -qxF "Profile Two" "$WF_MOCK_ACTIVATION_LOG"; then
+        started=1
+        break
+    fi
+    sleep 0.05
+done
+if [ "$started" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-b never started activating" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+echo "takeover.from=whyfy-test-a"
+echo "takeover.join=whyfy-test-b"
+echo "takeover.user=whyfy-test-c"
+python3 - "$DBUS_ADDR" <<'PY'
+import dbus
+import sys
+bus = dbus.bus.BusConnection(sys.argv[1])
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+nm.ActivateConnection(
+    dbus.ObjectPath("/org/freedesktop/NetworkManager/Settings/12"),
+    dbus.ObjectPath("/org/freedesktop/NetworkManager/Devices/0"),
+    dbus.ObjectPath("/"),
+    dbus_interface="org.freedesktop.NetworkManager",
+)
+PY
+taken_ms0=$(date +%s%3N)
+wait "$JOIN_PID"
+taken_ms=$(( $(date +%s%3N) - taken_ms0 ))
+cat "$WORK/jtakeover.txt"
+echo "takeover.join_ms=$taken_ms"
+expect_line "$WORK/jtakeover.txt" "join.ssid.result=-24"
+test "$taken_ms" -lt 5000
+# Profile One must not have been reactivated after the user's Profile Three.
+three_line=$(grep -n '^Profile Three$' "$WF_MOCK_ACTIVATION_LOG" | tail -1 | cut -d: -f1)
+if [ -n "$three_line" ] && tail -n +"$three_line" "$WF_MOCK_ACTIVATION_LOG" | grep -qxF 'Profile One'; then
+    echo "FAIL: rollback overrode the user's connection choice" >&2
+    cat "$WF_MOCK_ACTIVATION_LOG" >&2
+    exit 1
+fi
+rm -f "$WF_MOCK_HANG_FILE"
+current_c=0
+for _ in $(seq 1 50); do
+    "$PROBE_BIN" current > "$WORK/current_takeover.txt"
+    if grep -qxF 'current.ssid=whyfy-test-c' "$WORK/current_takeover.txt"; then
+        current_c=1
+        break
+    fi
+    sleep 0.1
+done
+cat "$WORK/current_takeover.txt"
+test "$current_c" -eq 1
+echo "takeover.kept=whyfy-test-c"
 
 echo "MOCKED NetworkManager D-Bus proof passed"

@@ -363,6 +363,11 @@ class MockState:
             ("/org/freedesktop/NetworkManager/AccessPoint/10", b"whyfy-other-iface",
              "02:00:00:00:00:0b", 60, 2412, 54000, 1, 0, 0x00000100),
         ]
+        if os.environ.get("WF_MOCK_THIRD"):
+            ap_specs.append(
+                ("/org/freedesktop/NetworkManager/AccessPoint/11", b"whyfy-test-c",
+                 "02:00:00:00:00:0c", 55, 2462, 54000, 1, 0, 0x00000100)
+            )
         self.manager = Manager(bus, self)
         self.device = Device(bus, self)
         self.active = ActiveConnection(bus)
@@ -401,6 +406,11 @@ class MockState:
             ("Profile Broken", "802-11-wireless", b"whyfy-test-broken", "wlan-mock0",
              "infrastructure", None, False, True),
         ]
+        if os.environ.get("WF_MOCK_THIRD"):
+            profiles.append(
+                ("Profile Three", "802-11-wireless", b"whyfy-test-c", "wlan-mock0",
+                 "infrastructure", None, False, False)
+            )
         for idx, (name, ctype, ssid, iface, mode, bssid, refuse, broken) in enumerate(profiles):
             path = "/org/freedesktop/NetworkManager/Settings/%d" % idx
             Connection(bus, path, name, ctype, ssid, iface=iface, mode=mode,
@@ -520,6 +530,16 @@ class MockState:
         self.active.props[(ACTIVE_IFACE, "State")] = u32(1)  # ACTIVATING
         self.device.props[(DEV_IFACE, "State")] = u32(50)  # CONFIG
         self.device.props[(DEV_IFACE, "ActiveConnection")] = obj(ACTIVE_PATH)
+
+        hang_file = os.environ.get("WF_MOCK_HANG_FILE", "")
+        if hang_file:
+            try:
+                with open(hang_file, encoding="utf-8") as f:
+                    hang_ssid = f.read().strip()
+            except OSError:
+                hang_ssid = ""
+            if ssid is not None and hang_ssid and ssid == hang_ssid.encode("utf-8"):
+                return obj(ACTIVE_PATH)
 
         if ssid == b"whyfy-test-fail":
             def fail():

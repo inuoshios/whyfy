@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Loading mac80211_hwsim..."
-          sudo modprobe mac80211_hwsim radios=3
+          sudo modprobe mac80211_hwsim radios=4
           echo "mac80211_hwsim loaded; running REAL simulated-radio proof"
           sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \

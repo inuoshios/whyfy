@@ -70,7 +70,9 @@
  * managed client-mode Wi-Fi adapter Whyfy reports and operates on. */
 #define WF_NM_DEVICE_STATE_UNMANAGED 10
 #define WF_NM_DEVICE_STATE_UNAVAILABLE 20
+#define WF_NM_DEVICE_STATE_DISCONNECTED 30
 #define WF_NM_DEVICE_STATE_ACTIVATED 100
+#define WF_NM_DEVICE_STATE_FAILED 120
 #define WF_NM_WIFI_MODE_UNKNOWN 0
 #define WF_NM_WIFI_MODE_ADHOC 1
 #define WF_NM_WIFI_MODE_INFRA 2
@@ -376,6 +378,39 @@ static inline int wf_error_is_permission(const char *name) {
            strstr(name, "NotAuthorized") != NULL ||
            strstr(name, "NotPrivileged") != NULL ||
            strstr(name, "AuthFailed") != NULL;
+}
+
+/* Rollback after a failed join may reactivate the previous saved connection
+ * only when the adapter is disconnected or failed, or its active connection is
+ * still one of Whyfy's own attempts. If the previous connection is already
+ * active there is nothing to restore, and if the user (or anything else)
+ * selected another connection Whyfy must leave it alone. */
+static inline int wf_rollback_allowed(uint32_t dev_state, int active_is_own,
+                                      int active_is_prev) {
+    if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
+        dev_state == WF_NM_DEVICE_STATE_FAILED) {
+        return 1;
+    }
+    if (active_is_prev) {
+        return 0;
+    }
+    return active_is_own ? 1 : 0;
+}
+
+/* True while a join is still pending and the adapter has moved to a
+ * connection that is neither Whyfy's attempt nor the connection that was
+ * active before the join started (for example the user picked a third
+ * network). */
+static inline int wf_join_takeover(uint32_t dev_state, int active_is_own,
+                                   int active_is_prev) {
+    if (active_is_own || active_is_prev) {
+        return 0;
+    }
+    if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
+        dev_state == WF_NM_DEVICE_STATE_FAILED) {
+        return 0;
+    }
+    return 1;
 }
 
 #endif /* WHYFY_LINUX_WIFI_LOGIC_H */

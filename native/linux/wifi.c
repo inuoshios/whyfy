@@ -74,7 +74,6 @@
 
 /* NetworkManager enums from nm-dbus-interface.h */
 #define WF_NM_DEVICE_TYPE_WIFI 2u
-#define WF_NM_DEVICE_STATE_FAILED 120u
 #define WF_NM_ACTIVE_STATE_ACTIVATING 1u
 #define WF_NM_ACTIVE_STATE_ACTIVATED 2u
 #define WF_NM_ACTIVE_STATE_DEACTIVATING 3u
@@ -1800,27 +1799,84 @@ static int wf_active_connection_info(sd_bus *bus, const char *dev_path,
     return 0;
 }
 
+typedef struct {
+    char *active_path;
+    char *conn_path;
+} WFDeviceActive;
+
+static void wf_device_active_free(WFDeviceActive *a) {
+    if (a == NULL) {
+        return;
+    }
+    free(a->active_path);
+    free(a->conn_path);
+    a->active_path = NULL;
+    a->conn_path = NULL;
+}
+
+static void wf_read_device_active(sd_bus *bus, const char *dev_path,
+                                  WFDeviceActive *out) {
+    memset(out, 0, sizeof(*out));
+    char *ap = wf_get_path_dup(bus, dev_path, WF_NM_IFACE_DEVICE, "ActiveConnection");
+    if (ap == NULL || strcmp(ap, "/") == 0) {
+        free(ap);
+        return;
+    }
+    out->active_path = ap;
+    char *cp = wf_get_path_dup(bus, ap, WF_NM_IFACE_ACTIVE, "Connection");
+    if (cp != NULL && strcmp(cp, "/") != 0) {
+        out->conn_path = cp;
+    } else {
+        free(cp);
+    }
+}
+
+static int wf_conn_path_matches(const char *path, const char *const *paths,
+                                size_t count) {
+    if (path == NULL || paths == NULL) {
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (paths[i] != NULL && strcmp(path, paths[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int wf_active_is_attempt(const WFDeviceActive *a, const char *attempt_active,
+                                const char *const *attempt_conns,
+                                size_t attempt_count) {
+    if (a->conn_path != NULL) {
+        return wf_conn_path_matches(a->conn_path, attempt_conns, attempt_count);
+    }
+    return a->active_path != NULL && attempt_active != NULL &&
+           strcmp(a->active_path, attempt_active) == 0;
+}
+
 static void wf_rollback_previous(sd_bus *bus, const char *dev_path,
-                                 const char *prev_conn_path) {
+                                 const char *prev_conn_path,
+                                 const char *attempt_active,
+                                 const char *const *attempt_conns,
+                                 size_t attempt_count) {
     if (bus == NULL || dev_path == NULL || prev_conn_path == NULL) {
         return;
     }
-    /* If the previous connection is still active, nothing was dropped. */
     uint32_t dstate_now = 0;
-    if (wf_get_uint32(bus, dev_path, WF_NM_IFACE_DEVICE, "State", &dstate_now) == 0 &&
-        dstate_now == WF_NM_DEVICE_STATE_ACTIVATED) {
-        char *ac = wf_get_path_dup(bus, dev_path, WF_NM_IFACE_DEVICE, "ActiveConnection");
-        if (ac != NULL && strcmp(ac, "/") != 0) {
-            char *cp = wf_get_path_dup(bus, ac, WF_NM_IFACE_ACTIVE, "Connection");
-            int same = cp != NULL && strcmp(cp, prev_conn_path) == 0;
-            free(cp);
-            free(ac);
-            if (same) {
-                return;
-            }
-        } else {
-            free(ac);
-        }
+    if (wf_get_uint32(bus, dev_path, WF_NM_IFACE_DEVICE, "State", &dstate_now) < 0) {
+        /* Cannot confirm the adapter is free or still on Whyfy's attempt;
+         * never risk overriding a connection the user picked. */
+        return;
+    }
+    WFDeviceActive act;
+    wf_read_device_active(bus, dev_path, &act);
+    int is_prev = act.conn_path != NULL && strcmp(act.conn_path, prev_conn_path) == 0;
+    int is_own = wf_active_is_attempt(&act, attempt_active, attempt_conns,
+                                      attempt_count);
+    int allowed = wf_rollback_allowed(dstate_now, is_own, is_prev);
+    wf_device_active_free(&act);
+    if (!allowed) {
+        return;
     }
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
@@ -2174,6 +2230,8 @@ static void wf_join_worker(WFJoinJob *job) {
     WFSavedConnList saved = {0};
     WFBssidList target_bssids = {0};
     size_t *candidates = NULL;
+    const char **attempt_conns = NULL;
+    size_t attempt_count = 0;
     char *active_path = NULL;
     char *prev_conn_path = NULL;
     uint8_t prev_ssid[WF_SSID_CAP];
@@ -2260,6 +2318,11 @@ static void wf_join_worker(WFJoinJob *job) {
         result = WF_LINUX_JOIN_ERR_INTERNAL;
         goto cleanup;
     }
+    attempt_conns = calloc(saved.count, sizeof(*attempt_conns));
+    if (attempt_conns == NULL) {
+        result = WF_LINUX_JOIN_ERR_INTERNAL;
+        goto cleanup;
+    }
     size_t candidate_count = 0;
     for (size_t i = 0; i < saved.count; i++) {
         const WFConnSettings *conn = &saved.items[i].conn;
@@ -2303,6 +2366,9 @@ static void wf_join_worker(WFJoinJob *job) {
     int stop_candidates = 0;
     for (size_t ci = 0; ci < candidate_count && !stop_candidates; ci++) {
         const char *conn_path = saved.items[candidates[ci]].path;
+        if (attempt_count < saved.count) {
+            attempt_conns[attempt_count++] = conn_path;
+        }
         free(active_path);
         active_path = NULL;
         activation_attempted = 1;
@@ -2393,24 +2459,43 @@ static void wf_join_worker(WFJoinJob *job) {
                 last_detail = dr;
                 break;
             }
+            WFDeviceActive dact;
+            wf_read_device_active(bus, dev->path, &dact);
+            int own_conn = dact.conn_path != NULL &&
+                           (strcmp(dact.conn_path, conn_path) == 0 ||
+                            wf_conn_path_matches(dact.conn_path, attempt_conns,
+                                                 attempt_count));
+            int prev_conn = dact.conn_path != NULL && prev_conn_path != NULL &&
+                            strcmp(dact.conn_path, prev_conn_path) == 0;
+            if (dact.conn_path != NULL &&
+                wf_join_takeover(dstate, own_conn, prev_conn)) {
+                /* Another connection (for example a network the user picked)
+                 * took over while this join was pending: stop at once and leave
+                 * it alone. Cleanup will also refuse to roll back. */
+                wf_device_active_free(&dact);
+                last_result = WF_JOIN_ERR_NOT_CONNECTED;
+                last_detail = 0;
+                stop_candidates = 1;
+                break;
+            }
             if (dstate == WF_NM_DEVICE_STATE_FAILED) {
                 uint32_t why = 0;
                 (void)wf_get_device_failure_reason(bus, dev->path, &why);
+                wf_device_active_free(&dact);
                 last_result = WF_JOIN_ERR_NOT_CONNECTED;
                 last_detail = (int32_t)why;
                 break;
             }
             if (astate == WF_NM_ACTIVE_STATE_DEACTIVATED) {
+                wf_device_active_free(&dact);
                 last_result = WF_JOIN_ERR_NOT_CONNECTED;
                 last_detail = 4;
                 break;
             }
             if (astate == WF_NM_ACTIVE_STATE_ACTIVATED &&
                 dstate == WF_NM_DEVICE_STATE_ACTIVATED) {
-                char *dac = wf_get_path_dup(bus, dev->path, WF_NM_IFACE_DEVICE,
-                                            "ActiveConnection");
-                int belongs = dac != NULL && strcmp(dac, active_path) == 0;
-                free(dac);
+                int belongs = dact.active_path != NULL &&
+                              strcmp(dact.active_path, active_path) == 0;
                 char *ap_path = wf_get_path_dup(bus, dev->path, WF_NM_IFACE_WIRELESS,
                                                 "ActiveAccessPoint");
                 int ssid_matches = 0;
@@ -2440,11 +2525,13 @@ static void wf_join_worker(WFJoinJob *job) {
                     }
                 }
                 if (belongs && (ssid_matches || active_matches)) {
+                    wf_device_active_free(&dact);
                     result = WF_JOIN_OK;
                     detail = 0;
                     goto cleanup;
                 }
             }
+            wf_device_active_free(&dact);
             if (wf_now_ms() >= deadline) {
                 last_result = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;
                 last_detail = 0;
@@ -2466,8 +2553,10 @@ cleanup:
     if (result != WF_JOIN_OK && activation_attempted && dev != NULL &&
         prev_conn_path != NULL && result != WF_JOIN_ERR_POWER_OFF &&
         result != WF_JOIN_ERR_NO_INTERFACE) {
-        wf_rollback_previous(bus, dev->path, prev_conn_path);
+        wf_rollback_previous(bus, dev->path, prev_conn_path, active_path,
+                             attempt_conns, attempt_count);
     }
+    free(attempt_conns);
     free(candidates);
     free(prev_conn_path);
     free(active_path);
