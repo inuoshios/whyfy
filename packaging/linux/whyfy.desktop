@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Whyfy
+GenericName=Wi-Fi switcher
+Comment=Switch to stronger saved Wi-Fi networks
+Exec=whyfy
+TryExec=whyfy
+Icon=whyfy
+Terminal=false
+Categories=Network;
+Keywords=wifi;wi-fi;network;switch;signal;
+StartupNotify=false
