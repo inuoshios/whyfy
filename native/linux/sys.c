@@ -156,7 +156,13 @@ void wf_log_append(const uint8_t *path, uint64_t path_len,
     time_t now = time(NULL);
     struct tm local;
     if (now != (time_t)-1 && localtime_r(&now, &local) != NULL) {
-        stamp_len = strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
+        /* Numeric fields keep the en_US_POSIX-style ASCII format in every locale. */
+        int n = snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d %02d:%02d:%02d",
+                         local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                         local.tm_hour, local.tm_min, local.tm_sec);
+        if (n > 0 && (size_t)n < sizeof(stamp)) {
+            stamp_len = (size_t)n;
+        }
     }
     if (stamp_len == 0) {
         static const char fallback[] = "1970-01-01 00:00:00";
