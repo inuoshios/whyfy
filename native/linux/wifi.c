@@ -3804,7 +3804,7 @@ static void wf_join_worker(WFJoinJob *job) {
             continue;
         }
         if (attempt_active_count < saved.count) {
-            char *copy = strdup(active);
+            char *copy = strdup(active_path);
             if (copy == NULL) {
                 last_result = WF_LINUX_JOIN_ERR_INTERNAL;
                 stop_candidates = 1;
