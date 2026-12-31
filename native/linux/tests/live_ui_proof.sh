@@ -547,22 +547,22 @@ declare -A RSS_LIMIT=(
     [no-adapter]=262144
 )
 declare -A SESSION_RATE=(
-    [connected]=0.25
-    [disconnected]=0.25
-    [wifi-off]=0.25
-    [no-adapter]=0.25
+    [connected]=0.5
+    [disconnected]=0.5
+    [wifi-off]=0.5
+    [no-adapter]=0.5
 )
 declare -A SYSTEM_RATE=(
+    [connected]=10.0
+    [disconnected]=10.0
+    [wifi-off]=10.0
+    [no-adapter]=10.0
+)
+declare -A NM_RATE=(
     [connected]=5.0
     [disconnected]=5.0
     [wifi-off]=5.0
     [no-adapter]=5.0
-)
-declare -A NM_RATE=(
-    [connected]=0.6
-    [disconnected]=0.6
-    [wifi-off]=0.6
-    [no-adapter]=0.4
 )
 
 measure_idle() {
