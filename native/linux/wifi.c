@@ -1169,6 +1169,31 @@ static int wf_request_scan_device(sd_bus *bus, const char *dev_path, sd_bus_erro
     return r;
 }
 
+static int wf_device_has_aps(sd_bus *bus, const char *dev_path) {
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_call_method(bus, WF_NM_SERVICE, dev_path, WF_NM_IFACE_WIRELESS,
+                               "GetAccessPoints", &err, &reply, "");
+    sd_bus_error_free(&err);
+    if (r < 0) {
+        if (reply != NULL) {
+            sd_bus_message_unref(reply);
+        }
+        return 0;
+    }
+    int has = 0;
+    r = sd_bus_message_enter_container(reply, 'a', "o");
+    if (r > 0) {
+        const char *ap_path = NULL;
+        if (sd_bus_message_read(reply, "o", &ap_path) > 0) {
+            has = 1;
+        }
+        (void)sd_bus_message_exit_container(reply);
+    }
+    sd_bus_message_unref(reply);
+    return has;
+}
+
 static void wf_scan_worker(WFScanJob *job) {
     int32_t result = WF_SCAN_ERR_SCAN_FAILED;
     sd_bus *bus = wf_bus_open(WF_NM_WORKER_TIMEOUT_US);
@@ -1208,7 +1233,8 @@ static void wf_scan_worker(WFScanJob *job) {
     if (!scanning && before_ok && before >= 0) {
         int64_t boot_now = 0;
         if (wf_boottime_ms64(&boot_now) == 0 && boot_now >= before &&
-            boot_now - before <= (int64_t)WF_SCAN_FRESH_MS) {
+            boot_now - before <= (int64_t)WF_SCAN_FRESH_MS &&
+            wf_device_has_aps(bus, dev->path)) {
             fresh_before = 1;
         }
     }

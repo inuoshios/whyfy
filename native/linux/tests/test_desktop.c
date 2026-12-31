@@ -158,7 +158,7 @@ int main(void) {
     GDesktopAppInfo *info = g_desktop_app_info_new_from_filename(desktop);
     CHECK(info != NULL);
     if (info != NULL) {
-        const char *cmdline = g_desktop_app_info_get_commandline(info);
+        const char *cmdline = g_app_info_get_commandline(G_APP_INFO(info));
         CHECK(cmdline != NULL);
         gchar **argv = NULL;
         gint argc = 0;
