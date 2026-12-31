@@ -131,6 +131,12 @@ static void test_log_append(const char *root) {
     const char *line2 = "connected to caf\xc3\xa9 \xe2\x98\x95";
     wf_log_append((const uint8_t *)path, strlen(path), (const uint8_t *)line1, strlen(line1));
     wf_log_append((const uint8_t *)path, strlen(path), (const uint8_t *)line2, strlen(line2));
+    const uint8_t evil[] = {
+        'o', 'k', '\n', 'F', 'A', 'K', 'E', '\r', '\t', 0x1b, '[', '3', '1', 'm',
+        'r', 'e', 'd', 0x1b, '[', '0', 'm', 0xc2, 0x9b, 'C', '1', 0xe2, 0x80, 0xa8,
+        0xff
+    };
+    wf_log_append((const uint8_t *)path, strlen(path), evil, sizeof(evil));
 
     size_t len = 0;
     char *content = read_file(path, &len);
@@ -145,8 +151,22 @@ static void test_log_append(const char *root) {
             CHECK(memcmp(nl - strlen(line1), line1, strlen(line1)) == 0);
             const char *second = nl + 1;
             CHECK(strstr(second, line2) != NULL);
-            CHECK(second[strlen(second) - 1u] == '\n');
         }
+        size_t newlines = 0;
+        for (size_t i = 0; i < len; i++) {
+            if (content[i] == '\n') {
+                newlines++;
+            }
+        }
+        CHECK(newlines == 3u);
+        CHECK(strstr(content, "\nFAKE") == NULL);
+        CHECK(memchr(content, 0x1bu, len) == NULL);
+        CHECK(memchr(content, '\r', len) == NULL);
+        const char *c1 = memmem(content, len, "\xc2\x9b", 2u);
+        CHECK(c1 == NULL);
+        const char *ls = memmem(content, len, "\xe2\x80\xa8", 3u);
+        CHECK(ls == NULL);
+        CHECK(strstr(content, "ok FAKE") != NULL);
         free(content);
     }
 

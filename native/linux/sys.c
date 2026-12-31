@@ -131,6 +131,89 @@ static int wf_write_all(int fd, const void *buf, size_t len) {
 /* Logs                                                                       */
 /* ------------------------------------------------------------------------- */
 
+/* Replace C0/DEL/C1 controls, line/paragraph separators and invalid UTF-8 so
+ * a log line can never inject a new line or a terminal escape sequence. */
+static size_t wf_sanitize_log_line(const uint8_t *line, size_t len, uint8_t *out) {
+    size_t in = 0;
+    size_t pos = 0;
+    while (in < len) {
+        uint8_t c = line[in];
+        if (c < 0x80u) {
+            if (c < 0x20u || c == 0x7Fu) {
+                out[pos++] = (uint8_t)' ';
+            } else {
+                out[pos++] = c;
+            }
+            in++;
+            continue;
+        }
+        uint32_t cp = 0;
+        size_t n = 0;
+        if (c >= 0xC2u && c <= 0xDFu && in + 1u < len &&
+            (line[in + 1u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x1Fu) << 6) | (uint32_t)(line[in + 1u] & 0x3Fu);
+            n = 2u;
+        } else if (c == 0xE0u && in + 2u < len && line[in + 1u] >= 0xA0u &&
+                   line[in + 1u] <= 0xBFu && (line[in + 2u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x0Fu) << 12) |
+                 ((uint32_t)(line[in + 1u] & 0x3Fu) << 6) |
+                 (uint32_t)(line[in + 2u] & 0x3Fu);
+            n = 3u;
+        } else if (((c >= 0xE1u && c <= 0xECu) || (c >= 0xEEu && c <= 0xEFu)) &&
+                   in + 2u < len && (line[in + 1u] & 0xC0u) == 0x80u &&
+                   (line[in + 2u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x0Fu) << 12) |
+                 ((uint32_t)(line[in + 1u] & 0x3Fu) << 6) |
+                 (uint32_t)(line[in + 2u] & 0x3Fu);
+            n = 3u;
+        } else if (c == 0xEDu && in + 2u < len && line[in + 1u] >= 0x80u &&
+                   line[in + 1u] <= 0x9Fu && (line[in + 2u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x0Fu) << 12) |
+                 ((uint32_t)(line[in + 1u] & 0x3Fu) << 6) |
+                 (uint32_t)(line[in + 2u] & 0x3Fu);
+            n = 3u;
+        } else if (c == 0xF0u && in + 3u < len && line[in + 1u] >= 0x90u &&
+                   line[in + 1u] <= 0xBFu && (line[in + 2u] & 0xC0u) == 0x80u &&
+                   (line[in + 3u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x07u) << 18) |
+                 ((uint32_t)(line[in + 1u] & 0x3Fu) << 12) |
+                 ((uint32_t)(line[in + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)(line[in + 3u] & 0x3Fu);
+            n = 4u;
+        } else if ((c >= 0xF1u && c <= 0xF3u) && in + 3u < len &&
+                   (line[in + 1u] & 0xC0u) == 0x80u &&
+                   (line[in + 2u] & 0xC0u) == 0x80u &&
+                   (line[in + 3u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x07u) << 18) |
+                 ((uint32_t)(line[in + 1u] & 0x3Fu) << 12) |
+                 ((uint32_t)(line[in + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)(line[in + 3u] & 0x3Fu);
+            n = 4u;
+        } else if (c == 0xF4u && in + 3u < len && line[in + 1u] >= 0x80u &&
+                   line[in + 1u] <= 0x8Fu && (line[in + 2u] & 0xC0u) == 0x80u &&
+                   (line[in + 3u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x07u) << 18) |
+                 ((uint32_t)(line[in + 1u] & 0x3Fu) << 12) |
+                 ((uint32_t)(line[in + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)(line[in + 3u] & 0x3Fu);
+            n = 4u;
+        }
+        if (n == 0) {
+            out[pos++] = (uint8_t)'?';
+            in++;
+            continue;
+        }
+        if (cp <= 0x9Fu || cp == 0x2028u || cp == 0x2029u) {
+            out[pos++] = (uint8_t)' ';
+        } else {
+            memcpy(out + pos, line + in, n);
+            pos += n;
+        }
+        in += n;
+    }
+    return pos;
+}
+
 void wf_log_append(const uint8_t *path, uint64_t path_len,
                    const uint8_t *line, uint64_t line_len) {
     char *file_path = wf_slice_to_cstr(path, path_len);
@@ -141,13 +224,25 @@ void wf_log_append(const uint8_t *path, uint64_t path_len,
         free(file_path);
         return;
     }
+    uint8_t *clean = NULL;
+    size_t clean_len = 0;
+    if (line_len > 0) {
+        clean = malloc((size_t)line_len);
+        if (clean == NULL) {
+            free(file_path);
+            return;
+        }
+        clean_len = wf_sanitize_log_line(line, (size_t)line_len, clean);
+    }
     if (wf_mkdir_parents(file_path, 0755) != 0) {
+        free(clean);
         free(file_path);
         return;
     }
     int fd = open(file_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     free(file_path);
     if (fd < 0) {
+        free(clean);
         return;
     }
 
@@ -170,25 +265,26 @@ void wf_log_append(const uint8_t *path, uint64_t path_len,
         stamp_len = sizeof(fallback) - 1u;
     }
 
-    size_t total = stamp_len + 1u + (size_t)line_len + 1u;
+    size_t total = stamp_len + 1u + clean_len + 1u;
     char *entry = malloc(total);
     if (entry != NULL) {
         memcpy(entry, stamp, stamp_len);
         entry[stamp_len] = ' ';
-        if (line_len > 0) {
-            memcpy(entry + stamp_len + 1u, line, (size_t)line_len);
+        if (clean_len > 0) {
+            memcpy(entry + stamp_len + 1u, clean, clean_len);
         }
-        entry[stamp_len + 1u + (size_t)line_len] = '\n';
+        entry[stamp_len + 1u + clean_len] = '\n';
         (void)wf_write_all(fd, entry, total);
         free(entry);
     } else {
         (void)wf_write_all(fd, stamp, stamp_len);
         (void)wf_write_all(fd, " ", 1u);
-        if (line_len > 0) {
-            (void)wf_write_all(fd, line, (size_t)line_len);
+        if (clean_len > 0) {
+            (void)wf_write_all(fd, clean, clean_len);
         }
         (void)wf_write_all(fd, "\n", 1u);
     }
+    free(clean);
     (void)close(fd);
 }
 
