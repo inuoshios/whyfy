@@ -162,6 +162,7 @@ typedef struct {
 
     GUID last_scan_guid;
     GUID last_bss_guid;
+    GUID last_current_guid;
     GUID last_connect_guid;
     WCHAR last_connect_profile[256];
     DWORD last_connect_mode;
@@ -231,17 +232,22 @@ static void fake_add_iface(int index, WLAN_INTERFACE_STATE state, int radio,
     }
 }
 
-static void fake_add_profile(int iface_index, const wchar_t *name, const wchar_t *xml,
-                             DWORD error) {
+static void fake_add_profile_guid(GUID iface, const wchar_t *name, const wchar_t *xml,
+                                  DWORD error) {
     if (fake.profile_count >= FAKE_MAX_PROFILES) {
         return;
     }
     FakeProfile *p = &fake.profiles[fake.profile_count++];
     memset(p, 0, sizeof(*p));
-    p->iface = guid_for(iface_index + 1);
+    p->iface = iface;
     copy_wstr(p->name, 256, name);
     copy_wstr(p->xml, FAKE_XML_CHARS, xml);
     p->error = error;
+}
+
+static void fake_add_profile(int iface_index, const wchar_t *name, const wchar_t *xml,
+                             DWORD error) {
+    fake_add_profile_guid(guid_for(iface_index + 1), name, xml, error);
 }
 
 static FakeBss *fake_add_bss(const uint8_t *ssid, size_t ssid_len, LONG rssi,
@@ -418,6 +424,7 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
         return ERROR_SUCCESS;
     }
     if (opcode == wlan_intf_opcode_current_connection) {
+        fake.last_current_guid = *guid;
         if (fake.conn_access_denied) {
             *data = NULL;
             return ERROR_ACCESS_DENIED;
@@ -1784,6 +1791,80 @@ static void test_duplicates_and_stress(void) {
     }
 }
 
+static void test_adapter_selection_unified_and_sticky(void) {
+    const uint8_t target[] = "SelectionNet";
+    uint8_t iface[WF_IFACE_CAP];
+    uint8_t ssid[WF_SSID_CAP], bssid[WF_BSSID_CAP];
+    uint64_t sl = 0, bl = 0;
+    int32_t rssi = 0, phy = 0, sec = 0;
+    wchar_t xml[FAKE_XML_CHARS];
+
+    /* Connected adapter B wins consistently in iface/current/scan/join. */
+    reset_all();
+    wf_wifi_test_set_timeouts(500, 1500, 10, 5000);
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Adapter A");
+    fake_add_iface(1, wlan_interface_state_connected, 1, L"Adapter B");
+    setup_connected_attrs();
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 9);
+    CHECK(memcmp(iface, "Adapter B", 9) == 0);
+    fake.last_current_guid = guid_for(99);
+    CHECK_I(wf_wifi_current(ssid, sizeof(ssid), &sl, bssid, sizeof(bssid), &bl, &rssi, &phy,
+                            &sec, 1),
+            1);
+    CHECK(IsEqualGUID(&fake.last_current_guid, &fake.ifaces[1].guid));
+    fake.scan_mode = FAKE_SCAN_COMPLETE;
+    fake_add_bss_s("SomeNet", -50, dot11_phy_type_ht, 0);
+    uint64_t h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_DONE);
+    CHECK(IsEqualGUID(&fake.last_scan_guid, &fake.ifaces[1].guid));
+    wf_scan_release(h);
+    fake_add_bss(target, sizeof(target) - 1, -50, dot11_phy_type_ht, 0);
+    make_profile_xml_hex(xml, FAKE_XML_CHARS, target, sizeof(target) - 1, 0);
+    fake_add_profile_guid(fake.ifaces[1].guid, L"B Profile", xml, ERROR_SUCCESS);
+    fake.connect_mode = FAKE_CONNECT_OK;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    CHECK(IsEqualGUID(&fake.last_connect_guid, &fake.ifaces[1].guid));
+    wf_join_release(h);
+
+    /* Without a connected adapter the first choice is kept while usable,
+       even when adapter enumeration order changes. */
+    reset_all();
+    wf_wifi_test_set_timeouts(500, 1500, 10, 5000);
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Adapter A");
+    fake_add_iface(1, wlan_interface_state_disconnected, 1, L"Adapter B");
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 9);
+    CHECK(memcmp(iface, "Adapter A", 9) == 0);
+    GUID guid_a = fake.ifaces[0].guid;
+    FakeIface tmp = fake.ifaces[0];
+    fake.ifaces[0] = fake.ifaces[1];
+    fake.ifaces[1] = tmp;
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 9);
+    CHECK(memcmp(iface, "Adapter A", 9) == 0);
+    fake_add_bss(target, sizeof(target) - 1, -50, dot11_phy_type_ht, 0);
+    fake.scan_mode = FAKE_SCAN_COMPLETE;
+    h = wf_scan_start();
+    CHECK(h != 0);
+    CHECK_I(wait_scan(h, 2000), WF_SCAN_DONE);
+    CHECK(IsEqualGUID(&fake.last_scan_guid, &guid_a));
+    wf_scan_release(h);
+    make_profile_xml_hex(xml, FAKE_XML_CHARS, target, sizeof(target) - 1, 0);
+    fake_add_profile_guid(guid_a, L"A Profile", xml, ERROR_SUCCESS);
+    fake.connect_mode = FAKE_CONNECT_OK;
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    CHECK(IsEqualGUID(&fake.last_connect_guid, &guid_a));
+    wf_join_release(h);
+
+    /* A newly connected adapter beats the sticky choice. */
+    fake.ifaces[0].state = wlan_interface_state_connected;
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 9);
+    CHECK(memcmp(iface, "Adapter B", 9) == 0);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Real Windows tests (registry, mutex, logs, real WLAN API on the runner)     */
 /* ------------------------------------------------------------------------- */
@@ -2164,6 +2245,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_join_profile_matching_success);
     RUN_TEST(test_join_failures_and_limits);
     RUN_TEST(test_duplicates_and_stress);
+    RUN_TEST(test_adapter_selection_unified_and_sticky);
 
     /* Real Windows functions: keep these last. */
     RUN_TEST(test_real_process_and_mutex);

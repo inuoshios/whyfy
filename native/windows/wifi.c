@@ -60,7 +60,7 @@
 #define WF_SCAN_TIMEOUT_MS 5000u
 #define WF_JOIN_TIMEOUT_MS 10000u
 #define WF_JOIN_POLL_MS 200u
-#define WF_LOCATION_RECHECK_MS 1000u
+#define WF_LOCATION_RECHECK_MS 5000u
 
 /* ------------------------------------------------------------------------- */
 /* Function table and test hooks                                              */
@@ -919,9 +919,25 @@ static int query_radio_state(const WfWlanOps *ops, HANDLE handle, const GUID *gu
     return -1;
 }
 
+/* One adapter-selection rule shared by iface/current/scan/join. The chosen
+ * GUID is remembered and kept while that adapter is still present and usable,
+ * but a connected adapter always wins. */
+static SRWLOCK g_iface_lock = SRWLOCK_INIT;
+static int g_iface_selected_valid = 0;
+static GUID g_iface_selected = {0};
+
+static void clear_selected_iface(void) {
+    AcquireSRWLockExclusive(&g_iface_lock);
+    g_iface_selected_valid = 0;
+    memset(&g_iface_selected, 0, sizeof(g_iface_selected));
+    ReleaseSRWLockExclusive(&g_iface_lock);
+}
+
 /*
- * Select the best interface from an interface list.
- * Returns 0 ok, -1 no interface, -2 all radios off, -3 out of memory.
+ * Select from an enumerated interface list.
+ * Returns 0 ok (chosen is usable), -1 no interface, -2 every radio is off
+ * (chosen still holds one interface). Prefers a connected adapter, then the
+ * previously selected adapter while it remains usable.
  */
 static int select_from_list(const WfWlanOps *ops, HANDLE handle,
                             WLAN_INTERFACE_INFO_LIST *list, IfaceInfo *out,
@@ -929,34 +945,66 @@ static int select_from_list(const WfWlanOps *ops, HANDLE handle,
     if (list == NULL || list->dwNumberOfItems == 0) {
         return -1;
     }
-    int best_score = -1;
-    DWORD best_idx = 0;
-    int best_radio = -1;
+    GUID cached;
+    int have_cached = 0;
+    AcquireSRWLockShared(&g_iface_lock);
+    if (g_iface_selected_valid) {
+        cached = g_iface_selected;
+        have_cached = 1;
+    }
+    ReleaseSRWLockShared(&g_iface_lock);
+
+    int have_non_off = 0, have_off = 0;
+    int best_non_off_score = -1, best_off_score = -1;
+    DWORD best_non_off_idx = 0, best_off_idx = 0;
+    int best_radio = 1;
     for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
         const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
         int radio = query_radio_state(ops, handle, &ii->InterfaceGuid);
         int score = state_rank(ii->isState);
-        if (radio == 1) {
-            score += 200;
-        } else if (radio == 0) {
-            score += 0;
+        if (radio != 0) {
+            if (radio == 1) {
+                score += 20;
+            } else {
+                score += 10;
+            }
+            if (have_cached && IsEqualGUID(&ii->InterfaceGuid, &cached) &&
+                ii->isState != wlan_interface_state_not_ready) {
+                score += 50;
+            }
+            if (!have_non_off || score > best_non_off_score) {
+                have_non_off = 1;
+                best_non_off_score = score;
+                best_non_off_idx = i;
+                best_radio = radio;
+            }
         } else {
-            score += 100;
-        }
-        if (score > best_score) {
-            best_score = score;
-            best_idx = i;
-            best_radio = radio;
+            if (!have_off || score > best_off_score) {
+                have_off = 1;
+                best_off_score = score;
+                best_off_idx = i;
+            }
         }
     }
-    copy_iface_info(out, &list->InterfaceInfo[best_idx]);
-    if (radio_out != NULL) {
-        *radio_out = best_radio;
+    if (have_non_off) {
+        copy_iface_info(out, &list->InterfaceInfo[best_non_off_idx]);
+        if (radio_out != NULL) {
+            *radio_out = best_radio;
+        }
+        AcquireSRWLockExclusive(&g_iface_lock);
+        g_iface_selected = out->guid;
+        g_iface_selected_valid = 1;
+        ReleaseSRWLockExclusive(&g_iface_lock);
+        return 0;
     }
-    if (best_radio == 0) {
+    if (have_off) {
+        copy_iface_info(out, &list->InterfaceInfo[best_off_idx]);
+        if (radio_out != NULL) {
+            *radio_out = 0;
+        }
         return -2;
     }
-    return 0;
+    return -1;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1021,40 +1069,36 @@ int32_t wf_wifi_iface(uint8_t *out, uint64_t cap) {
         ops->close_handle(handle, NULL);
         return -1;
     }
-    int best_rank = -1;
-    DWORD best_idx = 0;
-    for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
-        int rank = state_rank(list->InterfaceInfo[i].isState);
-        if (rank > best_rank) {
-            best_rank = rank;
-            best_idx = i;
-        }
+    IfaceInfo chosen;
+    memset(&chosen, 0, sizeof(chosen));
+    int radio = -1;
+    int sel = select_from_list(ops, handle, list, &chosen, &radio);
+    ops->free_memory(list);
+    if (sel == -1) {
+        ops->close_handle(handle, NULL);
+        return -1;
     }
-    const WCHAR *desc = list->InterfaceInfo[best_idx].strInterfaceDescription;
+    const WCHAR *desc = chosen.description;
     size_t wlen = 0;
     while (wlen < 256u && desc[wlen] != L'\0') {
         ++wlen;
     }
     if (wlen == 0) {
-        ops->free_memory(list);
         ops->close_handle(handle, NULL);
         return -1;
     }
     int needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, desc, (int)wlen,
                                      NULL, 0, NULL, NULL);
     if (needed <= 0) {
-        ops->free_memory(list);
         ops->close_handle(handle, NULL);
         return -1;
     }
     if ((uint64_t)needed > cap || out == NULL) {
-        ops->free_memory(list);
         ops->close_handle(handle, NULL);
         return -2;
     }
     int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, desc, (int)wlen,
                                       (char *)out, needed, NULL, NULL);
-    ops->free_memory(list);
     ops->close_handle(handle, NULL);
     if (written != needed) {
         return -1;
@@ -1137,49 +1181,52 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
         ops->close_handle(handle, NULL);
         return -1;
     }
+    IfaceInfo chosen;
+    memset(&chosen, 0, sizeof(chosen));
+    int radio = -1;
+    int sel = select_from_list(ops, handle, list, &chosen, &radio);
+    ops->free_memory(list);
+    if (sel == -1) {
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    if (sel == -2) {
+        ops->close_handle(handle, NULL);
+        return 0;
+    }
+    if (chosen.state != wlan_interface_state_connected) {
+        ops->close_handle(handle, NULL);
+        return 0;
+    }
+    CurrentQuery cq;
+    query_current_connection(ops, handle, &chosen.guid, &cq);
+    if (cq.access_denied) {
+        location_mark_denied();
+        ops->close_handle(handle, NULL);
+        return 0;
+    }
+    if (cq.no_interface) {
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    if (!cq.connected) {
+        ops->close_handle(handle, NULL);
+        return 0;
+    }
+    const DOT11_SSID *dot11 = &cq.attrs.wlanAssociationAttributes.dot11Ssid;
+    uint32_t len = dot11->uSSIDLength;
     int32_t result = 0;
-    int access_denied = 0;
-    int no_interface = 0;
-    for (DWORD i = 0; i < list->dwNumberOfItems && result == 0 && !access_denied; ++i) {
-        const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
-        if (ii->isState != wlan_interface_state_connected) {
-            continue;
-        }
-        CurrentQuery cq;
-        query_current_connection(ops, handle, &ii->InterfaceGuid, &cq);
-        if (cq.access_denied) {
-            access_denied = 1;
-            continue;
-        }
-        if (cq.no_interface) {
-            no_interface = 1;
-            continue;
-        }
-        if (!cq.connected) {
-            continue;
-        }
-        const DOT11_SSID *dot11 = &cq.attrs.wlanAssociationAttributes.dot11Ssid;
-        uint32_t len = dot11->uSSIDLength;
-        if (len == 0) {
-            result = 0;
-            continue;
-        }
-        if (len > 32u || len >= WF_SSID_CAP) {
-            result = -2;
-            continue;
-        }
-        if (len == 10 && memcmp(dot11->ucSSID, "<redacted>", 10) == 0) {
-            result = 0;
-            continue;
-        }
-        if (!is_utf8(dot11->ucSSID, len)) {
-            result = -2;
-            continue;
-        }
-        if ((uint64_t)len > ssid_cap || ssid == NULL) {
-            result = -2;
-            continue;
-        }
+    if (len == 0) {
+        result = 0;
+    } else if (len > 32u || len >= WF_SSID_CAP) {
+        result = -2;
+    } else if (len == 10 && memcmp(dot11->ucSSID, "<redacted>", 10) == 0) {
+        result = 0;
+    } else if (!is_utf8(dot11->ucSSID, len)) {
+        result = -2;
+    } else if ((uint64_t)len > ssid_cap || ssid == NULL) {
+        result = -2;
+    } else {
         memcpy(ssid, dot11->ucSSID, len);
         if (ssid_len != NULL) {
             *ssid_len = (uint64_t)len;
@@ -1188,8 +1235,8 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
         int32_t live = 0;
         DWORD rsize = 0;
         PVOID rdata = NULL;
-        DWORD rr = ops->query_interface(handle, &ii->InterfaceGuid, wlan_intf_opcode_rssi,
-                                        NULL, &rsize, &rdata, NULL);
+        DWORD rr = ops->query_interface(handle, &chosen.guid, wlan_intf_opcode_rssi, NULL,
+                                        &rsize, &rdata, NULL);
         if (rr == ERROR_SUCCESS && rdata != NULL && rsize >= sizeof(LONG)) {
             live = (int32_t)(*(const LONG *)rdata);
         }
@@ -1223,16 +1270,8 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
             }
         }
         result = 1;
-    }
-    if (access_denied) {
-        location_mark_denied();
-        result = 0;
-    } else if (result == 1) {
         location_note_allowed();
-    } else if (no_interface) {
-        result = -1;
     }
-    ops->free_memory(list);
     ops->close_handle(handle, NULL);
     return result;
 }
@@ -2355,4 +2394,5 @@ void wf_wifi_test_reset_state(void) {
     AcquireSRWLockExclusive(&g_pref_lock);
     clear_preferred_locked();
     ReleaseSRWLockExclusive(&g_pref_lock);
+    clear_selected_iface();
 }
