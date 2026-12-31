@@ -546,7 +546,13 @@ delta_cpu=$((cpu_after - cpu_before))
 cpu_pct="$(awk -v d="$delta_cpu" -v c="$clk_tck" -v t="$elapsed" 'BEGIN { printf "%.3f", 100.0 * d / c / t }')"
 session_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-session-dbus.log" || true)"
 system_msgs="$(grep -cE '^(method call|method return|signal|error) ' "$OUT/idle-system-dbus.log" || true)"
+# While connected with Auto switch on, the 5 s auto scan is active work: each
+# scan asks NetworkManager for every AP's 8 properties, so count RequestScan
+# and AccessPoint property calls separately from the remaining traffic.
 nm_calls="$(grep -E '^method call ' "$OUT/idle-system-dbus.log" | grep -c 'destination=org.freedesktop.NetworkManager' || true)"
+nm_request_scan="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*member=RequestScan$' "$OUT/idle-system-dbus.log" | wc -l | tr -d ' ')"
+nm_ap_props="$(grep -E '^method call .*destination=org\.freedesktop\.NetworkManager.*path=/org/freedesktop/NetworkManager/AccessPoint/.*member=(Get|GetAll)$' "$OUT/idle-system-dbus.log" | wc -l | tr -d ' ')"
+nm_other=$((nm_calls - nm_request_scan - nm_ap_props))
 {
     echo "idle.seconds=${elapsed}"
     echo "idle.popover_visible=0"
@@ -558,6 +564,9 @@ nm_calls="$(grep -E '^method call ' "$OUT/idle-system-dbus.log" | grep -c 'desti
     echo "idle.session_bus_messages=${session_msgs}"
     echo "idle.system_bus_messages=${system_msgs}"
     echo "idle.system_nm_method_calls=${nm_calls}"
+    echo "idle.system_nm_request_scan_calls=${nm_request_scan}"
+    echo "idle.system_nm_access_point_property_calls=${nm_ap_props}"
+    echo "idle.system_nm_other_calls=${nm_other}"
 } | tee "$OUT/idle-metrics.txt"
 wait_status "ssid: whyfy-test-a" 5
 
