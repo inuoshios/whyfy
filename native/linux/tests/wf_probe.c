@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
 
 static void sleep_ms(long ms) {
     struct timespec ts;
@@ -274,6 +276,72 @@ static void scan_watch(void) {
     }
 }
 
+static void idle_check(int seconds) {
+    if (seconds <= 0) {
+        seconds = 10;
+    }
+    wf_location_init();
+    wf_location_request();
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint64_t slen = 0, blen = 0;
+    int32_t rssi = 0, phy = 0, security = 0;
+    int32_t rc = -1;
+    for (int i = 0; i < 3000; i++) {
+        rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                             bssid, sizeof(bssid), &blen,
+                             &rssi, &phy, &security, 0);
+        if (rc == 1 || rc == 0) {
+            break;
+        }
+        sleep_ms(10);
+    }
+    char start_ssid[WF_SSID_CAP + 1];
+    size_t copy = (rc == 1 && slen <= sizeof(start_ssid) - 1u) ? (size_t)slen : 0u;
+    if (copy > 0) {
+        memcpy(start_ssid, ssid, copy);
+    }
+    start_ssid[copy] = '\0';
+
+    struct rusage r0;
+    struct rusage r1;
+    (void)getrusage(RUSAGE_SELF, &r0);
+    uint64_t t0 = mono_us();
+    uint64_t target = (uint64_t)seconds * 1000000u;
+    uint64_t elapsed = 0;
+    int ticks = 0;
+    int32_t last_rc = rc;
+    int32_t last_power = 0;
+    for (;;) {
+        sleep_ms(100);
+        elapsed = mono_us() - t0;
+        ticks++;
+        if (ticks % 10 == 0) {
+            /* Mimic the app's once-a-second cached reads from the main loop. */
+            last_power = wf_wifi_power();
+            last_rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                                      bssid, sizeof(bssid), &blen,
+                                      &rssi, &phy, &security, 0);
+        }
+        if (elapsed >= target) {
+            break;
+        }
+    }
+    (void)getrusage(RUSAGE_SELF, &r1);
+    unsigned long long cpu_ms =
+        (unsigned long long)((r1.ru_utime.tv_sec - r0.ru_utime.tv_sec) * 1000 +
+                             (r1.ru_utime.tv_usec - r0.ru_utime.tv_usec) / 1000 +
+                             (r1.ru_stime.tv_sec - r0.ru_stime.tv_sec) * 1000 +
+                             (r1.ru_stime.tv_usec - r0.ru_stime.tv_usec) / 1000);
+    printf("idle.seconds=%d\n", seconds);
+    printf("idle.elapsed_ms=%llu\n", (unsigned long long)(elapsed / 1000u));
+    printf("idle.cpu_ms=%llu\n", cpu_ms);
+    printf("idle.start_rc=%d\n", (int)rc);
+    printf("idle.start_ssid=%s\n", start_ssid);
+    printf("idle.last_rc=%d\n", (int)last_rc);
+    printf("idle.last_power=%d\n", (int)last_power);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: wf_probe snapshot|scan|current|preferred|power|join <ssid>|join-invalid\n");
@@ -316,6 +384,9 @@ int main(int argc, char **argv) {
             return 2;
         }
         latency_check(argv[2]);
+    } else if (strcmp(argv[1], "idle") == 0) {
+        int seconds = argc >= 3 ? atoi(argv[2]) : 10;
+        idle_check(seconds);
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;

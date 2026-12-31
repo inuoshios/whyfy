@@ -32,6 +32,27 @@ SETTINGS_IFACE = "org.freedesktop.NetworkManager.Settings"
 CONN_IFACE = "org.freedesktop.NetworkManager.Settings.Connection"
 PROPS_IFACE = "org.freedesktop.DBus.Properties"
 
+STATS_PATH = os.environ.get("WF_MOCK_STATS_FILE", "")
+STATS = {"calls": 0, "saved_calls": 0, "props_calls": 0}
+
+
+def count_call(saved=False, props=False):
+    STATS["calls"] += 1
+    if saved:
+        STATS["saved_calls"] += 1
+    if props:
+        STATS["props_calls"] += 1
+
+
+def write_stats():
+    if STATS_PATH:
+        tmp = STATS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("calls=%d\nsaved_calls=%d\nprops_calls=%d\n"
+                    % (STATS["calls"], STATS["saved_calls"], STATS["props_calls"]))
+        os.replace(tmp, STATS_PATH)
+    return True
+
 
 def s(value):
     return dbus.String(value)
@@ -95,11 +116,13 @@ class PropsObject(dbus.service.Object):
 
     @dbus.service.method(PROPS_IFACE, in_signature="ss", out_signature="v")
     def Get(self, interface, prop):
+        count_call(props=True)
         mock_delay()
         return self.get_prop(interface, prop)
 
     @dbus.service.method(PROPS_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface):
+        count_call(props=True)
         mock_delay()
         out = {}
         for key, value in self.props.items():
@@ -149,11 +172,13 @@ class Manager(PropsObject):
 
     @dbus.service.method(NM_IFACE, in_signature="", out_signature="ao")
     def GetDevices(self):
+        count_call()
         mock_delay()
         return dbus.Array([obj(DEV_PATH)], signature="o")
 
     @dbus.service.method(NM_IFACE, in_signature="ooo", out_signature="o")
     def ActivateConnection(self, connection, device, specific_object):
+        count_call()
         mock_delay()
         mock_delay_from("WF_MOCK_ACTIVATE_DELAY_FILE")
         return self.state.activate(str(connection), str(device), str(specific_object))
@@ -195,12 +220,14 @@ class Device(PropsObject):
 
     @dbus.service.method(WIFI_IFACE, in_signature="a{sv}", out_signature="")
     def RequestScan(self, options):
+        count_call()
         mock_delay()
         self.state.request_scan()
         return None
 
     @dbus.service.method(WIFI_IFACE, in_signature="", out_signature="ao")
     def GetAccessPoints(self):
+        count_call()
         mock_delay()
         return dbus.Array([obj(p) for p in self.state.visible_ap_paths()], signature="o")
 
@@ -255,6 +282,7 @@ class Settings(PropsObject):
 
     @dbus.service.method(SETTINGS_IFACE, in_signature="", out_signature="ao")
     def ListConnections(self):
+        count_call(saved=True)
         mock_delay()
         return dbus.Array([obj(path) for path in self.state.connections], signature="o")
 
@@ -287,6 +315,7 @@ class Connection(PropsObject):
 
     @dbus.service.method(CONN_IFACE, in_signature="", out_signature="a{sa{sv}}")
     def GetSettings(self):
+        count_call(saved=True)
         mock_delay()
         if self.broken:
             raise dbus.exceptions.DBusException(
@@ -542,6 +571,9 @@ def main():
     if ready:
         with open(ready, "w", encoding="utf-8") as f:
             f.write("ready\n")
+    if STATS_PATH:
+        write_stats()
+        GLib.timeout_add(100, write_stats)
     print("nm_mock: ready on %s" % address, flush=True)
     GLib.MainLoop().run()
     return 0
