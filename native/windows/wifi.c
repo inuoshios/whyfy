@@ -1,36 +1,1060 @@
-/* Windows Wi-Fi backend placeholder for the wf_* contract in native/whyfy.h.
- * Every query reports "not available" until a real backend replaces it. */
+/*
+ * Windows Wi-Fi backend for the wf_* contract in native/whyfy.h.
+ *
+ * Uses the Native WLAN API (wlanapi) on Windows 10 and 11:
+ *   - scans: WlanScan + ACM notifications with a 4-5 s timeout, then
+ *     WlanGetNetworkBssList for dBm values on one scale;
+ *   - current connection: WlanQueryInterface(current_connection/rssi);
+ *   - saved networks: WlanGetProfileList + WlanGetProfile (never requesting
+ *     plaintext keys) and matching the SSID inside the profile XML, because a
+ *     profile name does not have to equal the SSID;
+ *   - join: WlanConnect with the existing profile, verified by querying the
+ *     current connection for the target SSID.
+ *
+ * Windows 11 24H2+ refuses affected WLAN calls with ERROR_ACCESS_DENIED when
+ * Location access is not granted. Microsoft documents the affected calls and
+ * the Settings URI here:
+ *   https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes
+ *     (updated 2025-06-06; affected Win32 calls: WlanGetAvailableNetworkList,
+ *      WlanGetNetworkBssList, WlanQueryInterface(current_connection), WlanScan;
+ *      Settings URI "ms-settings:privacy-location")
+ *   https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanscan
+ *     (updated 2025-09-21; scan notifications and 4 s driver budget)
+ *   https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlangetnetworkbsslist
+ *   https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanqueryinterface
+ *   https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlangetprofile
+ *   https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanconnect
+ * ERROR_ACCESS_DENIED from those affected calls maps to WF_LOCATION_DENIED.
+ * A missing WLAN service or adapter is never treated as denied consent.
+ */
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include "wifi_internal.h"
 #include "../whyfy.h"
 
+#include <limits.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
 
-void wf_location_init(void) {}
+#ifndef ERROR_NDIS_DOT11_POWER_STATE_INVALID
+#define ERROR_NDIS_DOT11_POWER_STATE_INVALID ((DWORD)0x80342002UL)
+#endif
+#ifndef RPC_S_SERVER_UNAVAILABLE
+#define RPC_S_SERVER_UNAVAILABLE 1722L
+#endif
+#ifndef RPC_S_CALL_FAILED
+#define RPC_S_CALL_FAILED 1726L
+#endif
+#ifndef RPC_S_CALL_FAILED_DNE
+#define RPC_S_CALL_FAILED_DNE 1727L
+#endif
+#ifndef ERROR_CONNECTION_UNAVAIL
+#define ERROR_CONNECTION_UNAVAIL 1201L
+#endif
 
-void wf_location_request(void) {}
+#define WF_SCAN_TIMEOUT_MS 5000u
+#define WF_JOIN_TIMEOUT_MS 10000u
+#define WF_JOIN_POLL_MS 200u
+#define WF_LOCATION_RECHECK_MS 1000u
 
-int32_t wf_location_status(void) {
-    return WF_LOCATION_UNKNOWN;
+/* ------------------------------------------------------------------------- */
+/* Function table and test hooks                                              */
+/* ------------------------------------------------------------------------- */
+
+static const WfWlanOps g_real_ops = {
+    WlanOpenHandle,
+    WlanCloseHandle,
+    WlanFreeMemory,
+    WlanEnumInterfaces,
+    WlanQueryInterface,
+    WlanScan,
+    WlanGetNetworkBssList,
+    WlanRegisterNotification,
+    WlanGetProfileList,
+    WlanGetProfile,
+    WlanConnect,
+};
+
+static const WfWlanOps *volatile g_ops_override = NULL;
+static SRWLOCK g_config_lock = SRWLOCK_INIT;
+static uint32_t g_scan_timeout_ms = WF_SCAN_TIMEOUT_MS;
+static uint32_t g_join_timeout_ms = WF_JOIN_TIMEOUT_MS;
+static uint32_t g_join_poll_ms = WF_JOIN_POLL_MS;
+static uint32_t g_location_recheck_ms = WF_LOCATION_RECHECK_MS;
+
+static const WfWlanOps *current_ops(void) {
+    const WfWlanOps *ops = g_ops_override;
+    return ops != NULL ? ops : &g_real_ops;
 }
 
+void wf_wifi_test_set_ops(const WfWlanOps *ops) {
+    g_ops_override = ops;
+}
+
+void wf_wifi_test_set_timeouts(uint32_t scan_timeout_ms, uint32_t join_timeout_ms,
+                               uint32_t join_poll_ms, uint32_t location_recheck_ms) {
+    AcquireSRWLockExclusive(&g_config_lock);
+    g_scan_timeout_ms = scan_timeout_ms;
+    g_join_timeout_ms = join_timeout_ms;
+    g_join_poll_ms = join_poll_ms == 0 ? 1u : join_poll_ms;
+    g_location_recheck_ms = location_recheck_ms;
+    ReleaseSRWLockExclusive(&g_config_lock);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Small helpers                                                              */
+/* ------------------------------------------------------------------------- */
+
+static int is_utf8(const uint8_t *s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        uint8_t c = s[i++];
+        if (c < 0x80u) {
+            continue;
+        }
+        uint32_t cp = 0;
+        int need = 0;
+        if ((c & 0xE0u) == 0xC0u) {
+            cp = c & 0x1Fu;
+            need = 1;
+            if (cp < 2u) {
+                return 0;
+            }
+        } else if ((c & 0xF0u) == 0xE0u) {
+            cp = c & 0x0Fu;
+            need = 2;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            cp = c & 0x07u;
+            need = 3;
+            if (cp > 4u) {
+                return 0;
+            }
+        } else {
+            return 0;
+        }
+        if (i + (size_t)need > len) {
+            return 0;
+        }
+        for (int k = 0; k < need; ++k) {
+            uint8_t b = s[i++];
+            if ((b & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            cp = (cp << 6) | (uint32_t)(b & 0x3Fu);
+        }
+        if (need == 1 && cp < 0x80u) {
+            return 0;
+        }
+        if (need == 2 && cp < 0x800u) {
+            return 0;
+        }
+        if (need == 3 && (cp < 0x10000u || cp > 0x10FFFFu)) {
+            return 0;
+        }
+        if (cp >= 0xD800u && cp <= 0xDFFFu) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int ssid_usable(const uint8_t *ssid, size_t len) {
+    if (ssid == NULL || len == 0 || len >= WF_SSID_CAP) {
+        return 0;
+    }
+    if (len == 10 && memcmp(ssid, "<redacted>", 10) == 0) {
+        return 0;
+    }
+    return is_utf8(ssid, len);
+}
+
+static int is_no_service_error(DWORD err) {
+    return err == ERROR_SERVICE_NOT_ACTIVE || err == ERROR_SERVICE_DISABLED ||
+           err == ERROR_NOT_SUPPORTED || err == ERROR_NOT_FOUND ||
+           err == ERROR_INVALID_HANDLE || err == ERROR_CONNECTION_UNAVAIL ||
+           err == RPC_S_SERVER_UNAVAILABLE || err == RPC_S_CALL_FAILED ||
+           err == RPC_S_CALL_FAILED_DNE;
+}
+
+static int32_t map_phy(DOT11_PHY_TYPE phy) {
+    switch (phy) {
+        case dot11_phy_type_ofdm:
+            return WF_PHY_11A;
+        case dot11_phy_type_dsss:
+        case dot11_phy_type_hrdsss:
+            return WF_PHY_11B;
+        case dot11_phy_type_erp:
+            return WF_PHY_11G;
+        case dot11_phy_type_ht:
+            return WF_PHY_11N;
+        case dot11_phy_type_vht:
+            return WF_PHY_11AC;
+        case 10: /* dot11_phy_type_he (802.11ax) */
+            return WF_PHY_11AX;
+        default:
+            return WF_PHY_UNKNOWN;
+    }
+}
+
+static uint32_t format_bssid(const UCHAR mac[6], uint8_t *out) {
+    static const char hex[] = "0123456789abcdef";
+    uint32_t p = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (i > 0) {
+            out[p++] = ':';
+        }
+        out[p++] = (uint8_t)hex[(mac[i] >> 4) & 0x0Fu];
+        out[p++] = (uint8_t)hex[mac[i] & 0x0Fu];
+    }
+    return p;
+}
+
+static int32_t security_from_attributes(const WLAN_SECURITY_ATTRIBUTES *sec) {
+    if (sec == NULL) {
+        return WF_SECURITY_UNKNOWN;
+    }
+    if (!sec->bSecurityEnabled) {
+        return WF_SECURITY_OPEN;
+    }
+    int auth = (int)sec->dot11AuthAlgorithm;
+    int cipher = (int)sec->dot11CipherAlgorithm;
+    switch (auth) {
+        case 8:  /* WPA3_ENT_192 / deprecated WPA3 */
+        case 11: /* WPA3_ENT */
+            return WF_SECURITY_WPA3_ENTERPRISE;
+        case 9: /* WPA3_SAE */
+            return WF_SECURITY_WPA3;
+        case 10: /* OWE */
+            return WF_SECURITY_OWE;
+        case 7: /* RSNA_PSK */
+            return WF_SECURITY_WPA2;
+        case 6: /* RSNA (802.1X) */
+            return WF_SECURITY_WPA2_ENTERPRISE;
+        case 4: /* WPA_PSK */
+            return WF_SECURITY_WPA;
+        case 3: /* WPA (802.1X) */
+            return WF_SECURITY_WPA_ENTERPRISE;
+        case 2: /* 802.11 shared key */
+            return WF_SECURITY_WEP;
+        case 1: /* 802.11 open */
+            if (cipher == (int)DOT11_CIPHER_ALGO_WEP40 ||
+                cipher == (int)DOT11_CIPHER_ALGO_WEP104 ||
+                cipher == (int)DOT11_CIPHER_ALGO_WEP) {
+                return WF_SECURITY_WEP;
+            }
+            return WF_SECURITY_UNKNOWN;
+        default:
+            return WF_SECURITY_UNKNOWN;
+    }
+}
+
+/* Parse an RSN IE body (after id/length). Returns 1 when an AKM was mapped. */
+static int security_from_rsn(const uint8_t *p, size_t len, int32_t *out) {
+    if (len < 6) {
+        return 0;
+    }
+    size_t pos = 6; /* version (2) + group cipher (4) */
+    if (pos + 2 > len) {
+        return 0;
+    }
+    uint16_t pairwise = (uint16_t)(p[pos] | ((uint16_t)p[pos + 1] << 8));
+    pos += 2;
+    if ((size_t)pairwise * 4u > len - pos) {
+        return 0;
+    }
+    pos += (size_t)pairwise * 4u;
+    if (pos + 2 > len) {
+        return 0;
+    }
+    uint16_t akm_count = (uint16_t)(p[pos] | ((uint16_t)p[pos + 1] << 8));
+    pos += 2;
+    if ((size_t)akm_count * 4u > len - pos) {
+        return 0;
+    }
+    int found = 0, owe = 0, sae = 0, wpa3_ent = 0, ent = 0, psk = 0;
+    for (uint16_t i = 0; i < akm_count; ++i) {
+        const uint8_t *s = p + pos + (size_t)i * 4u;
+        if (s[0] == 0x00 && s[1] == 0x0F && s[2] == 0xAC) {
+            found = 1;
+            switch (s[3]) {
+                case 18:
+                case 19:
+                    owe = 1;
+                    break;
+                case 8:
+                case 9:
+                    sae = 1;
+                    break;
+                case 5:
+                case 20:
+                case 21:
+                    wpa3_ent = 1;
+                    break;
+                case 1:
+                case 3:
+                    ent = 1;
+                    break;
+                case 2:
+                case 4:
+                case 6:
+                    psk = 1;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+    if (!found) {
+        return 0;
+    }
+    if (owe) {
+        *out = WF_SECURITY_OWE;
+    } else if (sae) {
+        *out = WF_SECURITY_WPA3;
+    } else if (wpa3_ent) {
+        *out = WF_SECURITY_WPA3_ENTERPRISE;
+    } else if (ent) {
+        *out = WF_SECURITY_WPA2_ENTERPRISE;
+    } else if (psk) {
+        *out = WF_SECURITY_WPA2;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static int security_from_wpa(const uint8_t *p, size_t len, int32_t *out) {
+    if (len < 12) {
+        return 0;
+    }
+    if (!(p[0] == 0x00 && p[1] == 0x50 && p[2] == 0xF2 && p[3] == 0x01)) {
+        return 0;
+    }
+    size_t pos = 10; /* OUI+type (4), version (2), group cipher (4) */
+    uint16_t unicast = (uint16_t)(p[pos] | ((uint16_t)p[pos + 1] << 8));
+    pos += 2;
+    if ((size_t)unicast * 4u > len - pos) {
+        return 0;
+    }
+    pos += (size_t)unicast * 4u;
+    if (pos + 2 > len) {
+        return 0;
+    }
+    uint16_t akm_count = (uint16_t)(p[pos] | ((uint16_t)p[pos + 1] << 8));
+    pos += 2;
+    if ((size_t)akm_count * 4u > len - pos) {
+        return 0;
+    }
+    int found = 0, ent = 0, psk = 0;
+    for (uint16_t i = 0; i < akm_count; ++i) {
+        const uint8_t *s = p + pos + (size_t)i * 4u;
+        if (s[0] == 0x00 && s[1] == 0x50 && s[2] == 0xF2) {
+            found = 1;
+            if (s[3] == 1) {
+                ent = 1;
+            } else if (s[3] == 2) {
+                psk = 1;
+            }
+        }
+    }
+    if (!found) {
+        return 0;
+    }
+    if (ent) {
+        *out = WF_SECURITY_WPA_ENTERPRISE;
+    } else if (psk) {
+        *out = WF_SECURITY_WPA;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t security_from_bss(const WLAN_BSS_ENTRY *entry) {
+    int privacy = (entry->usCapabilityInformation & 0x0010u) != 0;
+    int have_rsn = 0;
+    int32_t rsn_sec = WF_SECURITY_UNKNOWN;
+    int have_wpa = 0;
+    int32_t wpa_sec = WF_SECURITY_UNKNOWN;
+    const uint8_t *ies = NULL;
+    size_t ielen = 0;
+    if (entry->ulIeSize > 0 && entry->ulIeOffset > 0) {
+        ies = (const uint8_t *)entry + entry->ulIeOffset;
+        ielen = entry->ulIeSize;
+        if (ielen > 2324u) {
+            ielen = 2324u;
+        }
+    }
+    if (ies != NULL) {
+        size_t pos = 0;
+        while (pos + 2u <= ielen) {
+            uint8_t id = ies[pos];
+            uint8_t l = ies[pos + 1];
+            pos += 2u;
+            if ((size_t)l > ielen - pos) {
+                break;
+            }
+            if (id == 48u) {
+                have_rsn = 1;
+                int32_t mapped = WF_SECURITY_UNKNOWN;
+                if (security_from_rsn(ies + pos, l, &mapped)) {
+                    rsn_sec = mapped;
+                }
+            } else if (id == 221u) {
+                int32_t mapped = WF_SECURITY_UNKNOWN;
+                if (security_from_wpa(ies + pos, l, &mapped)) {
+                    have_wpa = 1;
+                    wpa_sec = mapped;
+                } else if (l >= 4u && ies[pos] == 0x00 && ies[pos + 1] == 0x50 &&
+                           ies[pos + 2] == 0xF2 && ies[pos + 3] == 0x01) {
+                    have_wpa = 1;
+                }
+            }
+            pos += l;
+        }
+    }
+    if (have_rsn) {
+        return rsn_sec;
+    }
+    if (have_wpa) {
+        return wpa_sec;
+    }
+    if (privacy) {
+        return WF_SECURITY_WEP;
+    }
+    return WF_SECURITY_OPEN;
+}
+
+static int is_ws(wchar_t c) {
+    return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
+}
+
+static const wchar_t *find_tag_open(const wchar_t *start, const wchar_t *end,
+                                    const wchar_t *name) {
+    if (start == NULL || end == NULL || start >= end) {
+        return NULL;
+    }
+    size_t n = wcslen(name);
+    const wchar_t *p = start;
+    while (p < end) {
+        const wchar_t *lt = wmemchr(p, L'<', (size_t)(end - p));
+        if (lt == NULL) {
+            return NULL;
+        }
+        const wchar_t *q = lt + 1;
+        if (q + n <= end && wmemcmp(q, name, n) == 0) {
+            wchar_t after = (q + n < end) ? q[n] : L'\0';
+            if (after == L'>' || after == L'/' || is_ws(after)) {
+                return lt;
+            }
+        }
+        p = lt + 1;
+    }
+    return NULL;
+}
+
+static const wchar_t *find_tag_close(const wchar_t *start, const wchar_t *end,
+                                     const wchar_t *name) {
+    if (start == NULL || end == NULL) {
+        return NULL;
+    }
+    size_t n = wcslen(name);
+    const wchar_t *p = start;
+    while (p + n + 2 <= end) {
+        const wchar_t *lt = wmemchr(p, L'<', (size_t)(end - p));
+        if (lt == NULL) {
+            return NULL;
+        }
+        if (lt + 1 < end && lt[1] == L'/' && lt + 2 + n <= end &&
+            wmemcmp(lt + 2, name, n) == 0) {
+            const wchar_t *after = lt + 2 + n;
+            if (after < end) {
+                const wchar_t *gt = wmemchr(after, L'>', (size_t)(end - after));
+                if (gt != NULL) {
+                    return lt;
+                }
+            }
+            return NULL;
+        }
+        p = lt + 1;
+    }
+    return NULL;
+}
+
+static int element_content(const wchar_t *start, const wchar_t *end, const wchar_t *name,
+                           const wchar_t **content_start, const wchar_t **content_end) {
+    const wchar_t *open = find_tag_open(start, end, name);
+    if (open == NULL) {
+        return 0;
+    }
+    const wchar_t *gt = wmemchr(open, L'>', (size_t)(end - open));
+    if (gt == NULL) {
+        return 0;
+    }
+    if (gt > open && gt[-1] == L'/') {
+        return 0;
+    }
+    const wchar_t *close = find_tag_close(gt + 1, end, name);
+    if (close == NULL) {
+        return 0;
+    }
+    *content_start = gt + 1;
+    *content_end = close;
+    return 1;
+}
+
+static int hex_value(wchar_t c) {
+    if (c >= L'0' && c <= L'9') {
+        return (int)(c - L'0');
+    }
+    if (c >= L'a' && c <= L'f') {
+        return (int)(c - L'a') + 10;
+    }
+    if (c >= L'A' && c <= L'F') {
+        return (int)(c - L'A') + 10;
+    }
+    return -1;
+}
+
+/* Decode the XML text content of <name> into UTF-16. Returns length or -1. */
+static int decode_xml_text(const wchar_t *s, const wchar_t *e, wchar_t *out, size_t cap) {
+    size_t n = 0;
+    for (const wchar_t *p = s; p < e;) {
+        wchar_t c = *p++;
+        if (c == L'&') {
+            const wchar_t *semi = wmemchr(p, L';', (size_t)(e - p));
+            if (semi == NULL) {
+                return -1;
+            }
+            size_t elen = (size_t)(semi - p);
+            if (elen == 3 && wmemcmp(p, L"amp", 3) == 0) {
+                c = L'&';
+            } else if (elen == 2 && wmemcmp(p, L"lt", 2) == 0) {
+                c = L'<';
+            } else if (elen == 2 && wmemcmp(p, L"gt", 2) == 0) {
+                c = L'>';
+            } else if (elen == 4 && wmemcmp(p, L"quot", 4) == 0) {
+                c = L'"';
+            } else if (elen == 4 && wmemcmp(p, L"apos", 4) == 0) {
+                c = L'\'';
+            } else if (elen >= 2 && p[0] == L'#') {
+                uint32_t cp = 0;
+                int ok = 1;
+                if (p[1] == L'x' || p[1] == L'X') {
+                    if (elen == 2) {
+                        ok = 0;
+                    }
+                    for (size_t i = 2; i < elen && ok; ++i) {
+                        int v = hex_value(p[i]);
+                        if (v < 0) {
+                            ok = 0;
+                        } else {
+                            cp = cp * 16u + (uint32_t)v;
+                            if (cp > 0x10FFFFu) {
+                                ok = 0;
+                            }
+                        }
+                    }
+                } else {
+                    for (size_t i = 1; i < elen && ok; ++i) {
+                        if (p[i] < L'0' || p[i] > L'9') {
+                            ok = 0;
+                        } else {
+                            cp = cp * 10u + (uint32_t)(p[i] - L'0');
+                            if (cp > 0x10FFFFu) {
+                                ok = 0;
+                            }
+                        }
+                    }
+                }
+                if (!ok || cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+                    return -1;
+                }
+                if (cp <= 0xFFFFu) {
+                    if (n >= cap) {
+                        return -1;
+                    }
+                    out[n++] = (wchar_t)cp;
+                } else {
+                    cp -= 0x10000u;
+                    if (n + 2u > cap) {
+                        return -1;
+                    }
+                    out[n++] = (wchar_t)(0xD800u + (cp >> 10));
+                    out[n++] = (wchar_t)(0xDC00u + (cp & 0x3FFu));
+                }
+                p = semi + 1;
+                continue;
+            } else {
+                return -1;
+            }
+            p = semi + 1;
+        }
+        if (n >= cap) {
+            return -1;
+        }
+        out[n++] = c;
+    }
+    if (n == 0 || n > 32u) {
+        return -1;
+    }
+    return (int)n;
+}
+
+/* Extract the SSID bytes and BSS type from a WLAN profile XML string. */
+static int parse_profile_ssid(const wchar_t *xml, uint8_t *out, size_t *out_len,
+                              DOT11_BSS_TYPE *bss_type) {
+    if (xml == NULL) {
+        return 0;
+    }
+    const wchar_t *end = xml + wcslen(xml);
+    const wchar_t *cfg_s = NULL, *cfg_e = NULL;
+    if (!element_content(xml, end, L"SSIDConfig", &cfg_s, &cfg_e)) {
+        return 0;
+    }
+    const wchar_t *ssid_s = NULL, *ssid_e = NULL;
+    if (!element_content(cfg_s, cfg_e, L"SSID", &ssid_s, &ssid_e)) {
+        return 0;
+    }
+    DOT11_BSS_TYPE type = dot11_BSS_type_infrastructure;
+    const wchar_t *ct_s = NULL, *ct_e = NULL;
+    if (element_content(xml, end, L"connectionType", &ct_s, &ct_e)) {
+        while (ct_s < ct_e && is_ws(*ct_s)) {
+            ++ct_s;
+        }
+        while (ct_e > ct_s && is_ws(ct_e[-1])) {
+            --ct_e;
+        }
+        if ((size_t)(ct_e - ct_s) == 4 && wmemcmp(ct_s, L"IBSS", 4) == 0) {
+            type = dot11_BSS_type_independent;
+        }
+    }
+    if (bss_type != NULL) {
+        *bss_type = type;
+    }
+    const wchar_t *hex_s = NULL, *hex_e = NULL;
+    if (element_content(ssid_s, ssid_e, L"hex", &hex_s, &hex_e)) {
+        while (hex_s < hex_e && is_ws(*hex_s)) {
+            ++hex_s;
+        }
+        while (hex_e > hex_s && is_ws(hex_e[-1])) {
+            --hex_e;
+        }
+        size_t chars = (size_t)(hex_e - hex_s);
+        if (chars == 0 || (chars & 1u) != 0) {
+            return 0;
+        }
+        size_t bytes = chars / 2u;
+        if (bytes == 0 || bytes > 32u || bytes >= WF_SSID_CAP) {
+            return 0;
+        }
+        for (size_t i = 0; i < bytes; ++i) {
+            int hi = hex_value(hex_s[i * 2u]);
+            int lo = hex_value(hex_s[i * 2u + 1u]);
+            if (hi < 0 || lo < 0) {
+                return 0;
+            }
+            out[i] = (uint8_t)((hi << 4) | lo);
+        }
+        *out_len = bytes;
+        return 1;
+    }
+    const wchar_t *name_s = NULL, *name_e = NULL;
+    if (element_content(ssid_s, ssid_e, L"name", &name_s, &name_e)) {
+        wchar_t text[128];
+        int wlen = decode_xml_text(name_s, name_e, text, 127u);
+        if (wlen <= 0) {
+            return 0;
+        }
+        char utf8[WF_SSID_CAP];
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, wlen, utf8,
+                                    (int)sizeof(utf8), NULL, NULL);
+        if (n <= 0 || n >= (int)WF_SSID_CAP) {
+            return 0;
+        }
+        memcpy(out, utf8, (size_t)n);
+        *out_len = (size_t)n;
+        return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Location permission (Windows 11 24H2+ precise-location consent)            */
+/* ------------------------------------------------------------------------- */
+
+static SRWLOCK g_loc_lock = SRWLOCK_INIT;
+static int g_loc_initialized = 0;
+static int32_t g_loc_status = WF_LOCATION_UNKNOWN;
+static ULONGLONG g_loc_last_probe = 0;
+
+static int32_t probe_location(const WfWlanOps *ops) {
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    DWORD r = ops->open_handle(2u, NULL, &negotiated, &handle);
+    if (r != ERROR_SUCCESS || handle == NULL) {
+        /* A missing service or adapter is not missing consent. */
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        return WF_LOCATION_WHEN_IN_USE;
+    }
+    int32_t status = WF_LOCATION_WHEN_IN_USE;
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    r = ops->enum_interfaces(handle, NULL, &list);
+    if (r == ERROR_SUCCESS && list != NULL && list->dwNumberOfItems > 0) {
+        GUID guid = list->InterfaceInfo[0].InterfaceGuid;
+        DWORD size = 0;
+        PVOID data = NULL;
+        r = ops->query_interface(handle, &guid, wlan_intf_opcode_current_connection, NULL,
+                                 &size, &data, NULL);
+        if (r == ERROR_ACCESS_DENIED) {
+            status = WF_LOCATION_DENIED;
+        }
+        if (data != NULL) {
+            ops->free_memory(data);
+        }
+    }
+    if (list != NULL) {
+        ops->free_memory(list);
+    }
+    ops->close_handle(handle, NULL);
+    return status;
+}
+
+static void location_mark_denied(void) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (g_loc_initialized) {
+        g_loc_status = WF_LOCATION_DENIED;
+        g_loc_last_probe = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&g_loc_lock);
+}
+
+static void location_note_allowed(void) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (g_loc_initialized && g_loc_status != WF_LOCATION_WHEN_IN_USE &&
+        g_loc_status != WF_LOCATION_ALWAYS) {
+        g_loc_status = WF_LOCATION_WHEN_IN_USE;
+        g_loc_last_probe = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&g_loc_lock);
+}
+
+void wf_location_init(void) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (!g_loc_initialized) {
+        g_loc_initialized = 1;
+        g_loc_status = WF_LOCATION_UNKNOWN;
+        g_loc_last_probe = 0;
+    }
+    ReleaseSRWLockExclusive(&g_loc_lock);
+}
+
+void wf_location_request(void) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (!g_loc_initialized) {
+        g_loc_initialized = 1;
+        g_loc_status = WF_LOCATION_UNKNOWN;
+        g_loc_last_probe = 0;
+    }
+    const WfWlanOps *ops = current_ops();
+    g_loc_status = probe_location(ops);
+    g_loc_last_probe = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_loc_lock);
+}
+
+int32_t wf_location_status(void) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (!g_loc_initialized) {
+        ReleaseSRWLockExclusive(&g_loc_lock);
+        return WF_LOCATION_UNKNOWN;
+    }
+    int authorized = g_loc_status == WF_LOCATION_WHEN_IN_USE ||
+                     g_loc_status == WF_LOCATION_ALWAYS;
+    if (!authorized) {
+        ULONGLONG now = GetTickCount64();
+        if (g_loc_last_probe == 0 ||
+            now - g_loc_last_probe >= (ULONGLONG)g_location_recheck_ms) {
+            const WfWlanOps *ops = current_ops();
+            g_loc_status = probe_location(ops);
+            g_loc_last_probe = now;
+        }
+    }
+    int32_t status = g_loc_status;
+    ReleaseSRWLockExclusive(&g_loc_lock);
+    return status;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Interface selection and queries                                            */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    GUID guid;
+    WCHAR description[256];
+    WLAN_INTERFACE_STATE state;
+} IfaceInfo;
+
+static void copy_iface_info(IfaceInfo *out, const WLAN_INTERFACE_INFO *in) {
+    out->guid = in->InterfaceGuid;
+    size_t n = 0;
+    while (n < 255u && in->strInterfaceDescription[n] != L'\0') {
+        ++n;
+    }
+    memcpy(out->description, in->strInterfaceDescription, n * sizeof(WCHAR));
+    out->description[n] = L'\0';
+    out->state = in->isState;
+}
+
+static int state_rank(WLAN_INTERFACE_STATE state) {
+    switch (state) {
+        case wlan_interface_state_connected:
+            return 500;
+        case wlan_interface_state_associating:
+        case wlan_interface_state_authenticating:
+        case wlan_interface_state_discovering:
+        case wlan_interface_state_disconnecting:
+            return 400;
+        case wlan_interface_state_disconnected:
+            return 300;
+        case wlan_interface_state_ad_hoc_network_formed:
+            return 250;
+        case wlan_interface_state_not_ready:
+            return 100;
+        default:
+            return 0;
+    }
+}
+
+/* 1 radio on, 0 radio off, -1 unknown/unavailable. */
+static int query_radio_state(const WfWlanOps *ops, HANDLE handle, const GUID *guid) {
+    DWORD size = 0;
+    PVOID data = NULL;
+    DWORD r = ops->query_interface(handle, guid, wlan_intf_opcode_radio_state, NULL,
+                                   &size, &data, NULL);
+    if (r != ERROR_SUCCESS || data == NULL) {
+        if (data != NULL) {
+            ops->free_memory(data);
+        }
+        return -1;
+    }
+    const WLAN_RADIO_STATE *rs = (const WLAN_RADIO_STATE *)data;
+    DWORD n = rs->dwNumberOfPhys;
+    if (n > (DWORD)WLAN_MAX_PHY_INDEX) {
+        n = (DWORD)WLAN_MAX_PHY_INDEX;
+    }
+    int any_on = 0, any_off = 0;
+    for (DWORD i = 0; i < n; ++i) {
+        const WLAN_PHY_RADIO_STATE *p = &rs->PhyRadioState[i];
+        if (p->dot11SoftwareRadioState == dot11_radio_state_off ||
+            p->dot11HardwareRadioState == dot11_radio_state_off) {
+            any_off = 1;
+        } else if (p->dot11SoftwareRadioState == dot11_radio_state_on &&
+                   p->dot11HardwareRadioState == dot11_radio_state_on) {
+            any_on = 1;
+        }
+    }
+    ops->free_memory(data);
+    if (any_on) {
+        return 1;
+    }
+    if (any_off) {
+        return 0;
+    }
+    return -1;
+}
+
+/*
+ * Select the best interface from an interface list.
+ * Returns 0 ok, -1 no interface, -2 all radios off, -3 out of memory.
+ */
+static int select_from_list(const WfWlanOps *ops, HANDLE handle,
+                            WLAN_INTERFACE_INFO_LIST *list, IfaceInfo *out,
+                            int *radio_out) {
+    if (list == NULL || list->dwNumberOfItems == 0) {
+        return -1;
+    }
+    int best_score = -1;
+    DWORD best_idx = 0;
+    int best_radio = -1;
+    for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+        const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
+        int radio = query_radio_state(ops, handle, &ii->InterfaceGuid);
+        int score = state_rank(ii->isState);
+        if (radio == 1) {
+            score += 200;
+        } else if (radio == 0) {
+            score += 0;
+        } else {
+            score += 100;
+        }
+        if (score > best_score) {
+            best_score = score;
+            best_idx = i;
+            best_radio = radio;
+        }
+    }
+    copy_iface_info(out, &list->InterfaceInfo[best_idx]);
+    if (radio_out != NULL) {
+        *radio_out = best_radio;
+    }
+    if (best_radio == 0) {
+        return -2;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* wf_wifi_power, wf_wifi_iface, wf_wifi_current                              */
+/* ------------------------------------------------------------------------- */
+
 int32_t wf_wifi_power(void) {
+    const WfWlanOps *ops = current_ops();
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    if (ops->open_handle(2u, NULL, &negotiated, &handle) != ERROR_SUCCESS || handle == NULL) {
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        return -1;
+    }
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    DWORD r = ops->enum_interfaces(handle, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL || list->dwNumberOfItems == 0) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    int any_on = 0, any_off = 0;
+    for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+        int radio = query_radio_state(ops, handle, &list->InterfaceInfo[i].InterfaceGuid);
+        if (radio == 1) {
+            any_on = 1;
+        } else if (radio == 0) {
+            any_off = 1;
+        }
+    }
+    ops->free_memory(list);
+    ops->close_handle(handle, NULL);
+    if (any_on) {
+        return 1;
+    }
+    if (any_off) {
+        return 0;
+    }
     return -1;
 }
 
 int32_t wf_wifi_iface(uint8_t *out, uint64_t cap) {
-    (void)out;
-    (void)cap;
-    return -1;
+    const WfWlanOps *ops = current_ops();
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    if (ops->open_handle(2u, NULL, &negotiated, &handle) != ERROR_SUCCESS || handle == NULL) {
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        return -1;
+    }
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    DWORD r = ops->enum_interfaces(handle, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL || list->dwNumberOfItems == 0) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    int best_rank = -1;
+    DWORD best_idx = 0;
+    for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+        int rank = state_rank(list->InterfaceInfo[i].isState);
+        if (rank > best_rank) {
+            best_rank = rank;
+            best_idx = i;
+        }
+    }
+    const WCHAR *desc = list->InterfaceInfo[best_idx].strInterfaceDescription;
+    size_t wlen = 0;
+    while (wlen < 256u && desc[wlen] != L'\0') {
+        ++wlen;
+    }
+    if (wlen == 0) {
+        ops->free_memory(list);
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    int needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, desc, (int)wlen,
+                                     NULL, 0, NULL, NULL);
+    if (needed <= 0) {
+        ops->free_memory(list);
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    if ((uint64_t)needed > cap || out == NULL) {
+        ops->free_memory(list);
+        ops->close_handle(handle, NULL);
+        return -2;
+    }
+    int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, desc, (int)wlen,
+                                      (char *)out, needed, NULL, NULL);
+    ops->free_memory(list);
+    ops->close_handle(handle, NULL);
+    if (written != needed) {
+        return -1;
+    }
+    return (int32_t)written;
+}
+
+typedef struct {
+    int connected;
+    int access_denied;
+    int no_interface;
+    WLAN_CONNECTION_ATTRIBUTES attrs;
+} CurrentQuery;
+
+static void query_current_connection(const WfWlanOps *ops, HANDLE handle,
+                                     const GUID *guid, CurrentQuery *out) {
+    memset(out, 0, sizeof(*out));
+    DWORD size = 0;
+    PVOID data = NULL;
+    WLAN_OPCODE_VALUE_TYPE vt = wlan_opcode_value_type_invalid;
+    DWORD r = ops->query_interface(handle, guid, wlan_intf_opcode_current_connection, NULL,
+                                   &size, &data, &vt);
+    if (r == ERROR_ACCESS_DENIED) {
+        out->access_denied = 1;
+        if (data != NULL) {
+            ops->free_memory(data);
+        }
+        return;
+    }
+    if (r != ERROR_SUCCESS || data == NULL) {
+        if (data != NULL) {
+            ops->free_memory(data);
+        }
+        if (is_no_service_error(r)) {
+            out->no_interface = 1;
+        }
+        return;
+    }
+    if (size >= sizeof(WLAN_CONNECTION_ATTRIBUTES)) {
+        memcpy(&out->attrs, data, sizeof(out->attrs));
+        out->connected = out->attrs.isState == wlan_interface_state_connected;
+    }
+    ops->free_memory(data);
 }
 
 int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
                         uint8_t *bssid, uint64_t bssid_cap, uint64_t *bssid_len,
                         int32_t *rssi, int32_t *phy, int32_t *security,
                         int32_t with_details) {
-    (void)ssid;
-    (void)ssid_cap;
-    (void)bssid;
-    (void)bssid_cap;
-    (void)with_details;
     if (ssid_len != NULL) {
         *ssid_len = 0;
     }
@@ -46,33 +1070,518 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
     if (security != NULL) {
         *security = 0;
     }
-    return -1;
+    const WfWlanOps *ops = current_ops();
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    if (ops->open_handle(2u, NULL, &negotiated, &handle) != ERROR_SUCCESS || handle == NULL) {
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        return -1;
+    }
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    DWORD r = ops->enum_interfaces(handle, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL || list->dwNumberOfItems == 0) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        ops->close_handle(handle, NULL);
+        return -1;
+    }
+    int32_t result = 0;
+    int access_denied = 0;
+    int no_interface = 0;
+    for (DWORD i = 0; i < list->dwNumberOfItems && result == 0 && !access_denied; ++i) {
+        const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
+        if (ii->isState != wlan_interface_state_connected) {
+            continue;
+        }
+        CurrentQuery cq;
+        query_current_connection(ops, handle, &ii->InterfaceGuid, &cq);
+        if (cq.access_denied) {
+            access_denied = 1;
+            continue;
+        }
+        if (cq.no_interface) {
+            no_interface = 1;
+            continue;
+        }
+        if (!cq.connected) {
+            continue;
+        }
+        const DOT11_SSID *dot11 = &cq.attrs.wlanAssociationAttributes.dot11Ssid;
+        uint32_t len = dot11->uSSIDLength;
+        if (len == 0) {
+            result = 0;
+            continue;
+        }
+        if (len > 32u || len >= WF_SSID_CAP) {
+            result = -2;
+            continue;
+        }
+        if (len == 10 && memcmp(dot11->ucSSID, "<redacted>", 10) == 0) {
+            result = 0;
+            continue;
+        }
+        if (!is_utf8(dot11->ucSSID, len)) {
+            result = -2;
+            continue;
+        }
+        if ((uint64_t)len > ssid_cap || ssid == NULL) {
+            result = -2;
+            continue;
+        }
+        memcpy(ssid, dot11->ucSSID, len);
+        if (ssid_len != NULL) {
+            *ssid_len = (uint64_t)len;
+        }
+        /* Live RSSI in dBm from WlanQueryInterface(wlan_intf_opcode_rssi). */
+        int32_t live = 0;
+        DWORD rsize = 0;
+        PVOID rdata = NULL;
+        DWORD rr = ops->query_interface(handle, &ii->InterfaceGuid, wlan_intf_opcode_rssi,
+                                        NULL, &rsize, &rdata, NULL);
+        if (rr == ERROR_SUCCESS && rdata != NULL && rsize >= sizeof(LONG)) {
+            live = (int32_t)(*(const LONG *)rdata);
+        }
+        if (rdata != NULL) {
+            ops->free_memory(rdata);
+        }
+        if (live == 0) {
+            ULONG quality = cq.attrs.wlanAssociationAttributes.wlanSignalQuality;
+            if (quality > 100u) {
+                quality = 100u;
+            }
+            live = -100 + (int32_t)(quality / 2u);
+        }
+        if (rssi != NULL) {
+            *rssi = live;
+        }
+        if (with_details != 0) {
+            if (bssid != NULL && bssid_len != NULL && bssid_cap >= 17u) {
+                uint8_t text[17];
+                uint32_t n = format_bssid(cq.attrs.wlanAssociationAttributes.dot11Bssid, text);
+                if ((uint64_t)n <= bssid_cap) {
+                    memcpy(bssid, text, n);
+                    *bssid_len = n;
+                }
+            }
+            if (phy != NULL) {
+                *phy = map_phy(cq.attrs.wlanAssociationAttributes.dot11PhyType);
+            }
+            if (security != NULL) {
+                *security = security_from_attributes(&cq.attrs.wlanSecurityAttributes);
+            }
+        }
+        result = 1;
+    }
+    if (access_denied) {
+        location_mark_denied();
+        result = 0;
+    } else if (result == 1) {
+        location_note_allowed();
+    } else if (no_interface) {
+        result = -1;
+    }
+    ops->free_memory(list);
+    ops->close_handle(handle, NULL);
+    return result;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Notification context shared by scan and join workers                       */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    SRWLOCK lock;
+    CONDITION_VARIABLE cv;
+    GUID iface;
+    int have_iface;
+    int scan_complete;
+    int scan_fail;
+    int removed;
+    int connect_failed;
+    int connect_event;
+    int32_t fail_reason;
+} NotifyCtx;
+
+static void notify_init(NotifyCtx *ctx, const GUID *iface) {
+    memset(ctx, 0, sizeof(*ctx));
+    InitializeSRWLock(&ctx->lock);
+    InitializeConditionVariable(&ctx->cv);
+    ctx->iface = *iface;
+    ctx->have_iface = 1;
+}
+
+static VOID CALLBACK wlan_notify_cb(PWLAN_NOTIFICATION_DATA data, PVOID context) {
+    if (data == NULL || context == NULL) {
+        return;
+    }
+    if (data->NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM) {
+        return;
+    }
+    NotifyCtx *ctx = (NotifyCtx *)context;
+    AcquireSRWLockExclusive(&ctx->lock);
+    int ours = !ctx->have_iface || IsEqualGUID(&data->InterfaceGuid, &ctx->iface);
+    if (ours) {
+        switch (data->NotificationCode) {
+            case wlan_notification_acm_scan_complete:
+                ctx->scan_complete = 1;
+                break;
+            case wlan_notification_acm_scan_fail:
+                ctx->scan_fail = 1;
+                break;
+            case wlan_notification_acm_interface_removal:
+                ctx->removed = 1;
+                break;
+            case wlan_notification_acm_connection_complete:
+                if (data->pData != NULL &&
+                    data->dwDataSize >= sizeof(WLAN_CONNECTION_NOTIFICATION_DATA)) {
+                    const WLAN_CONNECTION_NOTIFICATION_DATA *cn =
+                        (const WLAN_CONNECTION_NOTIFICATION_DATA *)data->pData;
+                    if (cn->wlanReasonCode != 0) {
+                        ctx->connect_failed = 1;
+                        ctx->fail_reason = (int32_t)cn->wlanReasonCode;
+                    } else {
+                        ctx->connect_event = 1;
+                    }
+                } else {
+                    ctx->connect_event = 1;
+                }
+                break;
+            case wlan_notification_acm_connection_attempt_fail:
+                ctx->connect_failed = 1;
+                if (data->pData != NULL &&
+                    data->dwDataSize >= sizeof(WLAN_CONNECTION_NOTIFICATION_DATA)) {
+                    const WLAN_CONNECTION_NOTIFICATION_DATA *cn =
+                        (const WLAN_CONNECTION_NOTIFICATION_DATA *)data->pData;
+                    ctx->fail_reason = (int32_t)cn->wlanReasonCode;
+                }
+                break;
+            case wlan_notification_acm_disconnected:
+                ctx->connect_event = 1;
+                break;
+            default:
+                break;
+        }
+    }
+    WakeAllConditionVariable(&ctx->cv);
+    ReleaseSRWLockExclusive(&ctx->lock);
+}
+
+static int register_acm_notifications(const WfWlanOps *ops, HANDLE handle, NotifyCtx *ctx) {
+    DWORD r = ops->register_notification(handle, WLAN_NOTIFICATION_SOURCE_ACM, TRUE,
+                                         wlan_notify_cb, ctx, NULL, NULL);
+    return r == ERROR_SUCCESS;
+}
+
+static void unregister_notifications(const WfWlanOps *ops, HANDLE handle) {
+    ops->register_notification(handle, WLAN_NOTIFICATION_SOURCE_NONE, FALSE, NULL, NULL,
+                               NULL, NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Scan records and scanning with an existing handle                          */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t ssid[WF_SSID_CAP];
+    uint32_t ssid_len;
+    uint8_t bssid[WF_BSSID_CAP];
+    uint32_t bssid_len;
+    int32_t rssi;
+    int32_t phy;
+    int32_t security;
+} ScanRecord;
+
+typedef enum {
+    SCAN_OK = 0,
+    SCAN_ERR_NO_INTERFACE,
+    SCAN_ERR_POWER_OFF,
+    SCAN_ERR_FAILED,
+    SCAN_ERR_NO_MEMORY,
+    SCAN_ERR_DENIED,
+    SCAN_ERR_REMOVED
+} ScanOutcome;
+
+static ScanOutcome scan_handle(const WfWlanOps *ops, HANDLE handle, const GUID *guid,
+                               NotifyCtx *ctx, uint32_t timeout_ms, ScanRecord **out_records,
+                               int32_t *out_count) {
+    *out_records = NULL;
+    *out_count = 0;
+    AcquireSRWLockExclusive(&ctx->lock);
+    ctx->scan_complete = 0;
+    ctx->scan_fail = 0;
+    int already_removed = ctx->removed;
+    ReleaseSRWLockExclusive(&ctx->lock);
+    if (already_removed) {
+        return SCAN_ERR_REMOVED;
+    }
+    DWORD r = ops->scan(handle, guid, NULL, NULL, NULL);
+    if (r != ERROR_SUCCESS) {
+        if (r == ERROR_ACCESS_DENIED) {
+            location_mark_denied();
+            return SCAN_ERR_DENIED;
+        }
+        if (r == ERROR_NDIS_DOT11_POWER_STATE_INVALID) {
+            return SCAN_ERR_POWER_OFF;
+        }
+        if (r == ERROR_NOT_ENOUGH_MEMORY) {
+            return SCAN_ERR_NO_MEMORY;
+        }
+        if (is_no_service_error(r)) {
+            return SCAN_ERR_NO_INTERFACE;
+        }
+        return SCAN_ERR_FAILED;
+    }
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+    int complete = 0, failed = 0, removed = 0;
+    AcquireSRWLockExclusive(&ctx->lock);
+    for (;;) {
+        if (ctx->scan_complete || ctx->scan_fail || ctx->removed) {
+            break;
+        }
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            break;
+        }
+        ULONGLONG left = deadline - now;
+        DWORD ms = left > 0xFFFFFFFFu ? 0xFFFFFFFFu : (DWORD)left;
+        SleepConditionVariableSRW(&ctx->cv, &ctx->lock, ms, 0);
+    }
+    complete = ctx->scan_complete;
+    failed = ctx->scan_fail;
+    removed = ctx->removed;
+    ReleaseSRWLockExclusive(&ctx->lock);
+    (void)complete;
+    if (removed) {
+        return SCAN_ERR_REMOVED;
+    }
+    if (failed) {
+        return SCAN_ERR_FAILED;
+    }
+    WLAN_BSS_LIST *bss_list = NULL;
+    r = ops->get_network_bss_list(handle, guid, NULL, dot11_BSS_type_any, FALSE, NULL,
+                                  &bss_list);
+    if (r != ERROR_SUCCESS) {
+        if (bss_list != NULL) {
+            ops->free_memory(bss_list);
+        }
+        if (r == ERROR_ACCESS_DENIED) {
+            location_mark_denied();
+            return SCAN_ERR_DENIED;
+        }
+        if (r == ERROR_NDIS_DOT11_POWER_STATE_INVALID) {
+            return SCAN_ERR_POWER_OFF;
+        }
+        if (r == ERROR_NOT_ENOUGH_MEMORY) {
+            return SCAN_ERR_NO_MEMORY;
+        }
+        if (is_no_service_error(r)) {
+            return SCAN_ERR_NO_INTERFACE;
+        }
+        return SCAN_ERR_FAILED;
+    }
+    if (bss_list == NULL) {
+        return SCAN_OK;
+    }
+    DWORD items = bss_list->dwNumberOfItems;
+    if (items == 0) {
+        ops->free_memory(bss_list);
+        return SCAN_OK;
+    }
+    if ((size_t)items > SIZE_MAX / sizeof(ScanRecord)) {
+        ops->free_memory(bss_list);
+        return SCAN_ERR_NO_MEMORY;
+    }
+    ScanRecord *records = (ScanRecord *)calloc((size_t)items, sizeof(ScanRecord));
+    if (records == NULL) {
+        ops->free_memory(bss_list);
+        return SCAN_ERR_NO_MEMORY;
+    }
+    int32_t count = 0;
+    const WLAN_BSS_ENTRY *entries = &bss_list->wlanBssEntries[0];
+    for (DWORD i = 0; i < items; ++i) {
+        const WLAN_BSS_ENTRY *e = &entries[i];
+        uint32_t len = e->dot11Ssid.uSSIDLength;
+        if (len == 0 || len > 32u || len >= WF_SSID_CAP) {
+            continue;
+        }
+        if (!ssid_usable(e->dot11Ssid.ucSSID, len)) {
+            continue;
+        }
+        ScanRecord *rec = &records[count];
+        memcpy(rec->ssid, e->dot11Ssid.ucSSID, len);
+        rec->ssid_len = len;
+        rec->bssid_len = format_bssid(e->dot11Bssid, rec->bssid);
+        rec->rssi = (int32_t)e->lRssi;
+        rec->phy = map_phy(e->dot11BssPhyType);
+        rec->security = security_from_bss(e);
+        ++count;
+    }
+    ops->free_memory(bss_list);
+    if (count == 0) {
+        free(records);
+        return SCAN_OK;
+    }
+    *out_records = records;
+    *out_count = count;
+    return SCAN_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Async scan job                                                             */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    volatile LONG state;
+    int32_t count;
+    ScanRecord *records;
+    HANDLE thread;
+} ScanJob;
+
+static void scan_finish(ScanJob *job, int32_t state, ScanRecord *records, int32_t count) {
+    job->records = records;
+    job->count = count;
+    InterlockedExchange(&job->state, (LONG)state);
+}
+
+static DWORD WINAPI scan_worker(LPVOID param) {
+    ScanJob *job = (ScanJob *)param;
+    const WfWlanOps *ops = current_ops();
+    AcquireSRWLockShared(&g_config_lock);
+    uint32_t timeout_ms = g_scan_timeout_ms;
+    ReleaseSRWLockShared(&g_config_lock);
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    DWORD r = ops->open_handle(2u, NULL, &negotiated, &handle);
+    if (r != ERROR_SUCCESS || handle == NULL) {
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        scan_finish(job, r == ERROR_NOT_ENOUGH_MEMORY ? WF_SCAN_ERR_NO_MEMORY
+                                                      : WF_SCAN_ERR_NO_INTERFACE,
+                    NULL, 0);
+        return 0;
+    }
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    r = ops->enum_interfaces(handle, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL || list->dwNumberOfItems == 0) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        ops->close_handle(handle, NULL);
+        scan_finish(job, r == ERROR_NOT_ENOUGH_MEMORY ? WF_SCAN_ERR_NO_MEMORY
+                                                      : WF_SCAN_ERR_NO_INTERFACE,
+                    NULL, 0);
+        return 0;
+    }
+    IfaceInfo chosen;
+    int radio = -1;
+    int sel = select_from_list(ops, handle, list, &chosen, &radio);
+    ops->free_memory(list);
+    if (sel == -1) {
+        ops->close_handle(handle, NULL);
+        scan_finish(job, WF_SCAN_ERR_NO_INTERFACE, NULL, 0);
+        return 0;
+    }
+    if (sel == -2) {
+        ops->close_handle(handle, NULL);
+        scan_finish(job, WF_SCAN_ERR_POWER_OFF, NULL, 0);
+        return 0;
+    }
+    if (sel == -3) {
+        ops->close_handle(handle, NULL);
+        scan_finish(job, WF_SCAN_ERR_NO_MEMORY, NULL, 0);
+        return 0;
+    }
+    (void)radio;
+    NotifyCtx ctx;
+    notify_init(&ctx, &chosen.guid);
+    if (!register_acm_notifications(ops, handle, &ctx)) {
+        ops->close_handle(handle, NULL);
+        scan_finish(job, WF_SCAN_ERR_SCAN_FAILED, NULL, 0);
+        return 0;
+    }
+    ScanRecord *records = NULL;
+    int32_t count = 0;
+    ScanOutcome outcome = scan_handle(ops, handle, &chosen.guid, &ctx, timeout_ms,
+                                      &records, &count);
+    unregister_notifications(ops, handle);
+    ops->close_handle(handle, NULL);
+    int32_t state = WF_SCAN_ERR_SCAN_FAILED;
+    switch (outcome) {
+        case SCAN_OK:
+            location_note_allowed();
+            state = WF_SCAN_DONE;
+            break;
+        case SCAN_ERR_NO_INTERFACE:
+        case SCAN_ERR_REMOVED:
+            state = WF_SCAN_ERR_NO_INTERFACE;
+            break;
+        case SCAN_ERR_POWER_OFF:
+            state = WF_SCAN_ERR_POWER_OFF;
+            break;
+        case SCAN_ERR_NO_MEMORY:
+            state = WF_SCAN_ERR_NO_MEMORY;
+            break;
+        case SCAN_ERR_DENIED:
+            state = WF_SCAN_ERR_SCAN_FAILED;
+            break;
+        case SCAN_ERR_FAILED:
+        default:
+            state = WF_SCAN_ERR_SCAN_FAILED;
+            break;
+    }
+    if (outcome != SCAN_OK) {
+        free(records);
+        records = NULL;
+        count = 0;
+    }
+    scan_finish(job, state, records, count);
+    return 0;
 }
 
 uint64_t wf_scan_start(void) {
-    return 0;
+    ScanJob *job = (ScanJob *)calloc(1, sizeof(ScanJob));
+    if (job == NULL) {
+        return 0;
+    }
+    job->state = WF_SCAN_PENDING;
+    HANDLE thread = CreateThread(NULL, 0, scan_worker, job, 0, NULL);
+    if (thread == NULL) {
+        free(job);
+        return 0;
+    }
+    job->thread = thread;
+    return (uint64_t)(uintptr_t)job;
 }
 
 int32_t wf_scan_poll(uint64_t handle) {
-    (void)handle;
-    return WF_SCAN_ERR_INVALID_HANDLE;
+    if (handle == 0) {
+        return WF_SCAN_ERR_INVALID_HANDLE;
+    }
+    ScanJob *job = (ScanJob *)(uintptr_t)handle;
+    LONG state = InterlockedCompareExchange(&job->state, 0, 0);
+    return (int32_t)state;
 }
 
 int32_t wf_scan_count(uint64_t handle) {
-    (void)handle;
-    return 0;
+    if (handle == 0) {
+        return 0;
+    }
+    ScanJob *job = (ScanJob *)(uintptr_t)handle;
+    LONG state = InterlockedCompareExchange(&job->state, 0, 0);
+    if (state != WF_SCAN_DONE) {
+        return 0;
+    }
+    return job->count;
 }
 
 int32_t wf_scan_at(uint64_t handle, int32_t idx,
                    uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
                    uint8_t *bssid, uint64_t bssid_cap, uint64_t *bssid_len,
                    int32_t *rssi, int32_t *phy, int32_t *security) {
-    (void)handle;
-    (void)idx;
-    (void)ssid;
-    (void)ssid_cap;
-    (void)bssid;
-    (void)bssid_cap;
     if (ssid_len != NULL) {
         *ssid_len = 0;
     }
@@ -88,47 +1597,694 @@ int32_t wf_scan_at(uint64_t handle, int32_t idx,
     if (security != NULL) {
         *security = 0;
     }
-    return -1;
+    if (handle == 0) {
+        return -1;
+    }
+    ScanJob *job = (ScanJob *)(uintptr_t)handle;
+    LONG state = InterlockedCompareExchange(&job->state, 0, 0);
+    if (state != WF_SCAN_DONE || idx < 0 || idx >= job->count || job->records == NULL) {
+        return -1;
+    }
+    const ScanRecord *rec = &job->records[idx];
+    if ((uint64_t)rec->ssid_len > ssid_cap || ssid == NULL) {
+        return -2;
+    }
+    memcpy(ssid, rec->ssid, rec->ssid_len);
+    if (ssid_len != NULL) {
+        *ssid_len = rec->ssid_len;
+    }
+    if (bssid != NULL && bssid_len != NULL && rec->bssid_len > 0 &&
+        (uint64_t)rec->bssid_len <= bssid_cap) {
+        memcpy(bssid, rec->bssid, rec->bssid_len);
+        *bssid_len = rec->bssid_len;
+    }
+    if (rssi != NULL) {
+        *rssi = rec->rssi;
+    }
+    if (phy != NULL) {
+        *phy = rec->phy;
+    }
+    if (security != NULL) {
+        *security = rec->security;
+    }
+    return 0;
 }
 
 void wf_scan_release(uint64_t handle) {
-    (void)handle;
+    if (handle == 0) {
+        return;
+    }
+    ScanJob *job = (ScanJob *)(uintptr_t)handle;
+    if (job->thread != NULL) {
+        WaitForSingleObject(job->thread, INFINITE);
+        CloseHandle(job->thread);
+    }
+    free(job->records);
+    free(job);
 }
 
-uint64_t wf_join_start(const uint8_t *ssid, uint64_t len) {
-    (void)ssid;
-    (void)len;
+/* ------------------------------------------------------------------------- */
+/* Profiles: saved networks and SSID matching                                 */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    uint32_t len;
+    uint8_t data[WF_SSID_CAP];
+} SavedName;
+
+static SRWLOCK g_pref_lock = SRWLOCK_INIT;
+static SavedName *g_pref_names = NULL;
+static size_t g_pref_count = 0;
+static int g_pref_valid = 0;
+
+static void clear_preferred_locked(void) {
+    free(g_pref_names);
+    g_pref_names = NULL;
+    g_pref_count = 0;
+    g_pref_valid = 0;
+}
+
+static int add_saved_name(SavedName **names, size_t *count, size_t *cap,
+                          const uint8_t *ssid, size_t len) {
+    for (size_t i = 0; i < *count; ++i) {
+        if ((*names)[i].len == len && memcmp((*names)[i].data, ssid, len) == 0) {
+            return 1;
+        }
+    }
+    if (*count == *cap) {
+        size_t next = *cap == 0 ? 8u : *cap * 2u;
+        if (next < *cap || next > SIZE_MAX / sizeof(SavedName)) {
+            return 0;
+        }
+        SavedName *grown = (SavedName *)realloc(*names, next * sizeof(SavedName));
+        if (grown == NULL) {
+            return 0;
+        }
+        *names = grown;
+        *cap = next;
+    }
+    SavedName *slot = &(*names)[(*count)++];
+    memset(slot, 0, sizeof(*slot));
+    slot->len = (uint32_t)len;
+    memcpy(slot->data, ssid, len);
+    return 1;
+}
+
+typedef int (*ProfileVisitor)(void *ctx, const uint8_t *ssid, uint32_t len,
+                              const wchar_t *profile_name, DOT11_BSS_TYPE bss_type);
+
+static int visit_profiles_on_interface(const WfWlanOps *ops, HANDLE handle, const GUID *guid,
+                                       ProfileVisitor visitor, void *visitor_ctx,
+                                       int *list_ok_out) {
+    if (list_ok_out != NULL) {
+        *list_ok_out = 0;
+    }
+    WLAN_PROFILE_INFO_LIST *list = NULL;
+    DWORD r = ops->get_profile_list(handle, guid, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        return 0;
+    }
+    if (list_ok_out != NULL) {
+        *list_ok_out = 1;
+    }
+    int stop = 0;
+    for (DWORD i = 0; i < list->dwNumberOfItems && !stop; ++i) {
+        const WLAN_PROFILE_INFO *pi = &list->ProfileInfo[i];
+        size_t plen = 0;
+        while (plen < 255u && pi->strProfileName[plen] != L'\0') {
+            ++plen;
+        }
+        if (plen == 0) {
+            continue;
+        }
+        wchar_t profile_name[256];
+        memcpy(profile_name, pi->strProfileName, plen * sizeof(wchar_t));
+        profile_name[plen] = L'\0';
+        LPWSTR xml = NULL;
+        DWORD flags = 0; /* No WLAN_PROFILE_GET_PLAINTEXT_KEY: never read keys. */
+        DWORD access = 0;
+        r = ops->get_profile(handle, guid, profile_name, NULL, &xml, &flags, &access);
+        if (r != ERROR_SUCCESS || xml == NULL) {
+            if (xml != NULL) {
+                ops->free_memory(xml);
+            }
+            continue;
+        }
+        uint8_t ssid[WF_SSID_CAP];
+        size_t ssid_len = 0;
+        DOT11_BSS_TYPE bss_type = dot11_BSS_type_infrastructure;
+        if (parse_profile_ssid(xml, ssid, &ssid_len, &bss_type) &&
+            ssid_usable(ssid, ssid_len)) {
+            if (visitor(visitor_ctx, ssid, (uint32_t)ssid_len, profile_name, bss_type) != 0) {
+                stop = 1;
+            }
+        }
+        ops->free_memory(xml);
+    }
+    ops->free_memory(list);
     return 0;
 }
 
-int32_t wf_join_poll(uint64_t handle) {
-    (void)handle;
-    return WF_JOIN_ERR_INVALID_HANDLE;
-}
+typedef struct {
+    SavedName **names;
+    size_t *count;
+    size_t *cap;
+    int oom;
+} PreferredCollect;
 
-int32_t wf_join_detail(uint64_t handle) {
-    (void)handle;
+static int preferred_visitor(void *vctx, const uint8_t *ssid, uint32_t len,
+                             const wchar_t *profile_name, DOT11_BSS_TYPE bss_type) {
+    (void)profile_name;
+    (void)bss_type;
+    PreferredCollect *c = (PreferredCollect *)vctx;
+    if (!add_saved_name(c->names, c->count, c->cap, ssid, len)) {
+        c->oom = 1;
+        return 1;
+    }
     return 0;
-}
-
-void wf_join_release(uint64_t handle) {
-    (void)handle;
 }
 
 int32_t wf_preferred_refresh(void) {
-    return -1;
+    const WfWlanOps *ops = current_ops();
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    DWORD r = ops->open_handle(2u, NULL, &negotiated, &handle);
+    if (r != ERROR_SUCCESS || handle == NULL) {
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        AcquireSRWLockExclusive(&g_pref_lock);
+        clear_preferred_locked();
+        ReleaseSRWLockExclusive(&g_pref_lock);
+        return -1;
+    }
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    r = ops->enum_interfaces(handle, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL || list->dwNumberOfItems == 0) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        ops->close_handle(handle, NULL);
+        AcquireSRWLockExclusive(&g_pref_lock);
+        clear_preferred_locked();
+        ReleaseSRWLockExclusive(&g_pref_lock);
+        return -1;
+    }
+    SavedName *names = NULL;
+    size_t count = 0, cap = 0;
+    int any_list_ok = 0;
+    int failed = 0;
+    for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+        int list_ok = 0;
+        PreferredCollect collect = {&names, &count, &cap, 0};
+        visit_profiles_on_interface(ops, handle, &list->InterfaceInfo[i].InterfaceGuid,
+                                    preferred_visitor, &collect, &list_ok);
+        if (list_ok) {
+            any_list_ok = 1;
+        }
+        if (collect.oom) {
+            failed = 1;
+            break;
+        }
+    }
+    ops->free_memory(list);
+    ops->close_handle(handle, NULL);
+    if (failed || !any_list_ok) {
+        free(names);
+        AcquireSRWLockExclusive(&g_pref_lock);
+        clear_preferred_locked();
+        ReleaseSRWLockExclusive(&g_pref_lock);
+        return -1;
+    }
+    AcquireSRWLockExclusive(&g_pref_lock);
+    free(g_pref_names);
+    g_pref_names = names;
+    g_pref_count = count;
+    g_pref_valid = 1;
+    ReleaseSRWLockExclusive(&g_pref_lock);
+    return (int32_t)count;
 }
 
 int32_t wf_preferred_count(void) {
-    return 0;
+    AcquireSRWLockShared(&g_pref_lock);
+    int32_t count = (g_pref_valid && g_pref_count <= (size_t)INT32_MAX)
+                        ? (int32_t)g_pref_count
+                        : 0;
+    ReleaseSRWLockShared(&g_pref_lock);
+    return count;
 }
 
 int32_t wf_preferred_at(int32_t idx, uint8_t *out, uint64_t cap, uint64_t *out_len) {
-    (void)idx;
-    (void)out;
-    (void)cap;
     if (out_len != NULL) {
         *out_len = 0;
     }
-    return -1;
+    AcquireSRWLockShared(&g_pref_lock);
+    if (!g_pref_valid || idx < 0 || (size_t)idx >= g_pref_count) {
+        ReleaseSRWLockShared(&g_pref_lock);
+        return -1;
+    }
+    const SavedName *name = &g_pref_names[idx];
+    uint64_t len = name->len;
+    if (out_len != NULL) {
+        *out_len = len;
+    }
+    if (out == NULL || len > cap) {
+        ReleaseSRWLockShared(&g_pref_lock);
+        return -1;
+    }
+    if (len > 0) {
+        memcpy(out, name->data, (size_t)len);
+    }
+    ReleaseSRWLockShared(&g_pref_lock);
+    return 0;
+}
+
+static int wildcard_same_ssid(const uint8_t *a, uint32_t alen, const uint8_t *b, uint32_t blen) {
+    return alen == blen && memcmp(a, b, alen) == 0;
+}
+
+typedef struct {
+    const uint8_t *target;
+    uint32_t target_len;
+    int found;
+    wchar_t profile[256];
+    DOT11_BSS_TYPE bss_type;
+} FindProfile;
+
+static int find_profile_visitor(void *vctx, const uint8_t *ssid, uint32_t len,
+                                const wchar_t *profile_name, DOT11_BSS_TYPE bss_type) {
+    FindProfile *f = (FindProfile *)vctx;
+    if (!wildcard_same_ssid(ssid, len, f->target, f->target_len)) {
+        return 0;
+    }
+    size_t n = 0;
+    while (n < 255u && profile_name[n] != L'\0') {
+        ++n;
+    }
+    memcpy(f->profile, profile_name, n * sizeof(wchar_t));
+    f->profile[n] = L'\0';
+    f->bss_type = bss_type;
+    f->found = 1;
+    return 1;
+}
+
+static int find_profile_for_ssid(const WfWlanOps *ops, HANDLE handle, const GUID *guid,
+                                 const uint8_t *target, uint32_t target_len,
+                                 FindProfile *out) {
+    memset(out, 0, sizeof(*out));
+    out->target = target;
+    out->target_len = target_len;
+    out->bss_type = dot11_BSS_type_infrastructure;
+    visit_profiles_on_interface(ops, handle, guid, find_profile_visitor, out, NULL);
+    return out->found;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Async join job                                                             */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    volatile LONG state;
+    int32_t detail;
+    uint32_t ssid_len;
+    uint8_t ssid[WF_SSID_CAP];
+    HANDLE thread;
+} JoinJob;
+
+static void join_finish(JoinJob *job, int32_t state, int32_t detail) {
+    job->detail = detail;
+    InterlockedExchange(&job->state, (LONG)state);
+}
+
+/* 1 connected to target, 0 not connected/other network, -1 access denied, -2 gone. */
+static int query_connected_target(const WfWlanOps *ops, HANDLE handle, const GUID *guid,
+                                  const uint8_t *target, uint32_t target_len) {
+    DWORD size = 0;
+    PVOID data = NULL;
+    DWORD r = ops->query_interface(handle, guid, wlan_intf_opcode_current_connection, NULL,
+                                   &size, &data, NULL);
+    if (r == ERROR_ACCESS_DENIED) {
+        if (data != NULL) {
+            ops->free_memory(data);
+        }
+        return -1;
+    }
+    if (r != ERROR_SUCCESS || data == NULL) {
+        if (data != NULL) {
+            ops->free_memory(data);
+        }
+        if (is_no_service_error(r)) {
+            return -2;
+        }
+        return 0;
+    }
+    int result = 0;
+    if (size >= sizeof(WLAN_CONNECTION_ATTRIBUTES)) {
+        const WLAN_CONNECTION_ATTRIBUTES *attrs =
+            (const WLAN_CONNECTION_ATTRIBUTES *)data;
+        if (attrs->isState == wlan_interface_state_connected) {
+            const DOT11_SSID *dot11 = &attrs->wlanAssociationAttributes.dot11Ssid;
+            if (dot11->uSSIDLength == target_len && target_len <= 32u &&
+                memcmp(dot11->ucSSID, target, target_len) == 0) {
+                result = 1;
+            }
+        }
+    }
+    ops->free_memory(data);
+    return result;
+}
+
+static DWORD WINAPI join_worker(LPVOID param) {
+    JoinJob *job = (JoinJob *)param;
+    const WfWlanOps *ops = current_ops();
+    AcquireSRWLockShared(&g_config_lock);
+    uint32_t scan_timeout_ms = g_scan_timeout_ms;
+    uint32_t join_timeout_ms = g_join_timeout_ms;
+    uint32_t join_poll_ms = g_join_poll_ms;
+    ReleaseSRWLockShared(&g_config_lock);
+
+    if (!is_utf8(job->ssid, job->ssid_len) || job->ssid_len == 0 || job->ssid_len > 32u) {
+        join_finish(job, WF_JOIN_ERR_NO_INTERFACE, 0);
+        return 0;
+    }
+    HANDLE handle = NULL;
+    DWORD negotiated = 0;
+    DWORD r = ops->open_handle(2u, NULL, &negotiated, &handle);
+    if (r != ERROR_SUCCESS || handle == NULL) {
+        if (handle != NULL) {
+            ops->close_handle(handle, NULL);
+        }
+        join_finish(job, r == ERROR_ACCESS_DENIED ? WF_JOIN_ERR_REJECTED
+                                                  : WF_JOIN_ERR_NO_INTERFACE,
+                    (int32_t)r);
+        return 0;
+    }
+    WLAN_INTERFACE_INFO_LIST *list = NULL;
+    r = ops->enum_interfaces(handle, NULL, &list);
+    if (r != ERROR_SUCCESS || list == NULL || list->dwNumberOfItems == 0) {
+        if (list != NULL) {
+            ops->free_memory(list);
+        }
+        ops->close_handle(handle, NULL);
+        join_finish(job, WF_JOIN_ERR_NO_INTERFACE, (int32_t)r);
+        return 0;
+    }
+
+    int found_connected = 0;
+    int access_denied = 0;
+    int any_not_off = 0;
+    int best_score = -1;
+    IfaceInfo chosen;
+    memset(&chosen, 0, sizeof(chosen));
+    FindProfile chosen_profile;
+    memset(&chosen_profile, 0, sizeof(chosen_profile));
+    int have_chosen = 0;
+
+    for (DWORD i = 0; i < list->dwNumberOfItems && !found_connected; ++i) {
+        const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
+        int radio = query_radio_state(ops, handle, &ii->InterfaceGuid);
+        if (radio == 0) {
+            continue;
+        }
+        any_not_off = 1;
+        if (ii->isState == wlan_interface_state_connected) {
+            int q = query_connected_target(ops, handle, &ii->InterfaceGuid, job->ssid,
+                                           job->ssid_len);
+            if (q == 1) {
+                found_connected = 1;
+                break;
+            }
+            if (q == -1) {
+                access_denied = 1;
+            }
+        }
+        FindProfile fp;
+        int has_profile = find_profile_for_ssid(ops, handle, &ii->InterfaceGuid, job->ssid,
+                                                job->ssid_len, &fp);
+        int score = state_rank(ii->isState) + (radio == 1 ? 200 : 100) +
+                    (has_profile ? 400 : 0);
+        if (score > best_score) {
+            best_score = score;
+            copy_iface_info(&chosen, ii);
+            chosen_profile = fp;
+            have_chosen = has_profile;
+        }
+    }
+    ops->free_memory(list);
+
+    if (found_connected) {
+        ops->close_handle(handle, NULL);
+        join_finish(job, WF_JOIN_OK, 0);
+        return 0;
+    }
+    if (!any_not_off) {
+        ops->close_handle(handle, NULL);
+        join_finish(job, WF_JOIN_ERR_POWER_OFF, 0);
+        return 0;
+    }
+    if (!have_chosen) {
+        int banned = access_denied;
+        ops->close_handle(handle, NULL);
+        join_finish(job, banned ? WF_JOIN_ERR_REJECTED : WF_JOIN_ERR_NOT_CONNECTED,
+                    banned ? (int32_t)ERROR_ACCESS_DENIED : (int32_t)ERROR_NOT_FOUND);
+        return 0;
+    }
+
+    NotifyCtx ctx;
+    notify_init(&ctx, &chosen.guid);
+    if (!register_acm_notifications(ops, handle, &ctx)) {
+        ops->close_handle(handle, NULL);
+        join_finish(job, WF_JOIN_ERR_NOT_CONNECTED, 0);
+        return 0;
+    }
+
+    ScanRecord *records = NULL;
+    int32_t record_count = 0;
+    ScanOutcome outcome = scan_handle(ops, handle, &chosen.guid, &ctx, scan_timeout_ms,
+                                      &records, &record_count);
+    int target_seen = 0;
+    for (int32_t i = 0; i < record_count; ++i) {
+        if (wildcard_same_ssid(records[i].ssid, records[i].ssid_len, job->ssid,
+                               job->ssid_len)) {
+            target_seen = 1;
+            break;
+        }
+    }
+    free(records);
+    if (outcome != SCAN_OK) {
+        unregister_notifications(ops, handle);
+        ops->close_handle(handle, NULL);
+        int32_t code = WF_JOIN_ERR_NOT_CONNECTED;
+        int32_t detail = 0;
+        switch (outcome) {
+            case SCAN_ERR_NO_INTERFACE:
+            case SCAN_ERR_REMOVED:
+                code = WF_JOIN_ERR_NO_INTERFACE;
+                break;
+            case SCAN_ERR_POWER_OFF:
+                code = WF_JOIN_ERR_POWER_OFF;
+                break;
+            case SCAN_ERR_DENIED:
+                code = WF_JOIN_ERR_REJECTED;
+                detail = (int32_t)ERROR_ACCESS_DENIED;
+                break;
+            case SCAN_ERR_NO_MEMORY:
+                code = WF_JOIN_ERR_INVALID_HANDLE;
+                break;
+            case SCAN_ERR_FAILED:
+            default:
+                code = WF_JOIN_ERR_NOT_CONNECTED;
+                break;
+        }
+        join_finish(job, code, detail);
+        return 0;
+    }
+    if (!target_seen) {
+        unregister_notifications(ops, handle);
+        ops->close_handle(handle, NULL);
+        join_finish(job, WF_JOIN_ERR_NOT_IN_SCAN, 0);
+        return 0;
+    }
+
+    DOT11_SSID dot11;
+    memset(&dot11, 0, sizeof(dot11));
+    dot11.uSSIDLength = (ULONG)job->ssid_len;
+    memcpy(dot11.ucSSID, job->ssid, job->ssid_len);
+    WLAN_CONNECTION_PARAMETERS params;
+    memset(&params, 0, sizeof(params));
+    params.wlanConnectionMode = wlan_connection_mode_profile;
+    params.strProfile = chosen_profile.profile;
+    params.pDot11Ssid = &dot11;
+    params.pDesiredBssidList = NULL;
+    params.dot11BssType = chosen_profile.bss_type;
+    params.dwFlags = 0;
+
+    AcquireSRWLockExclusive(&ctx.lock);
+    ctx.connect_failed = 0;
+    ctx.connect_event = 0;
+    ctx.fail_reason = 0;
+    int removed_before = ctx.removed;
+    ReleaseSRWLockExclusive(&ctx.lock);
+    if (removed_before) {
+        unregister_notifications(ops, handle);
+        ops->close_handle(handle, NULL);
+        join_finish(job, WF_JOIN_ERR_NO_INTERFACE, 0);
+        return 0;
+    }
+
+    r = ops->connect(handle, &chosen.guid, &params, NULL);
+    if (r != ERROR_SUCCESS) {
+        AcquireSRWLockExclusive(&ctx.lock);
+        int removed = ctx.removed;
+        ReleaseSRWLockExclusive(&ctx.lock);
+        unregister_notifications(ops, handle);
+        ops->close_handle(handle, NULL);
+        int32_t code = WF_JOIN_ERR_REJECTED;
+        if (removed) {
+            code = WF_JOIN_ERR_NO_INTERFACE;
+        } else if (r == ERROR_NDIS_DOT11_POWER_STATE_INVALID) {
+            code = WF_JOIN_ERR_POWER_OFF;
+        }
+        join_finish(job, code, (int32_t)r);
+        return 0;
+    }
+
+    int32_t final_code = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;
+    int32_t final_detail = 0;
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)join_timeout_ms;
+    for (;;) {
+        int q = query_connected_target(ops, handle, &chosen.guid, job->ssid, job->ssid_len);
+        if (q == 1) {
+            final_code = WF_JOIN_OK;
+            final_detail = 0;
+            break;
+        }
+        if (q == -1) {
+            location_mark_denied();
+            final_code = WF_JOIN_ERR_REJECTED;
+            final_detail = (int32_t)ERROR_ACCESS_DENIED;
+            break;
+        }
+        if (q == -2) {
+            final_code = WF_JOIN_ERR_NO_INTERFACE;
+            final_detail = 0;
+            break;
+        }
+        int removed = 0, failed = 0, event = 0;
+        int32_t reason = 0;
+        AcquireSRWLockExclusive(&ctx.lock);
+        removed = ctx.removed;
+        failed = ctx.connect_failed;
+        event = ctx.connect_event;
+        reason = ctx.fail_reason;
+        if (event) {
+            ctx.connect_event = 0;
+        }
+        ReleaseSRWLockExclusive(&ctx.lock);
+        if (removed) {
+            final_code = WF_JOIN_ERR_NO_INTERFACE;
+            final_detail = 0;
+            break;
+        }
+        if (failed) {
+            final_code = WF_JOIN_ERR_NOT_CONNECTED;
+            final_detail = reason;
+            break;
+        }
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            final_code = WF_JOIN_ERR_ACCEPTED_NO_CONNECT;
+            final_detail = 0;
+            break;
+        }
+        ULONGLONG left = deadline - now;
+        DWORD wait_ms = join_poll_ms;
+        if ((ULONGLONG)wait_ms > left) {
+            wait_ms = left > 0xFFFFFFFFu ? 0xFFFFFFFFu : (DWORD)left;
+        }
+        if (wait_ms == 0) {
+            wait_ms = 1;
+        }
+        AcquireSRWLockExclusive(&ctx.lock);
+        if (!ctx.removed && !ctx.connect_failed && !ctx.connect_event) {
+            SleepConditionVariableSRW(&ctx.cv, &ctx.lock, wait_ms, 0);
+        }
+        ReleaseSRWLockExclusive(&ctx.lock);
+    }
+    unregister_notifications(ops, handle);
+    ops->close_handle(handle, NULL);
+    join_finish(job, final_code, final_detail);
+    return 0;
+}
+
+uint64_t wf_join_start(const uint8_t *ssid, uint64_t len) {
+    if (ssid == NULL || len == 0 || len >= WF_SSID_CAP) {
+        return 0;
+    }
+    JoinJob *job = (JoinJob *)calloc(1, sizeof(JoinJob));
+    if (job == NULL) {
+        return 0;
+    }
+    job->state = WF_JOIN_PENDING;
+    job->ssid_len = (uint32_t)len;
+    memcpy(job->ssid, ssid, (size_t)len);
+    HANDLE thread = CreateThread(NULL, 0, join_worker, job, 0, NULL);
+    if (thread == NULL) {
+        free(job);
+        return 0;
+    }
+    job->thread = thread;
+    return (uint64_t)(uintptr_t)job;
+}
+
+int32_t wf_join_poll(uint64_t handle) {
+    if (handle == 0) {
+        return WF_JOIN_ERR_INVALID_HANDLE;
+    }
+    JoinJob *job = (JoinJob *)(uintptr_t)handle;
+    LONG state = InterlockedCompareExchange(&job->state, 0, 0);
+    return (int32_t)state;
+}
+
+int32_t wf_join_detail(uint64_t handle) {
+    if (handle == 0) {
+        return 0;
+    }
+    JoinJob *job = (JoinJob *)(uintptr_t)handle;
+    if (InterlockedCompareExchange(&job->state, 0, 0) == WF_JOIN_PENDING) {
+        return 0;
+    }
+    return job->detail;
+}
+
+void wf_join_release(uint64_t handle) {
+    if (handle == 0) {
+        return;
+    }
+    JoinJob *job = (JoinJob *)(uintptr_t)handle;
+    if (job->thread != NULL) {
+        WaitForSingleObject(job->thread, INFINITE);
+        CloseHandle(job->thread);
+    }
+    free(job);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Test state reset                                                           */
+/* ------------------------------------------------------------------------- */
+
+void wf_wifi_test_reset_state(void) {
+    wf_wifi_test_set_timeouts(WF_SCAN_TIMEOUT_MS, WF_JOIN_TIMEOUT_MS, WF_JOIN_POLL_MS,
+                              WF_LOCATION_RECHECK_MS);
+    AcquireSRWLockExclusive(&g_loc_lock);
+    g_loc_initialized = 0;
+    g_loc_status = WF_LOCATION_UNKNOWN;
+    g_loc_last_probe = 0;
+    ReleaseSRWLockExclusive(&g_loc_lock);
+    AcquireSRWLockExclusive(&g_pref_lock);
+    clear_preferred_locked();
+    ReleaseSRWLockExclusive(&g_pref_lock);
 }
