@@ -442,7 +442,24 @@ static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int
     free(w);
 }
 
-/* Wrapped, centered paragraph. */
+static float paragraph_units_height(const uint16_t *units, size_t count,
+                                    IDWriteTextFormat *fmt, float width) {
+    if (!g_dwrite || count == 0) return 0.0f;
+    IDWriteTextLayout *layout = NULL;
+    if (FAILED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)units, (UINT32)count,
+                                                  fmt, width, 10000.0f, &layout))) {
+        return 1e9f;
+    }
+    DWRITE_TEXT_METRICS metrics;
+    memset(&metrics, 0, sizeof(metrics));
+    layout->lpVtbl->GetMetrics(layout, &metrics);
+    layout->lpVtbl->Release(layout);
+    return metrics.height;
+}
+
+/* Wrapped, centered paragraph. When the available height is capped (hostile
+ * or very long permission text), truncate at a codepoint boundary and append
+ * an ellipsis so no line is sliced in half by the clip box. */
 static void draw_paragraph(ID2D1RenderTarget *rt, const WfStr *s, float size, int weight,
                            WfColor color, WfRect rect) {
     if (!s || !s->data || s->len == 0 || rect_empty(rect) || color.a <= 0.0f) return;
@@ -454,8 +471,49 @@ static void draw_paragraph(ID2D1RenderTarget *rt, const WfStr *s, float size, in
         free(w);
         return;
     }
+    const uint16_t *draw_w = w;
+    size_t draw_units = units;
+    uint16_t *truncated = NULL;
+    float full_h = paragraph_units_height(w, units, fmt, rect.w);
+    if (full_h > rect.h + 0.01f) {
+        truncated = (uint16_t *)malloc((units + 2) * sizeof(uint16_t));
+        size_t *bounds = (size_t *)malloc((units + 1) * sizeof(size_t));
+        if (truncated && bounds) {
+            size_t ncp = 0, i = 0;
+            bounds[0] = 0;
+            while (i < units) {
+                i++;
+                if (i < units && w[i - 1] >= 0xD800u && w[i - 1] <= 0xDBFFu &&
+                    w[i] >= 0xDC00u && w[i] <= 0xDFFFu) {
+                    i++;
+                }
+                bounds[++ncp] = i;
+            }
+            size_t lo = 0, hi = ncp;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo + 1) / 2;
+                size_t k = bounds[mid];
+                memcpy(truncated, w, k * sizeof(uint16_t));
+                truncated[k] = 0x2026;
+                float h = paragraph_units_height(truncated, k + 1, fmt, rect.w);
+                if (h <= rect.h + 0.01f) lo = mid;
+                else hi = mid - 1;
+            }
+            size_t k = bounds[lo];
+            memcpy(truncated, w, k * sizeof(uint16_t));
+            truncated[k] = 0x2026;
+            truncated[k + 1] = 0;
+            draw_w = truncated;
+            draw_units = k + 1;
+        } else {
+            free(truncated);
+            truncated = NULL;
+        }
+        free(bounds);
+    }
     IDWriteTextLayout *layout = NULL;
-    if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
+    if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)draw_w,
+                                                     (UINT32)draw_units, fmt,
                                                      rect.w, rect.h + 2.0f, &layout))) {
 #ifdef WF_UI_TEST
         debug_check_overhang(layout, "paragraph", rect);
@@ -470,6 +528,7 @@ static void draw_paragraph(ID2D1RenderTarget *rt, const WfStr *s, float size, in
         }
         layout->lpVtbl->Release(layout);
     }
+    free(truncated);
     fmt->lpVtbl->Release(fmt);
     free(w);
 }
