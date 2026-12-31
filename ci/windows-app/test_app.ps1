@@ -520,3 +520,4 @@ if ($script:failures -ne 0) {
     throw "Windows app integration tests failed ($($script:failures) of $($script:checks) checks)"
 }
 Write-Host 'Windows app integration tests passed.'
+exit 0
