@@ -173,7 +173,7 @@ $isolatedEnv = @{
 
 function Invoke-CliFromCmd([string]$Arguments, [string]$OutFile) {
     $batch = Join-Path $runRoot 'cli_cmd.cmd'
-    $content = "@echo off`r`nstart `"`" /b /wait `"$exePath`" $Arguments > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
+    $content = "@echo off`r`n`"$exePath`" $Arguments > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
     [System.IO.File]::WriteAllText($batch, $content, [System.Text.ASCIIEncoding]::new())
     if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
     $r = Invoke-ProcessCapture 'cmd.exe' @('/d', '/c', $batch) $isolatedEnv 30000
@@ -381,7 +381,7 @@ try {
     }
     Check ((-not $secondTimedOut) -and $secondCode -eq 0) ("second start exits promptly with code 0 (timedOut={0}, code={1})" -f $secondTimedOut, $secondCode)
     Check ([WhyfyWin]::CountWindows('WhyfyPopoverWindow', 0) -eq 1) 'second start created no second popover window'
-    Check ((Test-ProcessAlive $proc) -and [WhyfyWin]::TrayIconRegistered($hwnd)) 'first instance and its tray icon remain after the second start'
+    Check ((Is-ProcessAlive $proc) -and [WhyfyWin]::TrayIconRegistered($hwnd)) 'first instance and its tray icon remain after the second start'
     $logAfterSecond = Read-TextIfExists $logPath
     $startLines = ([regex]::Matches($logAfterSecond, 'whyfy starting')).Count
     Check ($startLines -eq 1) 'second start did not start another app loop or log a second startup'
@@ -458,7 +458,7 @@ try {
     Add-ReportLine ("soak summary seconds={0} samples={1} handles base={2} min={3} max={4} end={5} private_mb base={6:N1} min={7:N1} max={8:N1} end={9:N1}" -f $SoakSeconds, $handles.Count, $baseHandles, $hMin, $hMax, $hEnd, ($basePrivate / 1MB), ($mMin / 1MB), ($mMax / 1MB), ($mEnd / 1MB))
     Check ($handleGrowth -le 4 -and $endHandleDelta -le 4) ("handles do not grow over {0}s soak (range {1}, end delta {2})" -f $SoakSeconds, $handleGrowth, $endHandleDelta)
     Check ($memGrowth -le 12.0 -and $endMemDeltaMb -le 10.0) ("private memory does not grow over {0}s soak (range {1:N1} MB, end delta {2:N1} MB)" -f $SoakSeconds, $memGrowth, $endMemDeltaMb)
-    Check (Test-ProcessAlive $proc) 'app is still alive after the soak'
+    Check (Is-ProcessAlive $proc) 'app is still alive after the soak'
 
     # Clean quit through the popover Quit control.
     $opened = Open-PopoverCost $hwnd
