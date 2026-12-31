@@ -191,9 +191,67 @@ if ($rc -ne 0) {
     throw "Failed to compile Windows native tests (exit code $rc)"
 }
 
+if (-not (Test-Path -LiteralPath $testExe -PathType Leaf)) {
+    throw "Compiled Windows native test executable is missing: $testExe"
+}
+
+# Snapshot HKCU Run\Whyfy so the real registry tests are restored even if the
+# test program crashes or aborts (which can skip the C cleanup path).
+$runKeyPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$runKeyExisted = $false
+$savedRunValue = $null
+$savedRunKind = [Microsoft.Win32.RegistryValueKind]::String
+$runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runKeyPath, $false)
+if ($null -ne $runKey) {
+    try {
+        $names = $runKey.GetValueNames()
+        if ($names -contains 'Whyfy') {
+            $runKeyExisted = $true
+            $savedRunValue = $runKey.GetValue('Whyfy', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $savedRunKind = $runKey.GetValueKind('Whyfy')
+        }
+    } finally {
+        $runKey.Close()
+    }
+}
+
 $env:ASAN_OPTIONS = 'halt_on_error=1:detect_leaks=0'
-$testRc = Invoke-Native $testExe @()
-if ($testRc -ne 0) {
-    throw "Windows native tests failed (exit code $testRc)"
+$testStarted = $false
+try {
+    try {
+        $proc = Start-Process -FilePath $testExe -NoNewWindow -PassThru -Wait
+    } catch {
+        throw "Failed to start Windows native tests ($testExe): $($_.Exception.Message)"
+    }
+    if ($null -eq $proc) {
+        throw "Failed to start Windows native tests ($testExe): no process was created"
+    }
+    $testStarted = $true
+    $testRc = $proc.ExitCode
+    if ($null -eq $testRc) {
+        throw 'Windows native tests did not report an exit code'
+    }
+    if ($testRc -ne 0) {
+        throw "Windows native tests failed (exit code $testRc)"
+    }
+} finally {
+    $restoreKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runKeyPath, $true)
+    if ($null -ne $restoreKey) {
+        try {
+            if ($runKeyExisted) {
+                $restoreKey.SetValue('Whyfy', $savedRunValue, $savedRunKind)
+            } else {
+                $restoreKey.DeleteValue('Whyfy', $false)
+            }
+        } finally {
+            $restoreKey.Close()
+        }
+    } elseif ($runKeyExisted) {
+        Write-Host "Could not open HKCU\$runKeyPath to restore the Whyfy Run value"
+        throw "Could not restore HKCU\$runKeyPath\Whyfy"
+    }
+    if (-not $testStarted) {
+        Write-Host 'Windows native test process did not start.'
+    }
 }
 Write-Host 'Windows native tests passed.'

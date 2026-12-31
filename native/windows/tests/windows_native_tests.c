@@ -169,6 +169,8 @@ typedef struct {
     volatile LONG connect_calls;
     volatile LONG current_queries;
     int query_calls;
+    volatile LONG live_handles;
+    volatile LONG live_allocs;
 
     GUID last_scan_guid;
     GUID last_bss_guid;
@@ -329,6 +331,14 @@ static void fake_fire_connection_notify(DWORD code, const GUID *guid,
     fake_fire_notification(code, guid, &cn, (DWORD)sizeof(cn));
 }
 
+static void *fake_alloc_zero(size_t size) {
+    void *p = calloc(1, size);
+    if (p != NULL) {
+        InterlockedIncrement(&fake.live_allocs);
+    }
+    return p;
+}
+
 static DWORD WINAPI fake_open_handle(DWORD version, PVOID reserved, PDWORD negotiated,
                                      PHANDLE handle) {
     (void)version;
@@ -342,19 +352,25 @@ static DWORD WINAPI fake_open_handle(DWORD version, PVOID reserved, PDWORD negot
     }
     if (handle != NULL) {
         *handle = (HANDLE)(uintptr_t)0xF00D;
+        InterlockedIncrement(&fake.live_handles);
     }
     return ERROR_SUCCESS;
 }
 
 static DWORD WINAPI fake_close_handle(HANDLE handle, PVOID reserved) {
-    (void)handle;
     (void)reserved;
     fake.close_calls++;
+    if (handle != NULL) {
+        InterlockedDecrement(&fake.live_handles);
+    }
     return ERROR_SUCCESS;
 }
 
 static VOID WINAPI fake_free_memory(PVOID memory) {
-    free(memory);
+    if (memory != NULL) {
+        free(memory);
+        InterlockedDecrement(&fake.live_allocs);
+    }
 }
 
 static DWORD WINAPI fake_enum_interfaces(HANDLE handle, PVOID reserved,
@@ -368,7 +384,7 @@ static DWORD WINAPI fake_enum_interfaces(HANDLE handle, PVOID reserved,
     size_t count = (size_t)fake.iface_count;
     size_t size = offsetof(WLAN_INTERFACE_INFO_LIST, InterfaceInfo) +
                   count * sizeof(WLAN_INTERFACE_INFO);
-    WLAN_INTERFACE_INFO_LIST *list = (WLAN_INTERFACE_INFO_LIST *)calloc(1, size);
+    WLAN_INTERFACE_INFO_LIST *list = (WLAN_INTERFACE_INFO_LIST *)fake_alloc_zero(size);
     if (list == NULL) {
         return ERROR_NOT_ENOUGH_MEMORY;
     }
@@ -424,7 +440,7 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
         if (it == NULL) {
             return ERROR_NOT_FOUND;
         }
-        WLAN_RADIO_STATE *rs = (WLAN_RADIO_STATE *)calloc(1, sizeof(WLAN_RADIO_STATE));
+        WLAN_RADIO_STATE *rs = (WLAN_RADIO_STATE *)fake_alloc_zero(sizeof(WLAN_RADIO_STATE));
         if (rs == NULL) {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
@@ -477,7 +493,7 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
             return ERROR_INVALID_STATE;
         }
         WLAN_CONNECTION_ATTRIBUTES *attrs =
-            (WLAN_CONNECTION_ATTRIBUTES *)calloc(1, sizeof(WLAN_CONNECTION_ATTRIBUTES));
+            (WLAN_CONNECTION_ATTRIBUTES *)fake_alloc_zero(sizeof(WLAN_CONNECTION_ATTRIBUTES));
         if (attrs == NULL) {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
@@ -490,7 +506,7 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
         if (fake.rssi_error != ERROR_SUCCESS) {
             return fake.rssi_error;
         }
-        LONG *value = (LONG *)malloc(sizeof(LONG));
+        LONG *value = (LONG *)fake_alloc_zero(sizeof(LONG));
         if (value == NULL) {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
@@ -541,7 +557,7 @@ static DWORD WINAPI fake_get_bss_list(HANDLE handle, const GUID *guid, PDOT11_SS
     (void)bss_type;
     (void)security;
     (void)reserved;
-    fake.bss_calls++;
+    InterlockedIncrement(&fake.bss_calls);
     fake.last_bss_guid = *guid;
     if (fake.bss_error != ERROR_SUCCESS) {
         return fake.bss_error;
@@ -554,7 +570,7 @@ static DWORD WINAPI fake_get_bss_list(HANDLE handle, const GUID *guid, PDOT11_SS
     }
     size_t header = offsetof(WLAN_BSS_LIST, wlanBssEntries);
     size_t total = header + entries_bytes + total_ie;
-    WLAN_BSS_LIST *list = (WLAN_BSS_LIST *)calloc(1, total);
+    WLAN_BSS_LIST *list = (WLAN_BSS_LIST *)fake_alloc_zero(total);
     if (list == NULL) {
         return ERROR_NOT_ENOUGH_MEMORY;
     }
@@ -627,7 +643,7 @@ static DWORD WINAPI fake_get_profile_list(HANDLE handle, const GUID *guid, PVOID
     }
     size_t size = offsetof(WLAN_PROFILE_INFO_LIST, ProfileInfo) +
                   count * sizeof(WLAN_PROFILE_INFO);
-    WLAN_PROFILE_INFO_LIST *list = (WLAN_PROFILE_INFO_LIST *)calloc(1, size);
+    WLAN_PROFILE_INFO_LIST *list = (WLAN_PROFILE_INFO_LIST *)fake_alloc_zero(size);
     if (list == NULL) {
         return ERROR_NOT_ENOUGH_MEMORY;
     }
@@ -673,7 +689,7 @@ static DWORD WINAPI fake_get_profile(HANDLE handle, const GUID *guid, LPCWSTR na
             return p->error;
         }
         size_t len = wcslen(p->xml);
-        LPWSTR copy = (LPWSTR)malloc((len + 1) * sizeof(wchar_t));
+        LPWSTR copy = (LPWSTR)fake_alloc_zero((len + 1) * sizeof(wchar_t));
         if (copy == NULL) {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
@@ -846,10 +862,25 @@ static const WfWlanOps g_fake_ops = {
     fake_connect,
 };
 
+static void check_fake_balanced(const char *where) {
+    LONG handles = InterlockedCompareExchange(&fake.live_handles, 0, 0);
+    LONG allocs = InterlockedCompareExchange(&fake.live_allocs, 0, 0);
+    g_checks += 2;
+    if (handles != 0) {
+        printf("FAIL %s: %ld WLAN handle(s) still open\n", where, (long)handles);
+        g_failures++;
+    }
+    if (allocs != 0) {
+        printf("FAIL %s: %ld WLAN allocation(s) still live\n", where, (long)allocs);
+        g_failures++;
+    }
+}
+
 static void reset_all(void) {
+    wf_wifi_test_reset_state();
+    check_fake_balanced("reset_all");
     fake_reset();
     wf_wifi_test_set_ops(&g_fake_ops);
-    wf_wifi_test_reset_state();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2631,27 +2662,34 @@ static void test_real_wlan_api_no_adapter(void) {
         fn();                                                                  \
     } while (0)
 
+#define RUN_FAKE_TEST(fn)                                                      \
+    do {                                                                       \
+        printf("test: %s\n", #fn);                                             \
+        fn();                                                                  \
+        check_fake_balanced(#fn);                                              \
+    } while (0)
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1 && strcmp(argv[1], "--single-instance-child") == 0) {
         return wf_single_instance() == 0 ? 0 : 2;
     }
 
-    RUN_TEST(test_scan_results_dbm_and_security);
-    RUN_TEST(test_scan_errors_power_and_timeout);
-    RUN_TEST(test_scan_start_is_async);
-    RUN_TEST(test_current_power_iface);
-    RUN_TEST(test_current_security_mapping);
-    RUN_TEST(test_location_consent_flow);
-    RUN_TEST(test_location_probe_async_and_every_adapter);
-    RUN_TEST(test_location_revocation_throttle_and_settings);
-    RUN_TEST(test_preferred_networks_and_profiles);
-    RUN_TEST(test_profiles_multiple_ssids_and_name_length);
-    RUN_TEST(test_join_profile_matching_success);
-    RUN_TEST(test_join_failures_and_limits);
-    RUN_TEST(test_join_notifications_radio_and_link);
-    RUN_TEST(test_duplicates_and_stress);
-    RUN_TEST(test_adapter_selection_unified_and_sticky);
+    RUN_FAKE_TEST(test_scan_results_dbm_and_security);
+    RUN_FAKE_TEST(test_scan_errors_power_and_timeout);
+    RUN_FAKE_TEST(test_scan_start_is_async);
+    RUN_FAKE_TEST(test_current_power_iface);
+    RUN_FAKE_TEST(test_current_security_mapping);
+    RUN_FAKE_TEST(test_location_consent_flow);
+    RUN_FAKE_TEST(test_location_probe_async_and_every_adapter);
+    RUN_FAKE_TEST(test_location_revocation_throttle_and_settings);
+    RUN_FAKE_TEST(test_preferred_networks_and_profiles);
+    RUN_FAKE_TEST(test_profiles_multiple_ssids_and_name_length);
+    RUN_FAKE_TEST(test_join_profile_matching_success);
+    RUN_FAKE_TEST(test_join_failures_and_limits);
+    RUN_FAKE_TEST(test_join_notifications_radio_and_link);
+    RUN_FAKE_TEST(test_duplicates_and_stress);
+    RUN_FAKE_TEST(test_adapter_selection_unified_and_sticky);
 
     /* Real Windows functions: keep these last. */
     RUN_TEST(test_real_process_and_mutex);
