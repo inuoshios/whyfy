@@ -15,6 +15,11 @@
  *
  * In formula form: dBm = -100 + round(strength * 3 / 5). The result is always
  * in [-100, -40], so it is never the contract's "unknown" value 0.
+ *
+ * NetworkManager's quality scale stops at 100, i.e. -40 dBm here: any signal
+ * at or above roughly -40 dBm is reported as Strength 100. Two very strong
+ * networks therefore look identical to the switching policy and no switch
+ * happens between them, even if one is physically stronger.
  */
 #ifndef WHYFY_LINUX_WIFI_LOGIC_H
 #define WHYFY_LINUX_WIFI_LOGIC_H
