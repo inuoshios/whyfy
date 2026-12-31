@@ -324,6 +324,15 @@ expect_regex "$WORK/current.txt" '^current\.bssid=([0-9a-fA-F]{2}:){5}[0-9a-fA-F
 expect_line "$WORK/current.txt" "current.phy=3"
 expect_line "$WORK/current.txt" "current.security=4"
 
+echo "-- current network across one scan while connected to B"
+"$PROBE_BIN" scan-watch > "$WORK/watch.txt"
+cat "$WORK/watch.txt"
+if grep -q 'current.rc=0\|current.rc=-1\|current.rc=-2' "$WORK/watch.txt"; then
+    dump_net_state
+    echo "FAIL: current network disappeared during scan" >&2
+    exit 1
+fi
+
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
 

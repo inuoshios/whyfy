@@ -139,6 +139,47 @@ static int do_join(const uint8_t *ssid, uint64_t len, const char *tag) {
     return 0;
 }
 
+static void scan_watch(void) {
+    uint64_t handle = wf_scan_start();
+    printf("watch.scan_start=%d\n", handle != 0 ? 1 : 0);
+    int32_t last_rc = -999;
+    char last_ssid[WF_SSID_CAP + 1];
+    last_ssid[0] = '\0';
+    for (int i = 0; i < 120; i++) {
+        uint8_t ssid[WF_SSID_CAP];
+        uint8_t bssid[WF_BSSID_CAP];
+        uint64_t slen = 0;
+        uint64_t blen = 0;
+        int32_t rssi = 0;
+        int32_t phy = 0;
+        int32_t security = 0;
+        int32_t rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
+                                     bssid, sizeof(bssid), &blen,
+                                     &rssi, &phy, &security, 1);
+        char cur[WF_SSID_CAP + 1];
+        size_t copy = (rc == 1 && slen <= sizeof(cur) - 1u) ? (size_t)slen : 0u;
+        if (copy > 0) {
+            memcpy(cur, ssid, copy);
+        }
+        cur[copy] = '\0';
+        if (rc != last_rc || strcmp(cur, last_ssid) != 0 || i % 5 == 0) {
+            printf("watch.t=%d current.rc=%d current.ssid=%s current.rssi=%d iface_rc=%d\n",
+                   i, (int)rc, cur, (int)rssi, (int)wf_wifi_iface(bssid, sizeof(bssid)));
+            last_rc = rc;
+            snprintf(last_ssid, sizeof(last_ssid), "%s", cur);
+        }
+        int32_t st = handle != 0 ? wf_scan_poll(handle) : WF_SCAN_ERR_INVALID_HANDLE;
+        if (handle != 0 && st != WF_SCAN_PENDING) {
+            printf("watch.scan_result=%d\n", (int)st);
+            break;
+        }
+        sleep_ms(100);
+    }
+    if (handle != 0) {
+        wf_scan_release(handle);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: wf_probe snapshot|scan|current|preferred|power|join <ssid>|join-invalid\n");
@@ -174,6 +215,8 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "join-invalid") == 0) {
         static const uint8_t bad[] = {0xffu, 0xfeu};
         return do_join(bad, sizeof(bad), "invalid");
+    } else if (strcmp(argv[1], "scan-watch") == 0) {
+        scan_watch();
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;
