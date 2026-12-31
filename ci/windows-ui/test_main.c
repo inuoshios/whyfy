@@ -501,11 +501,15 @@ static void test_tray_and_model(void) {
     check(st.bars == 0 && st.tone == 2, "tray icon shows muted bars while waiting for permission");
     check(wcsstr(st.tip, L"\u221E ?") != NULL, "tooltip follows permission title");
 
+    unsigned tmsg = wf_ui_debug_taskbar_message();
+    check(tmsg != 0 && tmsg == RegisterWindowMessageW(L"TaskbarCreated"),
+          "TaskbarCreated is the registered window message");
     int before_calls = st.add_calls;
-    wf_ui_debug_simulate_taskbar_created();
+    wf_ui_debug_send_taskbar_created();
     wf_ui_debug_tray_state(&st);
     check(st.add_calls == before_calls + 1 && st.taskbar_readds == 1,
-          "TaskbarCreated re-adds the tray icon (add_calls %d -> %d)", before_calls, st.add_calls);
+          "TaskbarCreated sent through the window procedure re-adds the tray icon (add_calls %d -> %d)",
+          before_calls, st.add_calls);
     check(st.added == 1, "icon registered again after TaskbarCreated (error %d)", st.last_error);
 }
 
@@ -748,7 +752,12 @@ static void test_window_lifecycle(void) {
     SendMessageW(hwnd, WM_ENDSESSION, TRUE, 0);
     wf_ui_debug_tray_state(&st);
     check(st.added == 0 && IsWindow(hwnd), "WM_ENDSESSION(TRUE) removes the tray icon cleanly");
-    wf_ui_debug_simulate_taskbar_created();
+    int removes_after_logoff = st.remove_calls;
+    SendMessageW(hwnd, WM_ENDSESSION, TRUE, 0);
+    wf_ui_debug_tray_state(&st);
+    check(st.remove_calls == removes_after_logoff,
+          "icon removals are counted only when Shell_NotifyIcon succeeds");
+    wf_ui_debug_send_taskbar_created();
     wf_ui_debug_tray_state(&st);
     check(st.added == 1, "tray icon restored after logoff test");
 
@@ -898,7 +907,7 @@ static void test_mouse_controls(void) {
     rect_center(&logsR, &lgx, &lgy);
     send_click(hwnd, lgx, lgy);
     check(wf_ui_take_clicks() == WF_CLICK_LOGS, "logs works in permission view");
-    wf_ui_debug_simulate_taskbar_created();
+    wf_ui_debug_send_taskbar_created();
 
     /* Hover and focus-loss / Escape / tray toggle behavior. */
     run_update(JSON_LIVE_GOOD);
@@ -1204,7 +1213,7 @@ static void test_console_probe(void) {
     wchar_t whyfy[1024];
     DWORD n = GetEnvironmentVariableW(L"WF_WHYFY_EXE", whyfy, 1024);
     if (n == 0 || n >= 1024) {
-        log_line("SKIP console probe: WF_WHYFY_EXE not set");
+        check(0, "WF_WHYFY_EXE is set for console and real-app probes");
         return;
     }
     wchar_t self[1024];
@@ -1266,7 +1275,7 @@ int wf_test_run(void) {
     test_console_probe();
 
     /* Cleanup removes the icon and destroys the window. */
-    wf_ui_debug_simulate_taskbar_created();
+    wf_ui_debug_send_taskbar_created();
     WfDebugTrayState before, after;
     wf_ui_debug_tray_state(&before);
     HWND old_hwnd = hwnd;

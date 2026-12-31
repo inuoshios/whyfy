@@ -712,9 +712,10 @@ static int wf_present_popover_internal(int reposition) {
 
 static void wf_tray_remove_internal(void) {
     if (g_tray_added && g_nid.hWnd) {
-        Shell_NotifyIconW(NIM_DELETE, &g_nid);
-        g_tray_remove_calls++;
         g_tray_added = 0;
+        if (Shell_NotifyIconW(NIM_DELETE, &g_nid)) {
+            g_tray_remove_calls++;
+        }
     }
 }
 
@@ -1938,7 +1939,13 @@ void wf_ui_debug_tray_click(unsigned event) {
     SendMessageW(g_hwnd, WM_TRAY_CALLBACK, 0, MAKELPARAM(event, WF_TRAY_UID));
 }
 
-void wf_ui_debug_simulate_taskbar_created(void) { wf_on_taskbar_created(); }
+unsigned wf_ui_debug_taskbar_message(void) { return g_taskbar_created_msg; }
+
+void wf_ui_debug_send_taskbar_created(void) {
+    if (g_hwnd && g_taskbar_created_msg != 0) {
+        SendMessageW(g_hwnd, g_taskbar_created_msg, 0, 0);
+    }
+}
 
 void wf_ui_debug_tray_state(WfDebugTrayState *st) {
     if (!st) return;
