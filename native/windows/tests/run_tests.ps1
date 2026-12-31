@@ -36,9 +36,22 @@ $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
 if (-not (Test-Path $vcvars)) {
     throw "vcvars64.bat not found at $vcvars"
 }
-$envLines = & cmd.exe /d /s /c "`"`"$vcvars`" >nul && set`""
-if ($LASTEXITCODE -ne 0) {
-    throw "vcvars64.bat failed with exit code $LASTEXITCODE"
+$outDir = Join-Path $repo 'build\windows-native-tests'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$envBatch = Join-Path $outDir 'vcvars_env.bat'
+Set-Content -Path $envBatch -Encoding Ascii -Value @(
+    '@echo off',
+    "call `"$vcvars`" >nul",
+    'if errorlevel 1 exit /b 1',
+    'set'
+)
+$oldErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$envLines = & cmd.exe /d /c $envBatch
+$vcvarsRc = $LASTEXITCODE
+$ErrorActionPreference = $oldErrorAction
+if ($vcvarsRc -ne 0) {
+    throw "vcvars64.bat failed with exit code $vcvarsRc"
 }
 foreach ($line in $envLines) {
     $eq = $line.IndexOf('=')
@@ -74,9 +87,6 @@ if (-not $clang) {
 }
 $env:PATH = (Split-Path $clang) + ';' + $env:PATH
 Write-Host "Using clang: $clang"
-
-$outDir = Join-Path $repo 'build\windows-native-tests'
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 $common = @(
     '--target=x86_64-pc-windows-msvc',
