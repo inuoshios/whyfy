@@ -328,14 +328,149 @@ static char *wf_autostart_path(void) {
     return file;
 }
 
+static char *wf_expected_target_path(void) {
+    const char *appimage = getenv("APPIMAGE");
+    if (appimage != NULL && appimage[0] != '\0') {
+        if (appimage[0] != '/' || strchr(appimage, '\n') != NULL ||
+            strchr(appimage, '\r') != NULL) {
+            return NULL;
+        }
+        return strdup(appimage);
+    }
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1u);
+    if (n <= 0 || (size_t)n >= sizeof(exe)) {
+        return NULL;
+    }
+    exe[n] = '\0';
+    if (exe[0] != '/') {
+        return NULL;
+    }
+    return strdup(exe);
+}
+
+/* Decode the Desktop Entry string layer (backslash escapes in key values). */
+static int wf_desktop_value_decode(const char *value, char **out) {
+    size_t len = strlen(value);
+    char *buf = malloc(len + 1u);
+    if (buf == NULL) {
+        return -1;
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = value[i];
+        if (c != '\\' || i + 1u >= len) {
+            buf[pos++] = c;
+            continue;
+        }
+        char next = value[++i];
+        switch (next) {
+            case 's': buf[pos++] = ' '; break;
+            case 'n': buf[pos++] = '\n'; break;
+            case 't': buf[pos++] = '\t'; break;
+            case 'r': buf[pos++] = '\r'; break;
+            case '\\': buf[pos++] = '\\'; break;
+            default:
+                buf[pos++] = '\\';
+                buf[pos++] = next;
+                break;
+        }
+    }
+    buf[pos] = '\0';
+    *out = buf;
+    return 0;
+}
+
+/* Parse the first Exec argument after desktop-file-layer decoding. */
+static int wf_exec_first_arg(const char *exec_value, char **out) {
+    size_t len = strlen(exec_value);
+    size_t cap = len + 1u;
+    char *arg = malloc(cap);
+    if (arg == NULL) {
+        return -1;
+    }
+    size_t pos = 0;
+    size_t i = 0;
+    while (i < len && (exec_value[i] == ' ' || exec_value[i] == '\t')) {
+        i++;
+    }
+    if (i >= len) {
+        free(arg);
+        return -1;
+    }
+    int quoted = 0;
+    if (exec_value[i] == '"') {
+        quoted = 1;
+        i++;
+    }
+    int closed = 0;
+    while (i < len) {
+        char c = exec_value[i];
+        if (quoted) {
+            if (c == '"') {
+                i++;
+                closed = 1;
+                break;
+            }
+        } else if (c == ' ' || c == '\t') {
+            break;
+        }
+        if (c == '\\' && i + 1u < len) {
+            char next = exec_value[i + 1u];
+            arg[pos++] = next;
+            i += 2u;
+            continue;
+        }
+        if (c == '%' && i + 1u < len) {
+            char next = exec_value[i + 1u];
+            if (next == '%') {
+                arg[pos++] = '%';
+                i += 2u;
+                continue;
+            }
+            if (next == 'f' || next == 'F' || next == 'u' || next == 'U' ||
+                next == 'd' || next == 'D' || next == 'n' || next == 'N' ||
+                next == 'i' || next == 'c' || next == 'k' || next == 'v' ||
+                next == 'm') {
+                i += 2u;
+                continue;
+            }
+        }
+        arg[pos++] = c;
+        i++;
+    }
+    if (quoted && !closed) {
+        free(arg);
+        return -1;
+    }
+    arg[pos] = '\0';
+    if (pos == 0) {
+        free(arg);
+        return -1;
+    }
+    *out = arg;
+    return 0;
+}
+
 int32_t wf_login_item_status(void) {
     char *path = wf_autostart_path();
     if (path == NULL) {
         return WF_LOGIN_UNAVAILABLE;
     }
+    char *expected = wf_expected_target_path();
+    if (expected == NULL) {
+        free(path);
+        return WF_LOGIN_UNAVAILABLE;
+    }
+    if (access(expected, X_OK) != 0) {
+        free(expected);
+        free(path);
+        return WF_LOGIN_NOT_REGISTERED;
+    }
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     free(path);
     if (fd < 0) {
+        free(expected);
         if (errno == ENOENT) {
             return WF_LOGIN_NOT_REGISTERED;
         }
@@ -344,6 +479,7 @@ int32_t wf_login_item_status(void) {
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         (void)close(fd);
+        free(expected);
         return WF_LOGIN_NOT_REGISTERED;
     }
     char buf[65536];
@@ -355,6 +491,7 @@ int32_t wf_login_item_status(void) {
                 continue;
             }
             (void)close(fd);
+            free(expected);
             return WF_LOGIN_UNAVAILABLE;
         }
         if (n == 0) {
@@ -364,7 +501,9 @@ int32_t wf_login_item_status(void) {
     }
     (void)close(fd);
 
+    int desktop_section = 0;
     int disabled = 0;
+    char *exec_value = NULL;
     size_t start = 0;
     while (start < used) {
         size_t end = start;
@@ -380,26 +519,77 @@ int32_t wf_login_item_status(void) {
                                 buf[start + line_len - 1u] == '\t')) {
             line_len--;
         }
-        static const char hidden_key[] = "Hidden=true";
-        static const char gnome_key[] = "X-GNOME-Autostart-enabled=false";
-        if (line_len == sizeof(hidden_key) - 1u &&
-            memcmp(buf + start, hidden_key, sizeof(hidden_key) - 1u) == 0) {
-            disabled = 1;
-        }
-        if (line_len == sizeof(gnome_key) - 1u &&
-            memcmp(buf + start, gnome_key, sizeof(gnome_key) - 1u) == 0) {
-            disabled = 1;
+        if (line_len >= 2u && buf[start] == '[' && buf[start + line_len - 1u] == ']') {
+            desktop_section = (line_len == 15u &&
+                               memcmp(buf + start, "[Desktop Entry]", 15u) == 0);
+        } else if (desktop_section && line_len > 0) {
+            const char *eq = memchr(buf + start, '=', line_len);
+            if (eq != NULL) {
+                size_t key_len = (size_t)(eq - (buf + start));
+                while (key_len > 0 && (buf[start + key_len - 1u] == ' ' ||
+                                       buf[start + key_len - 1u] == '\t')) {
+                    key_len--;
+                }
+                const char *val = eq + 1;
+                size_t val_len = line_len - (size_t)(val - (buf + start));
+                while (val_len > 0 && (*val == ' ' || *val == '\t')) {
+                    val++;
+                    val_len--;
+                }
+                static const char exec_key[] = "Exec";
+                static const char hidden_key[] = "Hidden";
+                static const char autostart_key[] = "X-GNOME-Autostart-enabled";
+                if (key_len == sizeof(exec_key) - 1u &&
+                    memcmp(buf + start, exec_key, key_len) == 0 && exec_value == NULL) {
+                    exec_value = malloc(val_len + 1u);
+                    if (exec_value != NULL) {
+                        memcpy(exec_value, val, val_len);
+                        exec_value[val_len] = '\0';
+                    }
+                } else if (key_len == sizeof(hidden_key) - 1u &&
+                           memcmp(buf + start, hidden_key, key_len) == 0) {
+                    if (val_len == 4u && memcmp(val, "true", 4u) == 0) {
+                        disabled = 1;
+                    }
+                } else if (key_len == sizeof(autostart_key) - 1u &&
+                           memcmp(buf + start, autostart_key, key_len) == 0) {
+                    if (val_len == 5u && memcmp(val, "false", 5u) == 0) {
+                        disabled = 1;
+                    }
+                }
+            }
         }
         start = end;
         while (start < used && (buf[start] == '\n' || buf[start] == '\r')) {
             start++;
         }
     }
-    return disabled ? WF_LOGIN_NOT_REGISTERED : WF_LOGIN_ENABLED;
+
+    int enabled = 0;
+    if (!disabled && exec_value != NULL) {
+        char *decoded = NULL;
+        if (wf_desktop_value_decode(exec_value, &decoded) == 0) {
+            char *program = NULL;
+            if (wf_exec_first_arg(decoded, &program) == 0) {
+                if (strcmp(program, expected) == 0 && access(program, X_OK) == 0) {
+                    enabled = 1;
+                }
+                free(program);
+            }
+            free(decoded);
+        }
+    }
+    free(exec_value);
+    free(expected);
+    return enabled ? WF_LOGIN_ENABLED : WF_LOGIN_NOT_REGISTERED;
 }
 
-/* Desktop Entry Exec quoting: quote the program path and escape characters
- * with special meaning inside quotes, plus %% for a literal percent. */
+/* Two-layer Desktop Entry escaping for the Exec value:
+ *  1. Exec quoting: double-quote and escape " \ ` $ with backslashes, and
+ *     double literal percent signs.
+ *  2. Desktop Entry string layer: every backslash in the resulting value is
+ *     itself escaped as \\ in the file.
+ */
 static char *wf_exec_quote(const char *path) {
     if (path == NULL) {
         return NULL;
@@ -414,29 +604,50 @@ static char *wf_exec_quote(const char *path) {
             return NULL;
         }
     }
-    if (len > (SIZE_MAX - 3u) / 2u) {
+    if (len > (SIZE_MAX - 8u) / 4u) {
         return NULL;
     }
-    char *out = malloc(len * 2u + 3u);
-    if (out == NULL) {
+    char *layer1 = malloc(len * 2u + 4u);
+    if (layer1 == NULL) {
         return NULL;
     }
-    size_t pos = 0;
-    out[pos++] = '"';
+    size_t p1 = 0;
+    layer1[p1++] = '"';
     for (size_t i = 0; i < len; i++) {
         char c = path[i];
         if (c == '"' || c == '\\' || c == '`' || c == '$') {
-            out[pos++] = '\\';
-            out[pos++] = c;
+            layer1[p1++] = '\\';
+            layer1[p1++] = c;
         } else if (c == '%') {
-            out[pos++] = '%';
-            out[pos++] = '%';
+            layer1[p1++] = '%';
+            layer1[p1++] = '%';
         } else {
-            out[pos++] = c;
+            layer1[p1++] = c;
         }
     }
-    out[pos++] = '"';
-    out[pos] = '\0';
+    layer1[p1++] = '"';
+    layer1[p1] = '\0';
+
+    char *out = malloc(p1 * 2u + 1u);
+    if (out == NULL) {
+        free(layer1);
+        return NULL;
+    }
+    size_t p2 = 0;
+    for (size_t i = 0; i < p1; i++) {
+        if (layer1[i] == '\\') {
+            out[p2++] = '\\';
+            out[p2++] = '\\';
+        } else if (layer1[i] == '\n' || layer1[i] == '\r' || layer1[i] == '\t') {
+            free(out);
+            free(layer1);
+            return NULL;
+        } else {
+            out[p2++] = layer1[i];
+        }
+    }
+    out[p2] = '\0';
+    free(layer1);
     return out;
 }
 
@@ -454,23 +665,24 @@ int32_t wf_login_item_set(int32_t on) {
         return 0;
     }
 
-    char exe[PATH_MAX];
-    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1u);
-    if (n <= 0 || (size_t)n >= sizeof(exe)) {
+    char *exe = wf_expected_target_path();
+    if (exe == NULL) {
         free(path);
         return -1;
     }
-    exe[n] = '\0';
-    if (!wf_is_abs(exe)) {
+    if (access(exe, X_OK) != 0) {
+        free(exe);
         free(path);
         return -1;
     }
     char *quoted = wf_exec_quote(exe);
+    free(exe);
     if (quoted == NULL) {
         free(path);
         return -1;
     }
     const char *head = "[Desktop Entry]\n"
+                       "Version=1.0\n"
                        "Type=Application\n"
                        "Name=Whyfy\n"
                        "Comment=Switches to the strongest saved Wi-Fi network\n"

@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libasan8
+          sudo apt-get install -y gcc libasan8 libglib2.0-dev desktop-file-utils
       - name: Build and run parsing, conversion and mapping tests
         shell: bash
         run: |
@@ -84,6 +84,11 @@ jobs:
             -o build/test_sys native/linux/tests/test_sys.c native/linux/sys.c
           ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
             ./build/test_sys
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+            -o build/test_desktop native/linux/tests/test_desktop.c native/linux/sys.c \
+            $(pkg-config --cflags --libs gio-unix-2.0)
+          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+            ./build/test_desktop
 
   linux-wifi-e2e:
     name: Linux Wi-Fi end-to-end proof (simulated radios or mock)
