@@ -169,13 +169,6 @@ static void test_bssid_and_error_helpers(void) {
     CHECK(!wf_rollback_allowed(50, 1, 0, 0));
     CHECK(!wf_rollback_allowed(50, 1, 1, 1));
 
-    CHECK(wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 0));
-    CHECK(wf_join_takeover(50, 0, 0));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 1, 0));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_ACTIVATED, 0, 1));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_DISCONNECTED, 0, 0));
-    CHECK(!wf_join_takeover(WF_NM_DEVICE_STATE_FAILED, 0, 0));
-
     /* A user disconnect never allows rollback. */
     CHECK(!wf_rollback_reasons_allow(WF_NM_DEVICE_REASON_USER_REQUESTED, 1,
                                      WF_NM_ACTIVE_REASON_NONE, 1));

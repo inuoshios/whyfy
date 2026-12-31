@@ -493,20 +493,4 @@ static inline int wf_rollback_allowed(uint32_t dev_state, int active_is_own,
     return active_is_own ? 1 : 0;
 }
 
-/* True while a join is still pending and the adapter has moved to a
- * connection that is neither Whyfy's attempt nor the connection that was
- * active before the join started (for example the user picked a third
- * network). */
-static inline int wf_join_takeover(uint32_t dev_state, int active_is_own,
-                                   int active_is_prev) {
-    if (active_is_own || active_is_prev) {
-        return 0;
-    }
-    if (dev_state == WF_NM_DEVICE_STATE_DISCONNECTED ||
-        dev_state == WF_NM_DEVICE_STATE_FAILED) {
-        return 0;
-    }
-    return 1;
-}
-
 #endif /* WHYFY_LINUX_WIFI_LOGIC_H */
