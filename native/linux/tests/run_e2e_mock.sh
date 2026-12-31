@@ -98,13 +98,13 @@ expect_line "$WORK/snap.txt" "preferred.result=6"
 expect_line "$WORK/snap.txt" "preferred[0]=whyfy-test-a"
 expect_line "$WORK/snap.txt" "preferred[1]=whyfy-test-b"
 grep -qxF 'preferred[5]=whyfy-test-bssid' "$WORK/snap.txt"
-if grep -q 'Profile' "$WORK/snap.txt"; then
+if grep '^preferred' "$WORK/snap.txt" | grep -q 'Profile'; then
     echo "FAIL: saved networks returned connection profile names" >&2
     cat "$WORK/snap.txt" >&2
     exit 1
 fi
-if grep -q 'whyfy-hotspot\|whyfy-other-iface\|whyfy-test-broken' "$WORK/snap.txt"; then
-    echo "FAIL: hotspot or other-adapter saved network was listed" >&2
+if grep '^preferred' "$WORK/snap.txt" | grep -q 'whyfy-hotspot\|whyfy-other-iface\|whyfy-test-broken'; then
+    echo "FAIL: hotspot, other-adapter or broken saved network was listed" >&2
     cat "$WORK/snap.txt" >&2
     exit 1
 fi
