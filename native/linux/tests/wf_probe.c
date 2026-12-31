@@ -650,6 +650,113 @@ static void detect_bssid_cmd(const char *trigger, const char *expected,
            (unsigned long long)((mono_us() - t0) / 1000u), text, matched);
 }
 
+static void stress_cmd(int seconds) {
+    if (seconds <= 0) {
+        seconds = 60;
+    }
+    wf_location_init();
+    wf_location_request();
+    static const char *targets[] = {
+        "whyfy-test-a", "whyfy-test-b", "whyfy-test-fail", "whyfy-test-denied"
+    };
+    uint64_t end = mono_us() + (uint64_t)seconds * 1000000u;
+    uint64_t scan_handle = 0;
+    uint64_t join_handle = 0;
+    uint64_t next_pref = 0;
+    int target_index = 0;
+    unsigned scans = 0;
+    unsigned joins = 0;
+    uint8_t ssid[WF_SSID_CAP];
+    uint8_t bssid[WF_BSSID_CAP];
+    uint8_t iface[WF_IFACE_CAP];
+    while (mono_us() < end) {
+        if (scan_handle == 0) {
+            scan_handle = wf_scan_start();
+        }
+        if (join_handle == 0) {
+            const char *target = targets[target_index % 4];
+            target_index++;
+            join_handle = wf_join_start((const uint8_t *)target, strlen(target));
+        }
+        if (scan_handle != 0) {
+            int32_t st = wf_scan_poll(scan_handle);
+            if (st != 0) {
+                if (st == WF_SCAN_DONE) {
+                    int32_t count = wf_scan_count(scan_handle);
+                    for (int32_t i = 0; i < count && i < 4; i++) {
+                        uint64_t slen = 0, blen = 0;
+                        int32_t rssi = 0, phy = 0, sec = 0;
+                        (void)wf_scan_at(scan_handle, i, ssid, sizeof(ssid), &slen,
+                                         bssid, sizeof(bssid), &blen, &rssi, &phy,
+                                         &sec);
+                    }
+                }
+                wf_scan_release(scan_handle);
+                scan_handle = 0;
+                scans++;
+            }
+        }
+        if (join_handle != 0) {
+            int32_t st = wf_join_poll(join_handle);
+            if (st != 0) {
+                (void)wf_join_detail(join_handle);
+                wf_join_release(join_handle);
+                join_handle = 0;
+                joins++;
+            }
+        }
+        (void)wf_wifi_power();
+        (void)wf_wifi_iface(iface, sizeof(iface));
+        uint64_t slen = 0, blen = 0;
+        int32_t rssi = 0, phy = 0, sec = 0;
+        (void)wf_wifi_current(ssid, sizeof(ssid), &slen, bssid, sizeof(bssid),
+                              &blen, &rssi, &phy, &sec, (target_index & 1) != 0);
+        if (mono_us() >= next_pref) {
+            next_pref = mono_us() + 500000u;
+            (void)wf_preferred_refresh();
+            int32_t count = wf_preferred_count();
+            for (int32_t i = 0; i < count && i < 8; i++) {
+                uint8_t name[WF_NAME_CAP];
+                uint64_t len = 0;
+                (void)wf_preferred_at(i, name, sizeof(name), &len);
+            }
+        }
+        sleep_ms(20);
+    }
+    while (scan_handle != 0 || join_handle != 0) {
+        if (scan_handle != 0) {
+            int32_t st = wf_scan_poll(scan_handle);
+            if (st != 0) {
+                if (st == WF_SCAN_DONE) {
+                    int32_t count = wf_scan_count(scan_handle);
+                    for (int32_t i = 0; i < count && i < 4; i++) {
+                        uint64_t slen = 0, blen = 0;
+                        int32_t rssi = 0, phy = 0, sec = 0;
+                        (void)wf_scan_at(scan_handle, i, ssid, sizeof(ssid), &slen,
+                                         bssid, sizeof(bssid), &blen, &rssi, &phy,
+                                         &sec);
+                    }
+                }
+                wf_scan_release(scan_handle);
+                scan_handle = 0;
+                scans++;
+            }
+        }
+        if (join_handle != 0) {
+            int32_t st = wf_join_poll(join_handle);
+            if (st != 0) {
+                (void)wf_join_detail(join_handle);
+                wf_join_release(join_handle);
+                join_handle = 0;
+                joins++;
+            }
+        }
+        sleep_ms(20);
+    }
+    printf("stress.seconds=%d\nstress.scans=%u\nstress.joins=%u\nstress.done=1\n",
+           seconds, scans, joins);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: wf_probe snapshot|scan|current|preferred|power|join <ssid>|join-invalid\n");
@@ -731,6 +838,9 @@ int main(int argc, char **argv) {
         }
         detect_bssid_cmd(argv[2], argv[3],
                          (uint64_t)strtoull(argv[4], NULL, 10));
+    } else if (strcmp(argv[1], "stress") == 0) {
+        int seconds = argc >= 3 ? atoi(argv[2]) : 60;
+        stress_cmd(seconds);
     } else {
         fprintf(stderr, "unknown command\n");
         return 2;

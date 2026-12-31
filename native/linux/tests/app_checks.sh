@@ -92,7 +92,8 @@ for _ in $(seq 1 1500); do
         cat "$BASE/app.out" >&2 || true
         exit 1
     fi
-    if [ -f "$STATUS" ] && grep -q "^ssid: ${TARGET_SSID}$" "$STATUS"; then
+    if [ -f "$STATUS" ] && grep -q "^ssid: ${TARGET_SSID}$" "$STATUS" &&
+       [ -f "$LOG" ] && grep -q "switched to ${TARGET_SSID}$" "$LOG"; then
         switched=1
         break
     fi

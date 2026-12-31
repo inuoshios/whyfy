@@ -106,7 +106,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsystemd-dev libgtk-3-dev network-manager hostapd iw \
             wpasupplicant kmod dbus dbus-x11 xvfb python3 python3-dbus python3-gi gcc libasan8 \
-            fonts-inter fonts-dejavu-core
+            libtsan2 fonts-inter fonts-dejavu-core
       - name: Build Whyfy release binary
         shell: bash
         run: blood build whyfy.main --release --target linux-x64 -o build/whyfy
@@ -131,6 +131,41 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
             bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
+      - name: Build ASan and UBSan probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -g -o build/wf_probe_asan \
+            native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
+            -lsystemd -pthread
+      - name: Run mocked regression suite with ASan and UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe_asan"
+      - name: Run 60 s stress with ASan and UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            bash native/linux/tests/run_stress.sh "$PWD/build/wf_probe_asan" 60
+      - name: Build ThreadSanitizer probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=thread -O1 -g \
+            -fno-omit-frame-pointer -o build/wf_probe_tsan \
+            native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
+            -lsystemd -pthread
+      - name: Run 60 s stress with ThreadSanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+            bash native/linux/tests/run_stress.sh "$PWD/build/wf_probe_tsan" 60
 
   macos-app:
     name: macOS app check, lint and release build
