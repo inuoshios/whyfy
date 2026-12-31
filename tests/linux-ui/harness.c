@@ -84,6 +84,11 @@ typedef struct {
     gboolean host_registered;
     char *registered_service;
     guint reg_id;
+    int fail_host_property_count;
+    int host_property_calls;
+    int fail_register_count;
+    int drop_register_count;
+    int register_calls;
 } FakeWatcher;
 
 static const char watcher_xml[] =
@@ -108,6 +113,19 @@ static void fake_method_call(GDBusConnection *conn, const char *sender,
     (void)conn; (void)sender; (void)object_path; (void)interface_name;
     FakeWatcher *fw = user_data;
     if (strcmp(method_name, "RegisterStatusNotifierItem") == 0) {
+        fw->register_calls++;
+        if (fw->fail_register_count > 0) {
+            fw->fail_register_count--;
+            g_dbus_method_invocation_return_dbus_error(
+                invocation, "org.freedesktop.DBus.Error.Failed",
+                "simulated registration failure");
+            return;
+        }
+        if (fw->drop_register_count > 0) {
+            fw->drop_register_count--;
+            /* Deliberately leave the call unanswered to force a timeout. */
+            return;
+        }
         const char *service = NULL;
         g_variant_get(parameters, "(&s)", &service);
         g_free(fw->registered_service);
@@ -131,6 +149,13 @@ static GVariant *fake_get_property(GDBusConnection *conn, const char *sender,
     (void)conn; (void)sender; (void)object_path; (void)interface_name; (void)error;
     FakeWatcher *fw = user_data;
     if (strcmp(property_name, "IsStatusNotifierHostRegistered") == 0) {
+        fw->host_property_calls++;
+        if (fw->fail_host_property_count > 0) {
+            fw->fail_host_property_count--;
+            g_set_error(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
+                        "simulated host query failure");
+            return NULL;
+        }
         return g_variant_new_boolean(fw->host_registered);
     }
     if (strcmp(property_name, "ProtocolVersion") == 0) {
@@ -908,6 +933,11 @@ static void test_behavior(void) {
           "markup characters reach the tray title literally: '%s'",
           title != NULL ? title : "(null)");
     g_free(title);
+    tip = item_tooltip_desc(&fw);
+    CHECK(tip != NULL && strstr(tip, "&lt;b&gt;−46&lt;/b&gt;") != NULL &&
+              strstr(tip, "&amp; &quot;x&quot;") != NULL,
+          "tooltip escapes markup characters: '%s'", tip != NULL ? tip : "(null)");
+    g_free(tip);
     check_accessible_names();
 
     update_json("{\"menu_title\":\"∞ Safe\"}");
@@ -1221,6 +1251,38 @@ static uint32_t rnd_next(uint32_t *state) {
     return x;
 }
 
+static void test_retry(void) {
+    FakeWatcher fw;
+    CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for retry test");
+    fw.fail_host_property_count = 1;
+    fw.fail_register_count = 1;
+    wf_app_init();
+    wf_ui_init();
+    update_fixture("live.json");
+    CHECK(wait_tray_state(2, 5000), "tray registers after host-query and register failures");
+    CHECK(fw.host_property_calls >= 2, "host query retried after failure (%d calls)",
+          fw.host_property_calls);
+    CHECK(fw.register_calls >= 2, "registration retried after failure (%d calls)",
+          fw.register_calls);
+    CHECK(g_failures == 0, "retry suite has no failures");
+}
+
+static void test_retry_timeout(void) {
+    FakeWatcher fw;
+    CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for timeout retry test");
+    fw.drop_register_count = 1;
+    wf_app_init();
+    wf_ui_init();
+    update_fixture("live.json");
+    gint64 t0 = g_get_monotonic_time();
+    CHECK(wait_tray_state(2, 6000), "tray registers after a registration timeout retry");
+    double elapsed = (double)(g_get_monotonic_time() - t0) / 1.0e6;
+    CHECK(fw.register_calls >= 2, "registration retried after timeout (%d calls)",
+          fw.register_calls);
+    CHECK(elapsed >= 1.4, "timeout retry took at least the D-Bus timeout (%.2fs)", elapsed);
+    CHECK(g_failures == 0, "timeout retry suite has no failures");
+}
+
 static void test_limits(void) {
     FakeWatcher fw;
     CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for size-limit test");
@@ -1432,6 +1494,10 @@ int main(int argc, char **argv) {
         test_no_bus();
     } else if (strcmp(mode, "idle") == 0) {
         test_idle();
+    } else if (strcmp(mode, "retry") == 0) {
+        test_retry();
+    } else if (strcmp(mode, "retry-timeout") == 0) {
+        test_retry_timeout();
     } else if (strcmp(mode, "limits") == 0) {
         test_limits();
     } else if (strcmp(mode, "fuzz") == 0) {

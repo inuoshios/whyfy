@@ -39,6 +39,10 @@ typedef struct WfSni {
     gboolean registered;
     gboolean available;
     gboolean available_known;
+    guint register_retry_timer;
+    guint register_retry_ms;
+    guint host_retry_timer;
+    guint host_retry_ms;
 } WfSni;
 
 static const char sni_xml[] =
@@ -135,10 +139,28 @@ static GVariant *build_pixmaps(gboolean dark, gboolean empty) {
     return g_variant_ref_sink(g_variant_builder_end(&b));
 }
 
+static char *escape_markup(const char *text) {
+    GString *out = g_string_new(NULL);
+    if (text != NULL) {
+        for (const char *p = text; *p != '\0'; p++) {
+            switch (*p) {
+                case '&': g_string_append(out, "&amp;"); break;
+                case '<': g_string_append(out, "&lt;"); break;
+                case '>': g_string_append(out, "&gt;"); break;
+                case '"': g_string_append(out, "&quot;"); break;
+                case '\'': g_string_append(out, "&#39;"); break;
+                default: g_string_append_c(out, *p); break;
+            }
+        }
+    }
+    return g_string_free(out, FALSE);
+}
+
 static GVariant *build_tooltip(WfSni *sni) {
     GVariant *pix = build_pixmaps(sni->dark, FALSE);
-    const char *desc = sni->title != NULL ? sni->title : "";
+    char *desc = escape_markup(sni->title != NULL ? sni->title : "");
     GVariant *v = g_variant_new("(s@a(iiay)ss)", "", pix, "Whyfy", desc);
+    g_free(desc);
     g_variant_unref(pix);
     return g_variant_ref_sink(v);
 }
@@ -240,6 +262,54 @@ static void emit_props_changed(WfSni *sni, GVariantBuilder *changed, const char 
 }
 
 static void query_host_property(WfSni *sni);
+static void update_registration(WfSni *sni);
+
+static void cancel_register_retry(WfSni *sni) {
+    if (sni->register_retry_timer != 0) {
+        g_source_remove(sni->register_retry_timer);
+        sni->register_retry_timer = 0;
+    }
+}
+
+static void cancel_host_retry(WfSni *sni) {
+    if (sni->host_retry_timer != 0) {
+        g_source_remove(sni->host_retry_timer);
+        sni->host_retry_timer = 0;
+    }
+}
+
+static gboolean register_retry_cb(gpointer data) {
+    WfSni *sni = data;
+    sni->register_retry_timer = 0;
+    update_registration(sni);
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_register_retry(WfSni *sni) {
+    if (!sni->watcher_present || !sni->host_known || !sni->host_registered ||
+        !sni->name_owned || sni->register_retry_timer != 0) {
+        return;
+    }
+    guint delay = sni->register_retry_ms != 0 ? sni->register_retry_ms : 250u;
+    sni->register_retry_ms = delay >= 5000u ? 5000u : delay * 2u;
+    sni->register_retry_timer = g_timeout_add(delay, register_retry_cb, sni);
+}
+
+static gboolean host_retry_cb(gpointer data) {
+    WfSni *sni = data;
+    sni->host_retry_timer = 0;
+    query_host_property(sni);
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_host_retry(WfSni *sni) {
+    if (!sni->watcher_present || sni->conn == NULL || sni->host_retry_timer != 0) {
+        return;
+    }
+    guint delay = sni->host_retry_ms != 0 ? sni->host_retry_ms : 250u;
+    sni->host_retry_ms = delay >= 5000u ? 5000u : delay * 2u;
+    sni->host_retry_timer = g_timeout_add(delay, host_retry_cb, sni);
+}
 
 static void on_register_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
     WfSni *sni = user_data;
@@ -253,17 +323,25 @@ static void on_register_reply(GObject *source, GAsyncResult *res, gpointer user_
     if (error != NULL) {
         g_error_free(error);
     }
-    if (!sni->watcher_present || !sni->host_registered || !sni->name_owned) {
-        sni->registered = FALSE;
-        set_available(sni, FALSE);
+    if (ok && sni->watcher_present && sni->host_registered && sni->name_owned) {
+        sni->registered = TRUE;
+        sni->register_retry_ms = 0;
+        cancel_register_retry(sni);
+        set_available(sni, TRUE);
         return;
     }
-    sni->registered = ok;
-    set_available(sni, ok);
+    sni->registered = FALSE;
+    set_available(sni, FALSE);
+    if (sni->watcher_present && sni->host_known && sni->host_registered &&
+        sni->name_owned) {
+        schedule_register_retry(sni);
+    }
 }
 
 static void update_registration(WfSni *sni) {
     if (!sni->watcher_present) {
+        cancel_register_retry(sni);
+        cancel_host_retry(sni);
         if (sni->registered || sni->available || !sni->available_known) {
             sni->registered = FALSE;
             set_available(sni, FALSE);
@@ -275,6 +353,7 @@ static void update_registration(WfSni *sni) {
         return;
     }
     if (!sni->host_registered) {
+        cancel_register_retry(sni);
         if (sni->registered || sni->available || !sni->available_known) {
             sni->registered = FALSE;
             set_available(sni, FALSE);
@@ -289,7 +368,7 @@ static void update_registration(WfSni *sni) {
         set_available(sni, TRUE);
         return;
     }
-    if (sni->register_pending) {
+    if (sni->register_pending || sni->register_retry_timer != 0) {
         return;
     }
     sni->register_pending = TRUE;
@@ -303,26 +382,43 @@ static void on_host_property_reply(GObject *source, GAsyncResult *res, gpointer 
     WfSni *sni = user_data;
     GError *error = NULL;
     GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &error);
-    gboolean host = TRUE;
-    if (reply != NULL) {
-        GVariant *v = NULL;
-        g_variant_get(reply, "(v)", &v);
-        if (v != NULL) {
-            if (g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN)) {
-                host = g_variant_get_boolean(v);
-            }
-            g_variant_unref(v);
-        }
-        g_variant_unref(reply);
-    }
-    if (error != NULL) {
-        /* Minimal watchers may omit the property; assume they have a host. */
-        g_error_free(error);
-        host = TRUE;
-    }
     if (!sni->watcher_present) {
+        if (reply != NULL) g_variant_unref(reply);
+        if (error != NULL) g_error_free(error);
         return;
     }
+    if (error != NULL || reply == NULL) {
+        if (error != NULL) g_error_free(error);
+        if (reply != NULL) g_variant_unref(reply);
+        /* A failed host query is not proof that a host exists: report
+         * unavailable and retry the query with backoff. */
+        sni->host_known = TRUE;
+        sni->host_registered = FALSE;
+        update_registration(sni);
+        schedule_host_retry(sni);
+        return;
+    }
+    GVariant *v = NULL;
+    g_variant_get(reply, "(v)", &v);
+    g_variant_unref(reply);
+    gboolean parsed = FALSE;
+    gboolean host = FALSE;
+    if (v != NULL) {
+        if (g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN)) {
+            host = g_variant_get_boolean(v);
+            parsed = TRUE;
+        }
+        g_variant_unref(v);
+    }
+    if (!parsed) {
+        sni->host_known = TRUE;
+        sni->host_registered = FALSE;
+        update_registration(sni);
+        schedule_host_retry(sni);
+        return;
+    }
+    cancel_host_retry(sni);
+    sni->host_retry_ms = 0;
     sni->host_known = TRUE;
     sni->host_registered = host;
     update_registration(sni);
@@ -332,6 +428,7 @@ static void query_host_property(WfSni *sni) {
     if (sni->conn == NULL || !sni->watcher_present) {
         return;
     }
+    cancel_host_retry(sni);
     g_dbus_connection_call(sni->conn, WF_WATCHER_NAME, WF_WATCHER_PATH,
                            "org.freedesktop.DBus.Properties", "Get",
                            g_variant_new("(ss)", WF_WATCHER_IFACE,
@@ -361,6 +458,8 @@ static void on_watcher_props(GDBusConnection *conn, const char *sender,
         GVariant *v = g_variant_lookup_value(changed, "IsStatusNotifierHostRegistered",
                                              G_VARIANT_TYPE_BOOLEAN);
         if (v != NULL) {
+            cancel_host_retry(sni);
+            sni->host_retry_ms = 0;
             sni->host_known = TRUE;
             sni->host_registered = g_variant_get_boolean(v);
             g_variant_unref(v);
@@ -387,20 +486,30 @@ static void on_watcher_appeared(GDBusConnection *conn, const char *name,
                                 const char *name_owner, gpointer user_data) {
     (void)conn; (void)name; (void)name_owner;
     WfSni *sni = user_data;
+    cancel_register_retry(sni);
+    cancel_host_retry(sni);
+    sni->register_retry_ms = 0;
+    sni->host_retry_ms = 0;
     sni->watcher_present = TRUE;
     sni->host_known = FALSE;
     sni->host_registered = FALSE;
     sni->registered = FALSE;
+    sni->register_pending = FALSE;
     query_host_property(sni);
 }
 
 static void on_watcher_vanished(GDBusConnection *conn, const char *name, gpointer user_data) {
     (void)conn; (void)name;
     WfSni *sni = user_data;
+    cancel_register_retry(sni);
+    cancel_host_retry(sni);
+    sni->register_retry_ms = 0;
+    sni->host_retry_ms = 0;
     sni->watcher_present = FALSE;
     sni->host_known = FALSE;
     sni->host_registered = FALSE;
     sni->registered = FALSE;
+    sni->register_pending = FALSE;
     set_available(sni, FALSE);
 }
 
@@ -408,14 +517,17 @@ static void on_name_acquired(GDBusConnection *conn, const char *name, gpointer u
     (void)conn; (void)name;
     WfSni *sni = user_data;
     sni->name_owned = TRUE;
+    sni->register_retry_ms = 0;
     update_registration(sni);
 }
 
 static void on_name_lost(GDBusConnection *conn, const char *name, gpointer user_data) {
     (void)conn; (void)name;
     WfSni *sni = user_data;
+    cancel_register_retry(sni);
     sni->name_owned = FALSE;
     sni->registered = FALSE;
+    sni->register_pending = FALSE;
     set_available(sni, FALSE);
 }
 
@@ -423,11 +535,14 @@ static void on_bus_closed(GDBusConnection *conn, gboolean remote_peer_vanished,
                           GError *error, gpointer user_data) {
     (void)conn; (void)remote_peer_vanished; (void)error;
     WfSni *sni = user_data;
+    cancel_register_retry(sni);
+    cancel_host_retry(sni);
     sni->watcher_present = FALSE;
     sni->host_known = FALSE;
     sni->host_registered = FALSE;
     sni->registered = FALSE;
     sni->name_owned = FALSE;
+    sni->register_pending = FALSE;
     set_available(sni, FALSE);
 }
 
