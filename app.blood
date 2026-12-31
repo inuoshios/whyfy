@@ -84,7 +84,7 @@ pub struct Runtime {
     start_ms: u64,
     power_known: bool,
     power_on: bool,
-    adapter_missing: bool,
+    wifi_unavailable: bool,
     iface: str,
     current: Option<whyfy.platform.CurrentInfo>,
     last_ssid: str,
@@ -151,7 +151,7 @@ pub fn Runtime.new_for_os(
         start_ms: 0u64,
         power_known: false,
         power_on: false,
-        adapter_missing: false,
+        wifi_unavailable: false,
         iface: "",
         current: .None,
         last_ssid: "",
@@ -471,8 +471,8 @@ fn Runtime.is_authorized(r: Runtime) -> bool {
 }
 
 fn Runtime.unavailable_label(r: Runtime) -> str {
-    if r.adapter_missing {
-        "No Wi-Fi adapter"
+    if r.wifi_unavailable {
+        "Wi-Fi unavailable"
     } else {
         "Wi-Fi is off"
     }
@@ -561,8 +561,10 @@ fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { whyfy.platform.Platfo
     r.iface = whyfy.platform.iface_name()
     if r.iface.len() > 0u64 {
         r.log("watching Wi-Fi on ${r.iface}")
-    } else {
+    } else if r.os is .MacOs {
         r.log("no Wi-Fi interface found")
+    } else {
+        r.log("no Wi-Fi interface name reported")
     }
     if r.cfg.whitelist.len() == 0u64 {
         r.refresh_saved(now)
@@ -792,24 +794,25 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Platform }
     if now >= r.next_power_ms {
         r.next_power_ms = now + 1_000u64
         let pw = whyfy.platform.power()
+        if !(r.os is .MacOs) {
+            // Keep the interface name current across adapter removal and
+            // reinsertion; the wording below does not depend on it.
+            r.iface = whyfy.platform.iface_name()
+        }
         if pw < 0i32 {
-            let missing = if r.os is .MacOs {
+            let unavailable = if r.os is .MacOs {
                 false
             } else {
-                // Linux and Windows report -1 both for no interface and for an
-                // interface whose radio state could not be read. wf_wifi_iface
-                // tells them apart: a name means the adapter is still there.
-                r.iface = whyfy.platform.iface_name()
-                r.iface.len() == 0u64
+                true
             }
             if r.os is .MacOs {
                 if !r.power_known {
                     r.log("no Wi-Fi interface found")
                 }
-            } else if missing && !r.adapter_missing {
-                r.log("no Wi-Fi interface found")
+            } else if !r.wifi_unavailable {
+                r.log("Wi-Fi unavailable")
             }
-            r.adapter_missing = missing
+            r.wifi_unavailable = unavailable
             r.power_known = true
             r.power_on = false
             r.current = .None
@@ -820,7 +823,7 @@ fn Runtime.sync_wifi(mut r: Runtime, now: u64) needs { whyfy.platform.Platform }
             r.nearby = Vec.new<whyfy.core.Network>()
             return
         }
-        r.adapter_missing = false
+        r.wifi_unavailable = false
         let on = pw == 1i32
         if !r.power_known || on != r.power_on {
             r.power_known = true
@@ -1206,8 +1209,8 @@ fn Runtime.schedule(mut r: Runtime, now: u64) needs { whyfy.platform.Platform, s
         let token = std.mem.replace(mut r.pending_cli_token, move "")
         r.pending_cli_starting = false
         if !r.power_on {
-            if r.adapter_missing {
-                r.write_scan_error(token, "no Wi-Fi adapter found", now)
+            if r.wifi_unavailable {
+                r.write_scan_error(token, "Wi-Fi unavailable: no adapter found or the Wi-Fi service is not running", now)
             } else {
                 r.write_scan_error(token, "wi-fi is off", now)
             }
@@ -1342,8 +1345,8 @@ fn Runtime.build_snapshot(r: Runtime, now: u64) -> str {
     if r.iface.len() > 0u64 {
         snap.push("interface: ${r.iface}\n")
     }
-    let power_text = if r.adapter_missing {
-        "no adapter"
+    let power_text = if r.wifi_unavailable {
+        "unavailable"
     } else if r.power_on {
         "on"
     } else if r.power_known {
@@ -1434,10 +1437,10 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     let chip: str = ""
     let chip_tone: str = "accent"
     if !r.power_on {
-        if r.adapter_missing {
-            ssid = "No Wi-Fi adapter"
-            chip = "No Wi-Fi adapter"
-            meta = "Plug in a Wi-Fi adapter"
+        if r.wifi_unavailable {
+            ssid = "Wi-Fi unavailable"
+            chip = "Wi-Fi unavailable"
+            meta = "No adapter or service"
         } else if r.power_known {
             ssid = "Wi-Fi is off"
             menu_title = "∞ off"
@@ -1496,8 +1499,8 @@ fn Runtime.build_ui_model(r: Runtime, now: u64) -> whyfy.protocol.UiModel {
     let auto_caption: str = ""
     if !r.power_on {
         if r.auto_on {
-            if r.adapter_missing {
-                auto_caption = "On · paused until a Wi-Fi adapter is available"
+            if r.wifi_unavailable {
+                auto_caption = "On · paused until Wi-Fi is available"
             } else {
                 auto_caption = "On · paused while Wi-Fi is off"
             }

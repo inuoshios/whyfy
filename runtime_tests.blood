@@ -751,7 +751,7 @@ test "Linux/Windows startup ignores the Auto click until authorization" {
     }
 }
 
-test "Linux and Windows report a missing adapter in popover, status and clicks" {
+test "Linux and Windows report Wi-Fi unavailable for any power below zero" {
     provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/whyfy")?
         FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
@@ -762,30 +762,38 @@ test "Linux and Windows report a missing adapter in popover, status and clicks" 
             let r = test_runtime(os)
             r.update_location(1_000u64)
             r.sync_wifi(1_000u64)
-            let ui = r.build_ui_model(1_000u64)
+            let logs_after_first = FakePlatformControl.log_count()
+            r.sync_wifi(2_000u64)
+            assert FakePlatformControl.log_count() == logs_after_first
+            assert FakePlatformControl.log_contains("Wi-Fi unavailable")
+            assert FakePlatformControl.log_contains("no Wi-Fi interface name reported")
+            assert !FakePlatformControl.log_contains("no Wi-Fi interface found")
+
+            let ui = r.build_ui_model(2_000u64)
             assert ui.mode == "live"
-            assert ui.ssid == "No Wi-Fi adapter"
-            assert ui.chip == "No Wi-Fi adapter"
+            assert ui.ssid == "Wi-Fi unavailable"
+            assert ui.chip == "Wi-Fi unavailable"
             assert ui.menu_title == "∞ ?"
-            assert ui.meta == "Plug in a Wi-Fi adapter"
-            assert ui.auto_caption == "On · paused until a Wi-Fi adapter is available"
-            let snap = r.build_snapshot(1_000u64)
-            assert snap.contains("power: no adapter")
-            assert snap.contains("not connected (No Wi-Fi adapter)")
+            assert ui.meta == "No adapter or service"
+            assert ui.auto_caption == "On · paused until Wi-Fi is available"
+            let snap = r.build_snapshot(2_000u64)
+            assert snap.contains("power: unavailable")
+            assert snap.contains("not connected (Wi-Fi unavailable)")
             assert !snap.contains("interface:")
             assert !snap.contains("Wi-Fi is off")
+            assert !snap.contains("No Wi-Fi adapter")
 
-            r.handle_clicks(whyfy.platform.CLICK_SCAN, 1_000u64)
-            assert r.build_ui_model(1_000u64).notice == "No Wi-Fi adapter; scan skipped"
-            r.handle_clicks(whyfy.platform.CLICK_RECONNECT, 1_000u64)
-            assert r.build_ui_model(1_000u64).notice == "No Wi-Fi adapter; reconnect skipped"
+            r.handle_clicks(whyfy.platform.CLICK_SCAN, 2_000u64)
+            assert r.build_ui_model(2_000u64).notice == "Wi-Fi unavailable; scan skipped"
+            r.handle_clicks(whyfy.platform.CLICK_RECONNECT, 2_000u64)
+            assert r.build_ui_model(2_000u64).notice == "Wi-Fi unavailable; reconnect skipped"
             assert FakePlatformControl.scan_starts() == 0u64
             assert FakePlatformControl.join_starts() == 0u64
         }
     }
 }
 
-test "missing adapter fails CLI scan and radio off keeps the Wi-Fi off error" {
+test "Wi-Fi unavailable fails CLI scan and radio off keeps the Wi-Fi off error" {
     provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/whyfy")?
         FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
@@ -802,7 +810,7 @@ test "missing adapter fails CLI scan and radio off keeps the Wi-Fi off error" {
             let missing = expect_result()
             assert missing.token == "tok-none"
             assert !missing.ok
-            assert missing.error == "no Wi-Fi adapter found"
+            assert missing.error == "Wi-Fi unavailable: no adapter found or the Wi-Fi service is not running"
 
             FakePlatformControl.set_power(0i32)
             FakePlatformControl.set_iface("wlan0")
@@ -818,7 +826,7 @@ test "missing adapter fails CLI scan and radio off keeps the Wi-Fi off error" {
     }
 }
 
-test "unknown radio state with an interface is never called a missing adapter" {
+test "unknown radio state with an interface uses the same unavailable wording" {
     provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/whyfy")?
         FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
@@ -830,17 +838,22 @@ test "unknown radio state with an interface is never called a missing adapter" {
             r.update_location(1_000u64)
             r.sync_wifi(1_000u64)
             let ui = r.build_ui_model(1_000u64)
-            assert ui.ssid != "No Wi-Fi adapter"
-            assert ui.ssid == "Wi-Fi is off"
+            assert ui.ssid == "Wi-Fi unavailable"
+            assert ui.chip == "Wi-Fi unavailable"
+            assert ui.meta == "No adapter or service"
+            assert ui.auto_caption == "On · paused until Wi-Fi is available"
             let snap = r.build_snapshot(1_000u64)
-            assert !snap.contains("No Wi-Fi adapter")
+            assert snap.contains("power: unavailable")
+            assert snap.contains("not connected (Wi-Fi unavailable)")
             assert snap.contains("interface: wlan0")
+            assert !snap.contains("Wi-Fi is off")
+            assert FakePlatformControl.log_contains("Wi-Fi unavailable")
             assert !FakePlatformControl.log_contains("no Wi-Fi interface found")
         }
     }
 }
 
-test "macOS keeps Wi-Fi is off and its probe order for the same missing-adapter inputs" {
+test "macOS keeps Wi-Fi is off and its probe order for the same power-below-zero inputs" {
     provide { FakePlatform, std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/whyfy")?
         FakePlatformControl.set_location(whyfy.platform.LOCATION_WHEN_IN_USE)
@@ -860,7 +873,10 @@ test "macOS keeps Wi-Fi is off and its probe order for the same missing-adapter 
         assert snap.contains("power: off")
         assert snap.contains("not connected (Wi-Fi is off)")
         assert !snap.contains("No Wi-Fi adapter")
+        assert !snap.contains("Wi-Fi unavailable")
         assert FakePlatformControl.log_contains("no Wi-Fi interface found")
+        assert !FakePlatformControl.log_contains("Wi-Fi unavailable")
+        assert !FakePlatformControl.log_contains("no Wi-Fi interface name reported")
         assert FakePlatformControl.probe_calls() == "iface,iface,power"
 
         std.sys.write_text("/whyfy/scan.request", "tok-mac")?
@@ -913,17 +929,17 @@ test "removing and plugging in an adapter updates state without a restart" {
             FakePlatformControl.set_iface("")
             let logs_before = FakePlatformControl.log_count()
             r.sync_wifi(2_000u64)
-            assert r.build_ui_model(2_000u64).ssid == "No Wi-Fi adapter"
+            assert r.build_ui_model(2_000u64).ssid == "Wi-Fi unavailable"
             let removed = r.build_snapshot(2_000u64)
-            assert removed.contains("power: no adapter")
-            assert removed.contains("not connected (No Wi-Fi adapter)")
+            assert removed.contains("power: unavailable")
+            assert removed.contains("not connected (Wi-Fi unavailable)")
             assert !removed.contains("interface:")
             let logs_after = FakePlatformControl.log_count()
             assert logs_after > logs_before
             let found = false
             let i = logs_before
             while i < logs_after {
-                if FakePlatformControl.log_line(i) == "no Wi-Fi interface found" {
+                if FakePlatformControl.log_line(i) == "Wi-Fi unavailable" {
                     found = true
                 }
                 i += 1u64
@@ -935,12 +951,27 @@ test "removing and plugging in an adapter updates state without a restart" {
             r.sync_wifi(3_000u64)
             let back_ui = r.build_ui_model(3_000u64)
             assert back_ui.ssid == "Not connected"
-            assert !back_ui.ssid.contains("No Wi-Fi adapter")
+            assert !back_ui.ssid.contains("Wi-Fi unavailable")
             let back = r.build_snapshot(3_000u64)
             assert back.contains("interface: wlan1")
             assert back.contains("power: on")
-            assert !back.contains("No Wi-Fi adapter")
-            assert !back.contains("no adapter")
+            assert !back.contains("Wi-Fi unavailable")
+            assert !back.contains("unavailable")
+
+            // Interface name stays current while power is unavailable, then clears.
+            FakePlatformControl.set_power(-1i32)
+            FakePlatformControl.set_iface("wlan0")
+            r.sync_wifi(4_000u64)
+            let unknown = r.build_snapshot(4_000u64)
+            assert unknown.contains("power: unavailable")
+            assert unknown.contains("interface: wlan0")
+            FakePlatformControl.set_iface("")
+            let logs_before_removal = FakePlatformControl.log_count()
+            r.sync_wifi(5_000u64)
+            let gone = r.build_snapshot(5_000u64)
+            assert gone.contains("power: unavailable")
+            assert !gone.contains("interface:")
+            assert FakePlatformControl.log_count() == logs_before_removal
         }
     }
 }
