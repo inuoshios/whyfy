@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/inuoshios/whyfy/main/scripts/install.sh | sh
 #
 # Env overrides:
-#   WHYFY_VERSION=1.0.3   install a specific release (default: latest)
+#   WHYFY_VERSION=1.1.0   install a specific release (default: latest)
 #   WHYFY_APP_DIR=DIR     install DIR/Whyfy.app (default: /Applications if writable, else ~/Applications)
 #   WHYFY_CLI_DIR=DIR     place the whyfy command here (default: /usr/local/bin if writable, else ~/.local/bin)
 #   WHYFY_NO_OPEN=1       do not launch Whyfy after installing

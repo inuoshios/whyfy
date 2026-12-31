@@ -1,6 +1,6 @@
 Package {
     name: "whyfy"
-    version: "1.0.6"
+    version: "1.1.0"
     entry: "whyfy.main"
     windows: Windows {
         icon: "native/windows/whyfy.ico"

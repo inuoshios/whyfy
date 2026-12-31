@@ -10,8 +10,9 @@ Requirements
 - x86-64 Linux with glibc 2.35 or newer and GLib 2.72 or newer
 - GTK 3 (3.24.33 or newer), GIO, Cairo/Pango, libsystemd
 - NetworkManager managing the Wi-Fi adapter
-- Built on Ubuntu 22.04; tested on Ubuntu 22.04, Debian 12, Ubuntu 24.04,
-  Debian 13 and Fedora 45.
+- Built on Ubuntu 22.04. Started and checked in containers of Ubuntu 22.04,
+  Ubuntu 24.04, Debian 12, Debian 13 and Fedora 45, with simulated Wi-Fi.
+  Not tested on real Wi-Fi hardware or in a real desktop session.
 
 Install, upgrade and remove
 ---------------------------
@@ -30,7 +31,8 @@ Remove it with:
 
 The package installs /usr/bin/whyfy, the desktop entry
 /usr/share/applications/whyfy.desktop, icons under
-/usr/share/icons/hicolor/, and documentation under /usr/share/doc/whyfy/.
+/usr/share/icons/hicolor/, the manual page /usr/share/man/man1/whyfy.1.gz,
+and documentation under /usr/share/doc/whyfy/.
 
 Start and start at login
 ------------------------
