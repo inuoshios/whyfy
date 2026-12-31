@@ -2,6 +2,12 @@ Package {
     name: "whyfy"
     version: "1.0.6"
     entry: "whyfy.main"
+    windows: Windows {
+        icon: "native/windows/whyfy.ico"
+        product: "Whyfy"
+        description: "Whyfy Wi-Fi switcher"
+        copyright: "Copyright (c) Whyfy"
+    }
     ffi: Ffi {
         symbols: ["wf_*"]
         macos: Link {
@@ -59,9 +65,10 @@ Package {
             ld_flags: ["-pthread"]
         }
         windows: Link {
-            c_sources: ["native/windows/wifi.c", "native/windows/sys.c", "native/windows/ui.c"]
+            c_sources: ["native/windows/wifi.c", "native/windows/sys.c", "native/windows/ui.c", "native/windows/ui_json.c", "native/windows/ui_render.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN"]
-            libs: ["wlanapi", "shell32", "user32", "gdi32", "ole32", "advapi32"]
+            libs: ["wlanapi", "shell32", "user32", "gdi32", "ole32", "advapi32", "d2d1", "dwrite", "windowscodecs", "shcore", "oleacc", "oleaut32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
 }
