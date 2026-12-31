@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Minimal NetworkManager D-Bus mock used only when mac80211_hwsim cannot load.
+
+Started against a private dbus-daemon whose address is in
+DBUS_SYSTEM_BUS_ADDRESS. It serves the org.freedesktop.NetworkManager objects
+the Linux Whyfy backend calls, with one Wi-Fi device, visible/duplicate/hidden
+APs, and saved connections whose profile names intentionally differ from their
+SSIDs. Activating a connection moves the device to ACTIVATED on that SSID after
+a short delay; special test SSIDs exercise polkit refusal and activation
+failure. Set WF_MOCK_OFF_FILE to a path to simulate Wi-Fi being switched off.
+"""
+import os
+import sys
+import time
+
+import dbus
+import dbus.mainloop.glib
+import dbus.service
+from gi.repository import GLib
+
+NM_SERVICE = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+NM_IFACE = "org.freedesktop.NetworkManager"
+DEV_PATH = "/org/freedesktop/NetworkManager/Devices/0"
+DEV_IFACE = "org.freedesktop.NetworkManager.Device"
+WIFI_IFACE = "org.freedesktop.NetworkManager.Device.Wireless"
+AP_IFACE = "org.freedesktop.NetworkManager.AccessPoint"
+ACTIVE_PATH = "/org/freedesktop/NetworkManager/ActiveConnection/1"
+ACTIVE_IFACE = "org.freedesktop.NetworkManager.Connection.Active"
+SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
+SETTINGS_IFACE = "org.freedesktop.NetworkManager.Settings"
+CONN_IFACE = "org.freedesktop.NetworkManager.Settings.Connection"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+
+
+def s(value):
+    return dbus.String(value)
+
+
+def u32(value):
+    return dbus.UInt32(value)
+
+
+def i64(value):
+    return dbus.Int64(value)
+
+
+def byte_array(data):
+    return dbus.Array([dbus.Byte(b) for b in data], signature="y")
+
+
+def obj(value):
+    return dbus.ObjectPath(value)
+
+
+class PropsObject(dbus.service.Object):
+    def __init__(self, bus, path, props):
+        self.props = props
+        super().__init__(bus, path)
+
+    def get_prop(self, interface, prop):
+        key = (interface, prop)
+        if key in self.props:
+            return self.props[key]
+        if prop in self.props:
+            return self.props[prop]
+        raise dbus.exceptions.DBusException(
+            "No property %s on %s" % (prop, interface),
+            name="org.freedesktop.DBus.Error.UnknownProperty",
+        )
+
+    @dbus.service.method(PROPS_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, interface, prop):
+        return self.get_prop(interface, prop)
+
+    @dbus.service.method(PROPS_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        out = {}
+        for key, value in self.props.items():
+            if isinstance(key, tuple) and key[0] == interface:
+                out[key[1]] = value
+            elif isinstance(key, str):
+                out[key] = value
+        return out
+
+
+class Manager(PropsObject):
+    def __init__(self, bus, state):
+        self.state = state
+        super().__init__(
+            bus,
+            NM_PATH,
+            {
+                (NM_IFACE, "WirelessEnabled"): dbus.Boolean(True),
+                (NM_IFACE, "WirelessHardwareEnabled"): dbus.Boolean(True),
+            },
+        )
+
+    def get_prop(self, interface, prop):
+        if interface == NM_IFACE and prop in ("WirelessEnabled", "WirelessHardwareEnabled"):
+            off_file = os.environ.get("WF_MOCK_OFF_FILE", "")
+            enabled = not (off_file and os.path.exists(off_file))
+            return dbus.Boolean(enabled)
+        return super().get_prop(interface, prop)
+
+    @dbus.service.method(NM_IFACE, in_signature="", out_signature="ao")
+    def GetDevices(self):
+        return dbus.Array([obj(DEV_PATH)], signature="o")
+
+    @dbus.service.method(NM_IFACE, in_signature="ooo", out_signature="o")
+    def ActivateConnection(self, connection, device, specific_object):
+        return self.state.activate(str(connection), str(device), str(specific_object))
+
+    @dbus.service.method(NM_IFACE, in_signature="", out_signature="")
+    def Reload(self):
+        return None
+
+
+class Device(PropsObject):
+    def __init__(self, bus, state):
+        self.state = state
+        super().__init__(
+            bus,
+            DEV_PATH,
+            {
+                (DEV_IFACE, "DeviceType"): u32(2),
+                (DEV_IFACE, "Interface"): s("wlan-mock0"),
+                (DEV_IFACE, "State"): u32(30),
+                (DEV_IFACE, "ActiveConnection"): obj("/"),
+                (DEV_IFACE, "StateReason"): dbus.Struct(
+                    (u32(30), u32(0)), signature="uu"
+                ),
+                (WIFI_IFACE, "HwAddress"): s("02:00:00:00:00:aa"),
+                (WIFI_IFACE, "ActiveAccessPoint"): obj("/"),
+                (WIFI_IFACE, "LastScan"): i64(0),
+            },
+        )
+
+    @dbus.service.method(WIFI_IFACE, in_signature="a{sv}", out_signature="")
+    def RequestScan(self, options):
+        self.state.last_scan += 1
+        self.props[(WIFI_IFACE, "LastScan")] = i64(self.state.last_scan)
+        # A new scan makes the visible set reflect the mock AP list.
+        self.state.emit_scan_changed()
+        return None
+
+    @dbus.service.method(WIFI_IFACE, in_signature="", out_signature="ao")
+    def GetAccessPoints(self):
+        return dbus.Array([obj(p) for p in self.state.visible_ap_paths()], signature="o")
+
+
+class AccessPoint(PropsObject):
+    def __init__(self, bus, path, ssid, bssid, strength, freq, rate, flags, wpa, rsn):
+        super().__init__(
+            bus,
+            path,
+            {
+                (AP_IFACE, "Ssid"): byte_array(ssid),
+                (AP_IFACE, "HwAddress"): s(bssid),
+                (AP_IFACE, "Strength"): dbus.Byte(strength),
+                (AP_IFACE, "Frequency"): u32(freq),
+                (AP_IFACE, "MaxBitrate"): u32(rate),
+                (AP_IFACE, "Flags"): u32(flags),
+                (AP_IFACE, "WpaFlags"): u32(wpa),
+                (AP_IFACE, "RsnFlags"): u32(rsn),
+                (AP_IFACE, "LastSeen"): dbus.Int32(1),
+            },
+        )
+
+
+class ActiveConnection(PropsObject):
+    def __init__(self, bus):
+        super().__init__(
+            bus,
+            ACTIVE_PATH,
+            {
+                (ACTIVE_IFACE, "State"): u32(0),
+                (ACTIVE_IFACE, "Connection"): obj("/"),
+                (ACTIVE_IFACE, "Devices"): dbus.Array([obj(DEV_PATH)], signature="o"),
+            },
+        )
+
+
+class Settings(PropsObject):
+    def __init__(self, bus, state):
+        self.state = state
+        super().__init__(bus, SETTINGS_PATH, {})
+
+    @dbus.service.method(SETTINGS_IFACE, in_signature="", out_signature="ao")
+    def ListConnections(self):
+        return dbus.Array([obj(path) for path in self.state.connections], signature="o")
+
+
+class Connection(PropsObject):
+    def __init__(self, bus, path, conn_name, conn_type, ssid=None):
+        settings = {
+            "connection": {
+                "id": s(conn_name),
+                "type": s(conn_type),
+                "uuid": s("00000000-0000-4000-8000-" + path.rsplit("/", 1)[-1].rjust(12, "0")),
+                "interface-name": s("wlan-mock0"),
+            }
+        }
+        if ssid is not None:
+            settings["802-11-wireless"] = {
+                "ssid": byte_array(ssid),
+                "mode": s("infrastructure"),
+            }
+        self.settings = settings
+        super().__init__(bus, path, {})
+
+    @dbus.service.method(CONN_IFACE, in_signature="", out_signature="a{sa{sv}}")
+    def GetSettings(self):
+        return self.settings
+
+
+class MockState:
+    def __init__(self, bus):
+        self.bus = bus
+        self.last_scan = 0
+        self.activation_counter = 0
+        self.ap_paths = []
+        self.aps = []  # (path, ssid bytes, strength)
+        self.connections = {}  # path -> ssid bytes
+        self.connection_order = []
+        self.visible_filter = True
+        self.active_target = None
+        self.pending_source = None
+
+        # (path, ssid, bssid, strength, freq, rate, flags, wpa, rsn, advertised)
+        ap_specs = [
+            ("/org/freedesktop/NetworkManager/AccessPoint/0", b"whyfy-test-a",
+             "02:00:00:00:00:01", 100, 2412, 54000, 1, 0, 0x00000100 | 0x00000080 | 0x00000008),
+            ("/org/freedesktop/NetworkManager/AccessPoint/1", b"whyfy-test-b",
+             "02:00:00:00:00:02", 50, 2437, 300000, 1, 0, 0x00000100 | 0x00000080 | 0x00000008),
+            ("/org/freedesktop/NetworkManager/AccessPoint/2", b"whyfy-test-a",
+             "02:00:00:00:00:03", 60, 5180, 300000, 1, 0, 0x00000100 | 0x00000080 | 0x00000008),
+            ("/org/freedesktop/NetworkManager/AccessPoint/3", b"",
+             "02:00:00:00:00:04", 90, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/4", b"<redacted>",
+             "02:00:00:00:00:05", 90, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/5", b"\xff\xfe",
+             "02:00:00:00:00:06", 90, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/6", b"whyfy-test-denied",
+             "02:00:00:00:00:07", 40, 2412, 54000, 1, 0, 0x00000100),
+            ("/org/freedesktop/NetworkManager/AccessPoint/7", b"whyfy-test-fail",
+             "02:00:00:00:00:08", 40, 2412, 54000, 1, 0, 0x00000100),
+        ]
+        self.manager = Manager(bus, self)
+        self.device = Device(bus, self)
+        self.active = ActiveConnection(bus)
+        self.settings = Settings(bus, self)
+        for spec in ap_specs:
+            path, ssid, bssid, strength, freq, rate, flags, wpa, rsn = spec
+            AccessPoint(bus, path, ssid, bssid, strength, freq, rate, flags, wpa, rsn)
+            self.ap_paths.append(path)
+            self.aps.append((path, ssid, strength))
+
+        # Profile names deliberately do not equal SSIDs.
+        profiles = [
+            ("Profile One", "802-11-wireless", b"whyfy-test-a"),
+            ("Profile Two", "802-11-wireless", b"whyfy-test-b"),
+            ("Profile Missing", "802-11-wireless", b"whyfy-test-missing"),
+            ("Profile Denied", "802-11-wireless", b"whyfy-test-denied"),
+            ("Profile Failing", "802-11-wireless", b"whyfy-test-fail"),
+            ("Wired Profile", "802-3-ethernet", None),
+        ]
+        for idx, (name, ctype, ssid) in enumerate(profiles):
+            path = "/org/freedesktop/NetworkManager/Settings/%d" % idx
+            Connection(bus, path, name, ctype, ssid)
+            self.connection_order.append(path)
+            self.connections[path] = ssid
+
+        self.restart_activation_timer()
+
+    def visible_ap_paths(self):
+        return self.ap_paths
+
+    def emit_scan_changed(self):
+        # Polling is used by the backend; no signal emission needed.
+        return None
+
+    def ap_for_ssid(self, ssid):
+        best = None
+        best_strength = -1
+        for path, ap_ssid, strength in self.aps:
+            if ap_ssid == ssid and strength > best_strength:
+                best = path
+                best_strength = strength
+        return best
+
+    def restart_activation_timer(self):
+        if self.pending_source is not None:
+            GLib.source_remove(self.pending_source)
+            self.pending_source = None
+
+    def schedule(self, delay_ms, fn):
+        self.restart_activation_timer()
+        self.pending_source = GLib.timeout_add(delay_ms, self._run_scheduled, fn)
+
+    def _run_scheduled(self, fn):
+        self.pending_source = None
+        fn()
+        return False
+
+    def activate(self, conn_path, dev_path, specific):
+        if dev_path != DEV_PATH:
+            raise dbus.exceptions.DBusException(
+                "Unknown device", name="org.freedesktop.NetworkManager.UnknownDevice"
+            )
+        if conn_path not in self.connections:
+            raise dbus.exceptions.DBusException(
+                "Unknown connection",
+                name="org.freedesktop.NetworkManager.UnknownConnection",
+            )
+        ssid = self.connections[conn_path]
+        if ssid == b"whyfy-test-denied":
+            raise dbus.exceptions.DBusException(
+                "Not authorized to activate connection",
+                name="org.freedesktop.NetworkManager.PermissionDenied",
+            )
+        if ssid is None:
+            raise dbus.exceptions.DBusException(
+                "Incompatible connection",
+                name="org.freedesktop.NetworkManager.Device.IncompatibleConnection",
+            )
+
+        self.active.props[(ACTIVE_IFACE, "Connection")] = obj(conn_path)
+        self.active.props[(ACTIVE_IFACE, "State")] = u32(1)  # ACTIVATING
+        self.device.props[(DEV_IFACE, "State")] = u32(50)  # CONFIG
+        self.device.props[(DEV_IFACE, "ActiveConnection")] = obj(ACTIVE_PATH)
+
+        if ssid == b"whyfy-test-fail":
+            def fail():
+                self.active.props[(ACTIVE_IFACE, "State")] = u32(4)  # DEACTIVATED
+                self.device.props[(DEV_IFACE, "State")] = u32(120)  # FAILED
+                self.device.props[(DEV_IFACE, "StateReason")] = dbus.Struct(
+                    (u32(120), u32(8)), signature="uu"
+                )
+                self.device.props[(DEV_IFACE, "ActiveConnection")] = obj("/")
+                self.device.props[(WIFI_IFACE, "ActiveAccessPoint")] = obj("/")
+            self.schedule(250, fail)
+            return obj(ACTIVE_PATH)
+
+        ap_path = self.ap_for_ssid(ssid)
+        if ap_path is None:
+            def fail_missing():
+                self.active.props[(ACTIVE_IFACE, "State")] = u32(4)
+                self.device.props[(DEV_IFACE, "State")] = u32(120)
+                self.device.props[(DEV_IFACE, "StateReason")] = dbus.Struct(
+                    (u32(120), u32(11)), signature="uu"
+                )
+                self.device.props[(DEV_IFACE, "ActiveConnection")] = obj("/")
+                self.device.props[(WIFI_IFACE, "ActiveAccessPoint")] = obj("/")
+            self.schedule(250, fail_missing)
+            return obj(ACTIVE_PATH)
+
+        def succeed():
+            self.active.props[(ACTIVE_IFACE, "State")] = u32(2)  # ACTIVATED
+            self.device.props[(DEV_IFACE, "State")] = u32(100)  # ACTIVATED
+            self.device.props[(DEV_IFACE, "ActiveConnection")] = obj(ACTIVE_PATH)
+            self.device.props[(WIFI_IFACE, "ActiveAccessPoint")] = obj(ap_path)
+            self.device.props[(DEV_IFACE, "StateReason")] = dbus.Struct(
+                (u32(100), u32(0)), signature="uu"
+            )
+        self.schedule(350, succeed)
+        return obj(ACTIVE_PATH)
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    address = os.environ.get("DBUS_SYSTEM_BUS_ADDRESS")
+    if not address:
+        print("DBUS_SYSTEM_BUS_ADDRESS is required", file=sys.stderr)
+        return 2
+    bus = dbus.bus.BusConnection(address)
+    bus_name = dbus.service.BusName(NM_SERVICE, bus)
+    MockState(bus)
+    ready = os.environ.get("WF_MOCK_READY", "")
+    if ready:
+        with open(ready, "w", encoding="utf-8") as f:
+            f.write("ready\n")
+    print("nm_mock: ready on %s" % address, flush=True)
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

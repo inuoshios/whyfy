@@ -85,6 +85,49 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
             ./build/test_sys
 
+  linux-wifi-e2e:
+    name: Linux Wi-Fi end-to-end proof (simulated radios or mock)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Install Linux Wi-Fi end-to-end dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsystemd-dev network-manager hostapd iw \
+            wpasupplicant kmod dbus python3 python3-dbus python3-gi gcc libasan8
+      - name: Build Whyfy release binary
+        shell: bash
+        run: blood build whyfy.main --release --target linux-x64 -o build/whyfy
+      - name: Build native C probe
+        shell: bash
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -O2 -o build/wf_probe \
+            native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
+            -lsystemd -pthread
+      - name: Run simulated-radio proof (falls back to mock if module cannot load)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Checking mac80211_hwsim..."
+          set +e
+          sudo modprobe mac80211_hwsim radios=3 > build/modprobe.out 2>&1
+          modprobe_rc=$?
+          set -e
+          cat build/modprobe.out
+          if [ "$modprobe_rc" -eq 0 ]; then
+            echo "mac80211_hwsim loaded; running REAL simulated-radio proof"
+            sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+              bash native/linux/tests/run_e2e_real.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
+          else
+            echo "::warning::mac80211_hwsim could not load (exit $modprobe_rc); output above. Running MOCKED NetworkManager D-Bus proof instead."
+            bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
+          fi
+
   macos-app:
     name: macOS app check, lint and release build
     runs-on: macos-15

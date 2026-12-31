@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# Real simulated-radio proof on Ubuntu: mac80211_hwsim + two hostapd APs +
+# NetworkManager with saved connections + the actual Whyfy binary and probe.
+# Run as root from the CI job after `modprobe mac80211_hwsim radios=3`.
+set -euo pipefail
+
+WHYFY_BIN=$1
+PROBE_BIN=$2
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="$(mktemp -d /tmp/whyfy-real-XXXXXX)"
+NM_PID=""
+HOSTAPD_A_PID=""
+HOSTAPD_B_PID=""
+
+cleanup() {
+    if [ -f "$WORK/hostapd-a.pid" ]; then
+        kill "$(cat "$WORK/hostapd-a.pid")" 2>/dev/null || true
+    fi
+    if [ -f "$WORK/hostapd-b.pid" ]; then
+        kill "$(cat "$WORK/hostapd-b.pid")" 2>/dev/null || true
+    fi
+    if [ -n "$NM_PID" ] && kill -0 "$NM_PID" 2>/dev/null; then
+        kill "$NM_PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+expect_line() {
+    local file=$1
+    local pattern=$2
+    if ! grep -qxF -- "$pattern" "$file"; then
+        echo "FAIL: expected line '$pattern' in $file" >&2
+        cat "$file" >&2
+        exit 1
+    fi
+}
+
+expect_regex() {
+    local file=$1
+    local pattern=$2
+    if ! grep -Eq -- "$pattern" "$file"; then
+        echo "FAIL: expected /$pattern/ in $file" >&2
+        cat "$file" >&2
+        exit 1
+    fi
+}
+
+echo "== REAL simulated-radio proof (mac80211_hwsim + hostapd + NetworkManager) =="
+
+mapfile -t WLANS < <(
+    for d in /sys/class/net/*; do
+        if [ -e "$d/phy80211" ]; then
+            basename "$d"
+        fi
+    done | sort -V
+)
+if [ "${#WLANS[@]}" -lt 3 ]; then
+    echo "FAIL: expected at least 3 hwsim wlan interfaces, got: ${WLANS[*]:-none}" >&2
+    iw dev >&2 || true
+    exit 1
+fi
+AP_A="${WLANS[0]}"
+AP_B="${WLANS[1]}"
+CLIENT="${WLANS[2]}"
+echo "interfaces: AP_A=$AP_A AP_B=$AP_B CLIENT=$CLIENT"
+
+systemctl stop NetworkManager.service wpa_supplicant.service 2>/dev/null || true
+pkill -x NetworkManager 2>/dev/null || true
+pkill -x wpa_supplicant 2>/dev/null || true
+pkill -x hostapd 2>/dev/null || true
+sleep 1
+rfkill unblock wifi 2>/dev/null || true
+
+cat > "$WORK/hostapd-a.conf" <<EOF
+interface=${AP_A}
+driver=nl80211
+ctrl_interface=/run/whyfy-hostapd-a
+ssid=whyfy-test-a
+hw_mode=g
+channel=1
+country_code=US
+ieee80211n=0
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=whyfy-test-pass-a
+auth_algs=1
+ignore_broadcast_ssid=0
+EOF
+cat > "$WORK/hostapd-b.conf" <<EOF
+interface=${AP_B}
+driver=nl80211
+ctrl_interface=/run/whyfy-hostapd-b
+ssid=whyfy-test-b
+hw_mode=g
+channel=6
+country_code=US
+ieee80211n=0
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=whyfy-test-pass-b
+auth_algs=1
+ignore_broadcast_ssid=0
+EOF
+mkdir -p /run/whyfy-hostapd-a /run/whyfy-hostapd-b
+
+hostapd -B -P "$WORK/hostapd-a.pid" "$WORK/hostapd-a.conf" > "$WORK/hostapd-a.log" 2>&1
+hostapd -B -P "$WORK/hostapd-b.pid" "$WORK/hostapd-b.conf" > "$WORK/hostapd-b.log" 2>&1
+sleep 2
+if [ ! -f "$WORK/hostapd-a.pid" ] || ! kill -0 "$(cat "$WORK/hostapd-a.pid")" 2>/dev/null; then
+    echo "FAIL: hostapd A did not start" >&2
+    cat "$WORK/hostapd-a.log" >&2 || true
+    exit 1
+fi
+if [ ! -f "$WORK/hostapd-b.pid" ] || ! kill -0 "$(cat "$WORK/hostapd-b.pid")" 2>/dev/null; then
+    echo "FAIL: hostapd B did not start" >&2
+    cat "$WORK/hostapd-b.log" >&2 || true
+    exit 1
+fi
+echo "hostapd A/B started on $AP_A/$AP_B"
+
+# Set distinct simulated receive levels per AP radio. mac80211_hwsim reports
+# rx_status.signal = radio rx_rssi + interface txpower.
+if [ ! -d /sys/kernel/debug/ieee80211 ]; then
+    mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+fi
+PHY_A="$(basename "$(readlink -f "/sys/class/net/${AP_A}/phy80211")")"
+PHY_B="$(basename "$(readlink -f "/sys/class/net/${AP_B}/phy80211")")"
+RX_A="/sys/kernel/debug/ieee80211/${PHY_A}/hwsim/rx_rssi"
+RX_B="/sys/kernel/debug/ieee80211/${PHY_B}/hwsim/rx_rssi"
+if [ -w "$RX_A" ] && [ -w "$RX_B" ]; then
+    echo -70 > "$RX_A"
+    echo -95 > "$RX_B"
+    echo "hwsim rx_rssi: A=-70 B=-95 ($RX_A, $RX_B)"
+else
+    echo "FAIL: hwsim rx_rssi debugfs not writable ($RX_A, $RX_B)" >&2
+    ls -l "/sys/kernel/debug/ieee80211/${PHY_A}/hwsim/" >&2 || true
+    exit 1
+fi
+
+cat > /etc/NetworkManager/conf.d/90-whyfy-e2e.conf <<EOF
+[main]
+plugins=keyfile
+[device]
+wifi.scan-rand-mac-address=no
+wifi.backend=wpa_supplicant
+[keyfile]
+unmanaged-devices=interface-name:${AP_A};interface-name:${AP_B}
+EOF
+mkdir -p /run/NetworkManager /var/lib/NetworkManager
+systemctl unmask NetworkManager.service 2>/dev/null || true
+systemctl restart NetworkManager.service 2>/dev/null || true
+sleep 2
+if ! pgrep -x NetworkManager >/dev/null 2>&1; then
+    NetworkManager --no-daemon --log-level=INFO > "$WORK/nm.log" 2>&1 &
+    NM_PID=$!
+fi
+nm_ready=0
+for _ in $(seq 1 60); do
+    if nmcli general status >/dev/null 2>&1; then
+        nm_ready=1
+        break
+    fi
+    sleep 1
+done
+if [ "$nm_ready" -ne 1 ]; then
+    echo "FAIL: NetworkManager did not start" >&2
+    cat "$WORK/nm.log" >&2 || true
+    exit 1
+fi
+nmcli radio wifi on >/dev/null 2>&1 || true
+
+# Wait for the client radio to be managed and disconnected.
+client_ready=0
+for _ in $(seq 1 30); do
+    state="$(nmcli -t -f DEVICE,STATE device status 2>/dev/null | awk -F: -v d="$CLIENT" '$1==d {print $2}')"
+    if [ "$state" = "disconnected" ]; then
+        client_ready=1
+        break
+    fi
+    sleep 1
+done
+if [ "$client_ready" -ne 1 ]; then
+    echo "FAIL: $CLIENT was not managed as disconnected" >&2
+    nmcli device status >&2 || true
+    cat "$WORK/nm.log" >&2 || true
+    exit 1
+fi
+
+for name in "Profile One" "Profile Two" "Profile Missing"; do
+    nmcli connection delete "$name" >/dev/null 2>&1 || true
+done
+nmcli connection add type wifi ifname "$CLIENT" con-name "Profile One" ssid "whyfy-test-a" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-a" \
+    ipv4.method manual ipv4.addresses 10.43.0.2/24 ipv6.method disabled \
+    connection.autoconnect no >/dev/null
+nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Two" ssid "whyfy-test-b" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-b" \
+    ipv4.method manual ipv4.addresses 10.43.1.2/24 ipv6.method disabled \
+    connection.autoconnect no >/dev/null
+nmcli connection add type wifi ifname "$CLIENT" con-name "Profile Missing" ssid "whyfy-test-missing" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "whyfy-test-pass-m" \
+    ipv4.method manual ipv4.addresses 10.43.2.2/24 ipv6.method disabled \
+    connection.autoconnect no >/dev/null
+echo "saved NetworkManager profiles: Profile One / Profile Two / Profile Missing"
+
+sleep 2
+"$PROBE_BIN" snapshot > "$WORK/snap.txt"
+expect_line "$WORK/snap.txt" "location=4"
+expect_line "$WORK/snap.txt" "power=1"
+expect_line "$WORK/snap.txt" "iface.result=${#CLIENT}"
+expect_line "$WORK/snap.txt" "iface=${CLIENT}"
+expect_line "$WORK/snap.txt" "preferred.result=3"
+expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-a$'
+expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-b$'
+expect_regex "$WORK/snap.txt" '^preferred\[[0-9]+\]=whyfy-test-missing$'
+if grep -q 'Profile' "$WORK/snap.txt"; then
+    echo "FAIL: saved networks returned connection profile names" >&2
+    cat "$WORK/snap.txt" >&2
+    exit 1
+fi
+expect_line "$WORK/snap.txt" "current.result=0"
+expect_line "$WORK/snap.txt" "scan.result=1"
+expect_line "$WORK/snap.txt" "scan.count=2"
+expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.ssid=whyfy-test-a$'
+expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.ssid=whyfy-test-b$'
+expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.security=4$'
+expect_regex "$WORK/snap.txt" '^scan\[[0-9]+\]\.phy=3$'
+python3 - "$WORK/snap.txt" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read().splitlines()
+entries = {}
+for line in text:
+    if not line.startswith("scan[") or "." not in line:
+        continue
+    left, value = line.split("=", 1)
+    idx, key = left[5:-1].split("].", 1)
+    entries.setdefault(idx, {})[key] = value
+assert len(entries) == 2, entries
+by_ssid = {e.get("ssid"): e for e in entries.values()}
+assert set(by_ssid) == {"whyfy-test-a", "whyfy-test-b"}, by_ssid
+for ssid in ("whyfy-test-a", "whyfy-test-b"):
+    e = by_ssid[ssid]
+    assert e["rssi"].startswith("-") and e["rssi"] != "0", e
+    assert len(e["bssid"]) == 17 and e["bssid"].count(":") == 5, e
+a_rssi = int(by_ssid["whyfy-test-a"]["rssi"])
+b_rssi = int(by_ssid["whyfy-test-b"]["rssi"])
+assert a_rssi - b_rssi >= 10, (a_rssi, b_rssi)
+print("scan dBm: A=%d B=%d" % (a_rssi, b_rssi))
+PY
+
+echo "-- failed join to saved network not in scan (-12)"
+"$PROBE_BIN" join whyfy-test-missing > "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=-12"
+
+echo "-- failed join to unsaved network (-23)"
+"$PROBE_BIN" join whyfy-not-saved > "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=-23"
+
+echo "-- invalid UTF-8 SSID (-1)"
+"$PROBE_BIN" join-invalid > "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.invalid.result=-1"
+
+echo "-- Wi-Fi off maps to power=0 / scan=-2 / join=-2"
+nmcli radio wifi off >/dev/null
+sleep 1
+"$PROBE_BIN" snapshot > "$WORK/off.txt"
+expect_line "$WORK/off.txt" "power=0"
+expect_line "$WORK/off.txt" "current.result=0"
+expect_line "$WORK/off.txt" "scan.result=-2"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=-2"
+nmcli radio wifi on >/dev/null
+for _ in $(seq 1 30); do
+    state="$(nmcli -t -f DEVICE,STATE device status 2>/dev/null | awk -F: -v d="$CLIENT" '$1==d {print $2}')"
+    [ "$state" = "disconnected" ] && break
+    sleep 1
+done
+
+echo "-- join saved network B by SSID"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/j.txt"
+expect_line "$WORK/j.txt" "join.ssid.result=1"
+expect_line "$WORK/j.txt" "join.ssid.detail=0"
+"$PROBE_BIN" current > "$WORK/current.txt"
+expect_line "$WORK/current.txt" "current.result=1"
+expect_line "$WORK/current.txt" "current.ssid=whyfy-test-b"
+expect_regex "$WORK/current.txt" '^current\.rssi=-[0-9]+$'
+expect_regex "$WORK/current.txt" '^current\.bssid=([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
+expect_line "$WORK/current.txt" "current.phy=3"
+expect_line "$WORK/current.txt" "current.security=4"
+
+echo "-- full Whyfy app auto-switches B -> A"
+bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
+
+echo "REAL simulated-radio proof passed"
