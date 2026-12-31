@@ -610,7 +610,7 @@ int32_t wf_single_instance(void) {
 
 int32_t wf_process_id(void) {
     pid_t pid = getpid();
-    if (pid <= 0 || (long long)pid > (long long)INT32_MAX) {
+    if (pid <= 0) {
         return -1;
     }
     return (int32_t)pid;

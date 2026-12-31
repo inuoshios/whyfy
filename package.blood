@@ -12,7 +12,8 @@ Package {
         linux: Link {
             c_sources: ["native/linux/wifi.c", "native/linux/sys.c", "native/linux/ui.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra"]
-            ld_flags: ["-pthread", "-lsystemd"]
+            ld_flags: ["-pthread"]
+            libs: ["systemd"]
         }
         windows: Link {
             c_sources: ["native/windows/wifi.c", "native/windows/sys.c", "native/windows/ui.c"]
