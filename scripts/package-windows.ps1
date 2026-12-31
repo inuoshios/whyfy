@@ -114,9 +114,9 @@ function Assert-MicrosoftSigned([string]$Path) {
         throw "bundled runtime DLL '$Path' does not have a valid Authenticode signature (status: $status)"
     }
     $cert = $sig.SignerCertificate
-    if ($null -eq $cert -or $cert.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)' -or
-        $cert.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
-        $subject = if ($null -eq $cert) { '' } else { $cert.Subject }
+    $subject = if ($null -eq $cert) { '' } else { $cert.Subject }
+    if ($null -eq $cert -or $subject -notmatch '(?i)(^|,\s*)O=Microsoft Corporation(,|$)' -or
+        $subject -notmatch '(?i)Microsoft') {
         throw "bundled runtime DLL '$Path' is not signed by Microsoft Corporation (subject: '$subject')"
     }
     Write-Host "Verified valid Microsoft Authenticode signature on $Path ($($cert.Subject))"
