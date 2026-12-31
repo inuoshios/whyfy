@@ -309,9 +309,8 @@ static float measure_wide(const uint16_t *w, size_t n, float size, int weight) {
                                                      2000.0f, 200.0f, &layout))) {
         DWRITE_TEXT_METRICS metrics;
         memset(&metrics, 0, sizeof(metrics));
-        if (SUCCEEDED(layout->lpVtbl->GetMetrics(layout, &metrics))) {
-            width = metrics.widthIncludingTrailingWhitespace;
-        }
+        layout->lpVtbl->GetMetrics(layout, &metrics);
+        width = metrics.widthIncludingTrailingWhitespace;
         layout->lpVtbl->Release(layout);
     }
     fmt->lpVtbl->Release(fmt);
@@ -344,9 +343,8 @@ float wf_paragraph_height(const char *utf8, float size, int weight, float width)
                                                      width, 10000.0f, &layout))) {
         DWRITE_TEXT_METRICS metrics;
         memset(&metrics, 0, sizeof(metrics));
-        if (SUCCEEDED(layout->lpVtbl->GetMetrics(layout, &metrics))) {
-            height = metrics.height;
-        }
+        layout->lpVtbl->GetMetrics(layout, &metrics);
+        height = metrics.height;
         layout->lpVtbl->Release(layout);
     }
     fmt->lpVtbl->Release(fmt);

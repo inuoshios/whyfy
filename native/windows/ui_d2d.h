@@ -329,7 +329,7 @@ struct IDWriteTextFormat { const IDWriteTextFormatVtbl *lpVtbl; };
 typedef struct IDWriteTextLayoutVtbl {
     WF_COM_UNKNOWN
     void *reserved3_59[57]; /* slots 3..59 */
-    HRESULT (STDMETHODCALLTYPE *GetMetrics)(IDWriteTextLayout *, DWRITE_TEXT_METRICS *); /* 60 */
+    void (STDMETHODCALLTYPE *GetMetrics)(IDWriteTextLayout *, DWRITE_TEXT_METRICS *); /* 60 */
 } IDWriteTextLayoutVtbl;
 struct IDWriteTextLayout { const IDWriteTextLayoutVtbl *lpVtbl; };
 
@@ -380,12 +380,12 @@ typedef struct ID2D1GeometrySinkVtbl {
     WF_COM_UNKNOWN
     void *SetFillMode;               /* 3 */
     void *SetSegmentFlags;           /* 4 */
-    HRESULT (STDMETHODCALLTYPE *BeginFigure)(ID2D1GeometrySink *, D2D1_POINT_2F, D2D1_FIGURE_BEGIN); /* 5 */
+    void (STDMETHODCALLTYPE *BeginFigure)(ID2D1GeometrySink *, D2D1_POINT_2F, D2D1_FIGURE_BEGIN); /* 5 */
     void *AddLines;                  /* 6 */
     void *AddBeziers;                /* 7 */
-    HRESULT (STDMETHODCALLTYPE *EndFigure)(ID2D1GeometrySink *, D2D1_FIGURE_END); /* 8 */
+    void (STDMETHODCALLTYPE *EndFigure)(ID2D1GeometrySink *, D2D1_FIGURE_END); /* 8 */
     HRESULT (STDMETHODCALLTYPE *Close)(ID2D1GeometrySink *); /* 9 */
-    HRESULT (STDMETHODCALLTYPE *AddLine)(ID2D1GeometrySink *, D2D1_POINT_2F); /* 10 */
+    void (STDMETHODCALLTYPE *AddLine)(ID2D1GeometrySink *, D2D1_POINT_2F); /* 10 */
     void *AddBezier;                 /* 11 */
     void *AddQuadraticBezier;        /* 12 */
     void *AddQuadraticBeziers;       /* 13 */
@@ -420,31 +420,31 @@ typedef struct ID2D1RenderTargetVtbl {
     void *CreateCompatibleRenderTarget;       /* 12 */
     void *CreateLayer;                        /* 13 */
     void *CreateMesh;                         /* 14 */
-    HRESULT (STDMETHODCALLTYPE *DrawLine)(ID2D1RenderTarget *, D2D1_POINT_2F, D2D1_POINT_2F, ID2D1Brush *,
-                                          float, ID2D1StrokeStyle *); /* 15 */
+    void (STDMETHODCALLTYPE *DrawLine)(ID2D1RenderTarget *, D2D1_POINT_2F, D2D1_POINT_2F, ID2D1Brush *,
+                                       float, ID2D1StrokeStyle *); /* 15 */
     void *DrawRectangle;                      /* 16 */
     void *FillRectangle;                      /* 17 */
-    HRESULT (STDMETHODCALLTYPE *DrawRoundedRectangle)(ID2D1RenderTarget *, const D2D1_ROUNDED_RECT *, ID2D1Brush *,
-                                                      float, ID2D1StrokeStyle *); /* 18 */
-    HRESULT (STDMETHODCALLTYPE *FillRoundedRectangle)(ID2D1RenderTarget *, const D2D1_ROUNDED_RECT *, ID2D1Brush *); /* 19 */
-    HRESULT (STDMETHODCALLTYPE *DrawEllipse)(ID2D1RenderTarget *, const D2D1_ELLIPSE *, ID2D1Brush *, float,
-                                             ID2D1StrokeStyle *); /* 20 */
-    HRESULT (STDMETHODCALLTYPE *FillEllipse)(ID2D1RenderTarget *, const D2D1_ELLIPSE *, ID2D1Brush *); /* 21 */
-    HRESULT (STDMETHODCALLTYPE *DrawGeometry)(ID2D1RenderTarget *, ID2D1Geometry *, ID2D1Brush *, float,
-                                              ID2D1StrokeStyle *); /* 22 */
-    HRESULT (STDMETHODCALLTYPE *FillGeometry)(ID2D1RenderTarget *, ID2D1Geometry *, ID2D1Brush *, ID2D1Brush *); /* 23 */
+    void (STDMETHODCALLTYPE *DrawRoundedRectangle)(ID2D1RenderTarget *, const D2D1_ROUNDED_RECT *, ID2D1Brush *,
+                                                   float, ID2D1StrokeStyle *); /* 18 */
+    void (STDMETHODCALLTYPE *FillRoundedRectangle)(ID2D1RenderTarget *, const D2D1_ROUNDED_RECT *, ID2D1Brush *); /* 19 */
+    void (STDMETHODCALLTYPE *DrawEllipse)(ID2D1RenderTarget *, const D2D1_ELLIPSE *, ID2D1Brush *, float,
+                                          ID2D1StrokeStyle *); /* 20 */
+    void (STDMETHODCALLTYPE *FillEllipse)(ID2D1RenderTarget *, const D2D1_ELLIPSE *, ID2D1Brush *); /* 21 */
+    void (STDMETHODCALLTYPE *DrawGeometry)(ID2D1RenderTarget *, ID2D1Geometry *, ID2D1Brush *, float,
+                                           ID2D1StrokeStyle *); /* 22 */
+    void (STDMETHODCALLTYPE *FillGeometry)(ID2D1RenderTarget *, ID2D1Geometry *, ID2D1Brush *, ID2D1Brush *); /* 23 */
     void *FillMesh;                           /* 24 */
     void *FillOpacityMask;                    /* 25 */
     void *DrawBitmap;                         /* 26 */
     void *DrawText;                           /* 27 */
-    HRESULT (STDMETHODCALLTYPE *DrawTextLayout)(ID2D1RenderTarget *, D2D1_POINT_2F, IDWriteTextLayout *, ID2D1Brush *,
-                                                D2D1_DRAW_TEXT_OPTIONS); /* 28 */
+    void (STDMETHODCALLTYPE *DrawTextLayout)(ID2D1RenderTarget *, D2D1_POINT_2F, IDWriteTextLayout *, ID2D1Brush *,
+                                             D2D1_DRAW_TEXT_OPTIONS); /* 28 */
     void *DrawGlyphRun;                       /* 29 */
-    HRESULT (STDMETHODCALLTYPE *SetTransform)(ID2D1RenderTarget *, const D2D1_MATRIX_3X2_F *); /* 30 */
+    void (STDMETHODCALLTYPE *SetTransform)(ID2D1RenderTarget *, const D2D1_MATRIX_3X2_F *); /* 30 */
     void *GetTransform;                       /* 31 */
     void *SetAntialiasMode;                   /* 32 */
     void *GetAntialiasMode;                   /* 33 */
-    HRESULT (STDMETHODCALLTYPE *SetTextAntialiasMode)(ID2D1RenderTarget *, D2D1_TEXT_ANTIALIAS_MODE); /* 34 */
+    void (STDMETHODCALLTYPE *SetTextAntialiasMode)(ID2D1RenderTarget *, D2D1_TEXT_ANTIALIAS_MODE); /* 34 */
     void *GetTextAntialiasMode;               /* 35 */
     void *SetTextRenderingParams;             /* 36 */
     void *GetTextRenderingParams;             /* 37 */
@@ -457,7 +457,7 @@ typedef struct ID2D1RenderTargetVtbl {
     void *RestoreDrawingState;                /* 44 */
     void *PushAxisAlignedClip;                /* 45 */
     void *PopAxisAlignedClip;                 /* 46 */
-    HRESULT (STDMETHODCALLTYPE *Clear)(ID2D1RenderTarget *, const D2D1_COLOR_F *); /* 47 */
+    void (STDMETHODCALLTYPE *Clear)(ID2D1RenderTarget *, const D2D1_COLOR_F *); /* 47 */
     void (STDMETHODCALLTYPE *BeginDraw)(ID2D1RenderTarget *); /* 48 */
     HRESULT (STDMETHODCALLTYPE *EndDraw)(ID2D1RenderTarget *, UINT64 *, UINT64 *); /* 49 */
 } ID2D1RenderTargetVtbl;
