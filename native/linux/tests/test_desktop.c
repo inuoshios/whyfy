@@ -158,11 +158,20 @@ int main(void) {
     GDesktopAppInfo *info = g_desktop_app_info_new_from_filename(desktop);
     CHECK(info != NULL);
     if (info != NULL) {
-        const char *exe = g_app_info_get_executable(G_APP_INFO(info));
-        CHECK(exe != NULL && strcmp(exe, target) == 0);
-        if (exe == NULL || strcmp(exe, target) != 0) {
-            fprintf(stderr, "GLib parsed executable: '%s', expected '%s'\n",
-                    exe != NULL ? exe : "(null)", target);
+        const char *cmdline = g_desktop_app_info_get_commandline(info);
+        CHECK(cmdline != NULL);
+        gchar **argv = NULL;
+        gint argc = 0;
+        CHECK(cmdline != NULL && g_shell_parse_argv(cmdline, &argc, &argv, NULL));
+        CHECK(argc >= 1 && argv != NULL && argv[0] != NULL &&
+              strcmp(argv[0], target) == 0);
+        if (argc < 1 || argv == NULL || argv[0] == NULL ||
+            strcmp(argv[0], target) != 0) {
+            fprintf(stderr, "GLib parsed command line: '%s', expected '%s'\n",
+                    cmdline != NULL ? cmdline : "(null)", target);
+        }
+        if (argv != NULL) {
+            g_strfreev(argv);
         }
         CHECK(!g_desktop_app_info_get_is_hidden(info));
         g_object_unref(info);

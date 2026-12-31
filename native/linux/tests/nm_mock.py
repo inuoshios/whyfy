@@ -181,6 +181,7 @@ class Device(PropsObject):
                 (WIFI_IFACE, "HwAddress"): s("02:00:00:00:00:aa"),
                 (WIFI_IFACE, "Mode"): u32(2),
                 (WIFI_IFACE, "ActiveAccessPoint"): obj("/"),
+                (WIFI_IFACE, "Scanning"): dbus.Boolean(False),
                 (WIFI_IFACE, "LastScan"): i64(state.last_scan),
             },
         )
@@ -420,6 +421,7 @@ class MockState:
         self.scan_source = None
         self.last_scan = boot_ms()
         self.device.props[(WIFI_IFACE, "LastScan")] = i64(self.last_scan)
+        self.device.props[(WIFI_IFACE, "Scanning")] = dbus.Boolean(False)
         self.emit_scan_changed()
         return False
 
@@ -434,6 +436,7 @@ class MockState:
             except ValueError:
                 delay_ms = 0
             if delay_ms > 0:
+                self.device.props[(WIFI_IFACE, "Scanning")] = dbus.Boolean(True)
                 self.scan_source = GLib.timeout_add(delay_ms, self.finish_scan)
                 return
         self.finish_scan()

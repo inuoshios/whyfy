@@ -1200,30 +1200,32 @@ static void wf_scan_worker(WFScanJob *job) {
 
     int64_t before = 0;
     int before_ok = wf_get_int64(bus, dev->path, WF_NM_IFACE_WIRELESS, "LastScan", &before) == 0;
+    int scanning = 0;
+    if (wf_get_bool(bus, dev->path, WF_NM_IFACE_WIRELESS, "Scanning", &scanning) < 0) {
+        scanning = 0;
+    }
     int fresh_before = 0;
-    if (before_ok && before >= 0) {
+    if (!scanning && before_ok && before >= 0) {
         int64_t boot_now = 0;
         if (wf_boottime_ms64(&boot_now) == 0 && boot_now >= before &&
             boot_now - before <= (int64_t)WF_SCAN_FRESH_MS) {
             fresh_before = 1;
         }
     }
-    sd_bus_error err = SD_BUS_ERROR_NULL;
-    int req = wf_request_scan_device(bus, dev->path, &err);
-    int denied = req < 0 && wf_error_is_permission(err.name);
-    sd_bus_error_free(&err);
-    if (denied) {
-        result = WF_SCAN_ERR_SCAN_FAILED;
-        goto cleanup;
-    }
-    if (req < 0 && !fresh_before) {
-        result = WF_SCAN_ERR_SCAN_FAILED;
-        goto cleanup;
-    }
     if (!fresh_before) {
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        int req = wf_request_scan_device(bus, dev->path, &err);
+        int denied = req < 0 && wf_error_is_permission(err.name);
+        sd_bus_error_free(&err);
+        if (denied) {
+            result = WF_SCAN_ERR_SCAN_FAILED;
+            goto cleanup;
+        }
         /* NetworkManager can defer RequestScan while connected (up to about
          * 8 s) before the scan runs. Wait until LastScan changes so we never
-         * report stale AP results as a completed scan. */
+         * report stale AP results as a completed scan. Even if RequestScan
+         * returned a non-permission error, an in-flight scan may still
+         * complete and update LastScan. */
         uint64_t deadline = wf_now_ms() + WF_SCAN_DEADLINE_MS;
         int changed = 0;
         for (;;) {
@@ -1253,7 +1255,7 @@ static void wf_scan_worker(WFScanJob *job) {
     WFRecordList records = {0};
     int query_ok = 0;
     int mem_failed = 0;
-    err = SD_BUS_ERROR_NULL;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
     int r = sd_bus_call_method(bus, WF_NM_SERVICE, dev->path, WF_NM_IFACE_WIRELESS,
                                "GetAccessPoints", &err, &reply, "");

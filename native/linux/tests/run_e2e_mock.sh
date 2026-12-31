@@ -145,6 +145,7 @@ echo "scan.delayed_ms=$elapsed"
 test "$elapsed" -ge 4300
 
 echo "-- scan fails when no new scan happens"
+sleep 2.3
 echo "never" > "$WF_MOCK_SCAN_CONTROL"
 t0=$(date +%s%3N)
 "$PROBE_BIN" scan > "$WORK/scan_never.txt"
