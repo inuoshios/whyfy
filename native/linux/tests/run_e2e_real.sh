@@ -106,6 +106,8 @@ rsn_pairwise=CCMP
 wpa_passphrase=whyfy-test-pass-a
 auth_algs=1
 ignore_broadcast_ssid=0
+disassoc_low_ack=0
+skip_inactivity_poll=1
 EOF
 cat > "$WORK/hostapd-b.conf" <<EOF
 interface=${AP_B}
@@ -122,6 +124,8 @@ rsn_pairwise=CCMP
 wpa_passphrase=whyfy-test-pass-b
 auth_algs=1
 ignore_broadcast_ssid=0
+disassoc_low_ack=0
+skip_inactivity_poll=1
 EOF
 mkdir -p /run/whyfy-hostapd-a /run/whyfy-hostapd-b
 

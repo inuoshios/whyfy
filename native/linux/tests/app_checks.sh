@@ -40,6 +40,20 @@ on_error() {
         echo "--- app stdout/stderr" >&2
         cat "$BASE/app.out" >&2
     fi
+    if command -v nmcli >/dev/null 2>&1; then
+        echo "--- nmcli device status" >&2
+        nmcli -t device status 2>&1 || true
+        echo "--- NetworkManager journal" >&2
+        journalctl -u NetworkManager --no-pager -n 120 2>&1 || true
+    fi
+    if [ -f "$WORK_DIR/hostapd-a.log" ]; then
+        echo "--- hostapd-a.log" >&2
+        tail -40 "$WORK_DIR/hostapd-a.log" >&2
+    fi
+    if [ -f "$WORK_DIR/hostapd-b.log" ]; then
+        echo "--- hostapd-b.log" >&2
+        tail -40 "$WORK_DIR/hostapd-b.log" >&2
+    fi
     exit "$rc"
 }
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
