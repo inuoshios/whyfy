@@ -39,6 +39,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -940,6 +941,23 @@ static int wf_timeout_error(int r) {
     return r == -ETIMEDOUT || r == -EAGAIN;
 }
 
+static void wf_trace(const char *fmt, ...) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *e = getenv("WF_LINUX_TRACE");
+        enabled = (e != NULL && e[0] == '1') ? 1 : 0;
+    }
+    if (!enabled) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("wf-trace: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+}
+
 static struct timespec wf_realtime_after_ms(uint64_t ms) {
     struct timespec ts;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
@@ -1439,9 +1457,11 @@ typedef struct {
 
 static int wf_sig_saved_changed(sd_bus_message *m, void *userdata,
                                 sd_bus_error *ret_error) {
-    (void)m;
     (void)ret_error;
     WFSignalState *sig = (WFSignalState *)userdata;
+    wf_trace("signal settings path=%s iface=%s member=%s",
+             sd_bus_message_get_path(m), sd_bus_message_get_interface(m),
+             sd_bus_message_get_member(m));
     if (sig != NULL) {
         sig->saved_dirty = 1;
     }
@@ -1450,9 +1470,10 @@ static int wf_sig_saved_changed(sd_bus_message *m, void *userdata,
 
 static int wf_sig_devices_changed(sd_bus_message *m, void *userdata,
                                   sd_bus_error *ret_error) {
-    (void)m;
     (void)ret_error;
     WFSignalState *sig = (WFSignalState *)userdata;
+    wf_trace("signal nm path=%s member=%s", sd_bus_message_get_path(m),
+             sd_bus_message_get_member(m));
     if (sig != NULL) {
         sig->state_dirty = 1;
         sig->saved_dirty = 1;
@@ -1473,6 +1494,9 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
         return 0;
     }
     int strength_only = (iface != NULL && strcmp(iface, WF_NM_IFACE_AP) == 0);
+    char keys[160];
+    keys[0] = '\0';
+    size_t klen = 0;
     int r = sd_bus_message_enter_container(m, 'a', "{sv}");
     if (r > 0) {
         for (;;) {
@@ -1486,6 +1510,13 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
             const char *key = NULL;
             if (sd_bus_message_read(m, "s", &key) < 0) {
                 return 0;
+            }
+            if (key != NULL && klen + 1 < sizeof(keys)) {
+                int w = snprintf(keys + klen, sizeof(keys) - klen, "%s%s",
+                                 klen > 0 ? "," : "", key);
+                if (w > 0 && klen + (size_t)w < sizeof(keys)) {
+                    klen += (size_t)w;
+                }
             }
             if (!(strength_only && key != NULL && strcmp(key, "Strength") == 0)) {
                 strength_only = 0;
@@ -1512,6 +1543,13 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
             if (!(strength_only && inv != NULL && strcmp(inv, "Strength") == 0)) {
                 strength_only = 0;
             }
+            if (inv != NULL && klen + 1 < sizeof(keys)) {
+                int w = snprintf(keys + klen, sizeof(keys) - klen, "%s!%s",
+                                 klen > 0 ? "," : "", inv);
+                if (w > 0 && klen + (size_t)w < sizeof(keys)) {
+                    klen += (size_t)w;
+                }
+            }
         }
         (void)sd_bus_message_exit_container(m);
     }
@@ -1521,12 +1559,16 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
     if (strcmp(iface, WF_NM_IFACE_AP) == 0) {
         if (strength_only) {
             /* Periodic Strength read covers this; ignore bursts. */
+            wf_trace("signal prop path=%s iface=%s keys=%s ignore=strength_only",
+                     path, iface, keys);
             return 0;
         }
         pthread_mutex_lock(&g_snap_mutex);
         int is_current = g_snap.ap_path[0] != '\0' &&
                          strcmp(path, g_snap.ap_path) == 0;
         pthread_mutex_unlock(&g_snap_mutex);
+        wf_trace("signal prop path=%s iface=%s keys=%s current_ap=%d dirty=%d",
+                 path, iface, keys, is_current, is_current);
         if (is_current) {
             sig->state_dirty = 1;
         }
@@ -1536,6 +1578,8 @@ static int wf_sig_properties_changed(sd_bus_message *m, void *userdata,
         strcmp(iface, WF_NM_IFACE_WIRELESS) == 0 ||
         strcmp(iface, WF_NM_IFACE_ACTIVE) == 0 ||
         strcmp(iface, WF_NM_IFACE) == 0) {
+        wf_trace("signal prop path=%s iface=%s keys=%s dirty=1", path, iface,
+                 keys);
         sig->state_dirty = 1;
     }
     return 0;
@@ -1553,6 +1597,8 @@ static int wf_sig_name_owner_changed(sd_bus_message *m, void *userdata,
     }
     (void)old_owner;
     if (sig != NULL && name != NULL && strcmp(name, WF_NM_SERVICE) == 0) {
+        wf_trace("signal name_owner new=%s reconnect=1",
+                 new_owner != NULL ? new_owner : "");
         sig->state_dirty = 1;
         if (new_owner != NULL && new_owner[0] != '\0') {
             sig->saved_dirty = 1;
@@ -1708,14 +1754,17 @@ static void *wf_snapshot_thread(void *arg) {
         int req_gen = g_refresh_request_gen;
         pthread_mutex_unlock(&g_snap_mutex);
 
-        int want_saved = sig.saved_dirty || req_gen > saved_done_gen;
+        int state_signal = sig.state_dirty;
+        int saved_signal = sig.saved_dirty;
+        int want_saved = saved_signal || req_gen > saved_done_gen;
         sig.saved_dirty = 0;
         uint64_t now_ms = wf_now_ms();
-        int want_state = sig.state_dirty || next_safety_ms == 0 ||
+        int want_state = state_signal || next_safety_ms == 0 ||
                          now_ms >= next_safety_ms;
         sig.state_dirty = 0;
 
         if (want_state) {
+            wf_trace("refresh state reason=%s", state_signal ? "signal" : "timer");
             WFSnapshot next;
             int r = wf_snapshot_refresh_state(&refresh_bus, &next);
             if (r == 1) {
@@ -1738,6 +1787,7 @@ static void *wf_snapshot_thread(void *arg) {
         }
 
         if (want_saved) {
+            wf_trace("refresh saved reason=%s", saved_signal ? "signal" : "request");
             char iface[WF_IFACE_CAP];
             iface[0] = '\0';
             pthread_mutex_lock(&g_snap_mutex);
@@ -1780,6 +1830,7 @@ static void *wf_snapshot_thread(void *arg) {
         pthread_mutex_unlock(&g_snap_mutex);
 
         if (strength_due) {
+            wf_trace("refresh strength ap=%s", ap_path);
             if (refresh_bus == NULL) {
                 refresh_bus = wf_bus_open(WF_NM_WORKER_TIMEOUT_US);
             }
@@ -1827,6 +1878,7 @@ static void *wf_snapshot_thread(void *arg) {
         int resumed = 0;
         (void)wf_snapshot_wait(signal_bus, wait_ms, &resumed);
         if (resumed) {
+            wf_trace("resume detected");
             sig.state_dirty = 1;
             sig.saved_dirty = 1;
             sig.reconnect = 1;

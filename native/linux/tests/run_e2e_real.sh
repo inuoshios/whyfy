@@ -383,11 +383,39 @@ dbus-monitor --system "type='method_call',destination='org.freedesktop.NetworkMa
     > "$WORK/nm_calls.txt" 2> "$WORK/nm_calls.err" &
 MON_PID=$!
 sleep 0.3
-"$PROBE_BIN" idle 10 > "$WORK/idle.txt"
+WF_LINUX_TRACE=1 "$PROBE_BIN" idle 10 > "$WORK/idle.txt" 2> "$WORK/idle_trace.txt"
 sleep 0.3
 kill "$MON_PID" 2>/dev/null || true
 wait "$MON_PID" 2>/dev/null || true
 cat "$WORK/idle.txt"
+cat "$WORK/idle_trace.txt"
+python3 - "$WORK/nm_calls.txt" <<'PY'
+import collections
+import re
+import sys
+lines = [l for l in open(sys.argv[1], encoding="utf-8", errors="replace")
+         if l.startswith("method call ")]
+first = None
+members = collections.Counter()
+sites = collections.Counter()
+times = []
+for line in lines:
+    m = re.search(r"time=(\d+)", line)
+    t = int(m.group(1)) if m else 0
+    if first is None:
+        first = t
+    times.append((t - first) / 1e6)
+    mem = re.search(r"member=([^; ]+)", line)
+    members[mem.group(1) if mem else "?"] += 1
+    ifc = re.search(r"interface=([^; ]+)", line)
+    path = re.search(r"path=([^; ]+)", line)
+    sites[(ifc.group(1) if ifc else "?", path.group(1) if path else "?")] += 1
+print("radios.idle.calls_by_member=" +
+      ",".join("%s:%d" % (k, v) for k, v in members.most_common()))
+print("radios.idle.call_times_s=" + ",".join("%.2f" % t for t in times))
+for combo, count in sites.most_common():
+    print("radios.idle.call_site=%d %s %s" % (count, combo[0], combo[1]))
+PY
 radios_calls=$(grep -c '^method call ' "$WORK/nm_calls.txt" || true)
 awk -v c="$radios_calls" 'BEGIN { printf "radios.idle.calls=%d\nradios.idle.calls_per_s=%.2f\n", c, c / 10.0 }'
 echo "radios.idle.cpu_ms=$(sed -n 's/^idle\.cpu_ms=//p' "$WORK/idle.txt")"
