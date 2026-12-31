@@ -1,0 +1,19 @@
+Package {
+    name: "ffi_probe"
+    entry: "ffi_probe.main"
+    ffi: Ffi {
+        symbols: ["ffi_probe_*"]
+        macos: Link {
+            c_sources: ["probe.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        linux: Link {
+            c_sources: ["probe.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        windows: Link {
+            c_sources: ["probe.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}
