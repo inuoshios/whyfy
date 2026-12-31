@@ -110,6 +110,21 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./ci/windows-ui/check_pe.ps1 -Path build/whyfy.exe
+      - name: Prove check_pe failure reaches its caller
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $caught = $false
+          try {
+            ./ci/windows-ui/check_pe.ps1 -Path build/whyfy.exe -ExpectedVersion 0.0.0
+          } catch {
+            $caught = $true
+            $msg = $_.Exception.Message
+            if ($msg -notmatch '^FAIL: FileVersion') { throw "unexpected failure message: $msg" }
+            Write-Host "PASS: deliberately wrong VERSION threw to its caller: $msg"
+          }
+          if (-not $caught) { throw 'check_pe.ps1 did not throw on a deliberately wrong VERSION' }
       - name: Check --version
         shell: bash
         run: |

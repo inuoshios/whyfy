@@ -9,8 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Fail([string]$Message) {
-    Write-Host "FAIL: $Message"
-    exit 1
+    throw "FAIL: $Message"
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
