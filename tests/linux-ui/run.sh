@@ -37,7 +37,7 @@ GDK_SCALE=2 "$BIN" window-png "$SHOTS/window-xvfb-hidpi.png"
 python3 tests/linux-ui/check_pngs.py "$SHOTS" "$FIX" "$ROOT/docs"
 
 echo "== behaviour, tray, fallback, second instance, idle CPU, fuzz =="
-for mode in behavior no-host no-tray no-bus grace second-instance retry retry-timeout limits idle fuzz; do
+for mode in behavior menu no-host no-tray no-bus grace second-instance retry retry-timeout limits idle fuzz; do
     echo "--- $mode ---"
     "$BIN" "$mode" "$FIX" | tee "$OUT/${mode}.log"
 done

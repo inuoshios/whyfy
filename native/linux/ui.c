@@ -458,17 +458,12 @@ static void on_tray_available(void *user, gboolean available) {
     g_pump_wake = TRUE;
 }
 
-static void on_sni_activate(void *user, int x, int y) {
-    WfUi *ui = user;
-    if (ui == NULL) {
-        return;
-    }
-    g_pump_wake = TRUE;
+static void ui_toggle_from_tray(WfUi *ui, int x, int y, gboolean from_tray) {
     if (!ui->initialized) {
         return;
     }
+    cancel_fallback_timer(ui);
     if (ui->hide_timer != 0) {
-        /* Clicking the tray icon right after focus-out must close, not reopen. */
         cancel_hide_timer(ui);
         if (gtk_widget_get_visible(ui->window)) {
             hide_popover(ui);
@@ -478,10 +473,66 @@ static void on_sni_activate(void *user, int x, int y) {
     if (gtk_widget_get_visible(ui->window)) {
         hide_popover(ui);
     } else {
-        cancel_fallback_timer(ui);
         ui->fallback_auto_opened = FALSE;
         ui->window_user_used = TRUE;
-        show_popover(ui, x, y, TRUE);
+        show_popover(ui, x, y, from_tray);
+    }
+}
+
+static void ui_present_from_tray(WfUi *ui, int x, int y, gboolean from_tray) {
+    if (!ui->initialized) {
+        return;
+    }
+    cancel_fallback_timer(ui);
+    cancel_hide_timer(ui);
+    if (!gtk_widget_get_visible(ui->window)) {
+        ui->fallback_auto_opened = FALSE;
+        ui->window_user_used = TRUE;
+        show_popover(ui, x, y, from_tray);
+    } else {
+        gtk_window_present(GTK_WINDOW(ui->window));
+    }
+}
+
+static void on_sni_activate(void *user, WfSniClickKind kind, int x, int y) {
+    WfUi *ui = user;
+    if (ui == NULL) {
+        return;
+    }
+    g_pump_wake = TRUE;
+    if (kind == WF_SNI_CLICK_ACTIVATE) {
+        ui_toggle_from_tray(ui, x, y, TRUE);
+    } else {
+        ui_present_from_tray(ui, x, y, TRUE);
+    }
+}
+
+static void on_sni_menu(void *user, int menu_id) {
+    WfUi *ui = user;
+    if (ui == NULL || !ui->initialized) {
+        return;
+    }
+    switch (menu_id) {
+        case WF_SNI_MENU_OPEN:
+            ui_toggle_from_tray(ui, 0, 0, FALSE);
+            break;
+        case WF_SNI_MENU_SCAN:
+            ui->clicks |= WF_CLICK_SCAN;
+            g_pump_wake = TRUE;
+            break;
+        case WF_SNI_MENU_AUTO:
+            ui->clicks |= WF_CLICK_AUTO;
+            g_pump_wake = TRUE;
+            break;
+        case WF_SNI_MENU_QUIT:
+            ui->clicks |= WF_CLICK_QUIT;
+            g_pump_wake = TRUE;
+            if (gtk_widget_get_visible(ui->window)) {
+                hide_popover(ui);
+            }
+            break;
+        default:
+            break;
     }
 }
 
@@ -574,6 +625,7 @@ static void apply_model(WfUi *ui, WfUiModel *incoming) {
 
     const char *title = ui->model.menu_title[0] != '\0' ? ui->model.menu_title : "∞";
     wf_sni_set_title(ui->sni, title);
+    wf_sni_set_auto_on(ui->sni, ui->model.auto_on);
 
     if (g_activation_pending) {
         g_activation_pending = FALSE;
@@ -998,7 +1050,7 @@ void wf_ui_init(void) {
     GError *error = NULL;
     ui->bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     if (ui->bus != NULL) {
-        ui->sni = wf_sni_new(ui->bus, on_tray_available, on_sni_activate, ui);
+        ui->sni = wf_sni_new(ui->bus, on_tray_available, on_sni_activate, on_sni_menu, ui);
     }
     if (error != NULL) {
         g_error_free(error);

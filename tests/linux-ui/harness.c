@@ -20,6 +20,7 @@
 
 #include "../../native/linux/ui_internal.h"
 #include "../../native/linux/ui_test.h"
+#include "../../native/linux/ui_sni.h"
 #include "../../native/whyfy.h"
 
 static int g_failures = 0;
@@ -383,6 +384,151 @@ static GVariant *fake_item_get_property(FakeWatcher *fw, const char *iface,
     }
     g_free(call);
     return result;
+}
+
+static GVariant *fake_menu_call(FakeWatcher *fw, const char *method, GVariant *params,
+                                const GVariantType *reply_type, GError **error_out) {
+    if (fw->registered_service == NULL || fw->registered_service[0] == '\0') {
+        if (error_out != NULL) {
+            *error_out = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "no item registered");
+        }
+        return NULL;
+    }
+    AsyncCall *call = start_call(fw->conn, fw->registered_service, "/MenuBar",
+                                 "com.canonical.dbusmenu", method, params, reply_type);
+    if (!finish_call(call)) {
+        if (error_out != NULL) {
+            *error_out = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "menu call timed out");
+        }
+        return NULL;
+    }
+    GVariant *reply = call->reply;
+    call->reply = NULL;
+    if (call->error != NULL) {
+        if (error_out != NULL) *error_out = call->error;
+        else g_error_free(call->error);
+        call->error = NULL;
+    }
+    g_free(call);
+    return reply;
+}
+
+static GVariant *fake_menu_get_property(FakeWatcher *fw, const char *prop, GError **error_out) {
+    AsyncCall *call = start_call(fw->conn, fw->registered_service, "/MenuBar",
+                                 "org.freedesktop.DBus.Properties", "Get",
+                                 g_variant_new("(ss)", "com.canonical.dbusmenu", prop),
+                                 G_VARIANT_TYPE("(v)"));
+    if (!finish_call(call)) {
+        if (error_out != NULL) {
+            *error_out = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "get timed out");
+        }
+        return NULL;
+    }
+    GVariant *result = NULL;
+    if (call->reply != NULL) {
+        GVariant *v = NULL;
+        g_variant_get(call->reply, "(v)", &v);
+        result = v;
+        g_variant_unref(call->reply);
+    }
+    if (call->error != NULL) {
+        if (error_out != NULL) *error_out = call->error;
+        else g_error_free(call->error);
+        call->error = NULL;
+    }
+    g_free(call);
+    return result;
+}
+
+static gboolean menu_event(FakeWatcher *fw, int id, const char *event) {
+    GError *error = NULL;
+    GVariant *reply = fake_menu_call(fw, "Event",
+                                     g_variant_new("(isvu)", id, event,
+                                                   g_variant_new_int32(0), (guint32)0),
+                                     NULL, &error);
+    if (reply != NULL) g_variant_unref(reply);
+    if (error != NULL) {
+        fprintf(stderr, "menu event failed: %s\n", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static int g_menu_layout_signals = 0;
+
+static void menu_layout_signal_cb(GDBusConnection *conn, const char *sender,
+                                  const char *path, const char *iface,
+                                  const char *signal, GVariant *params,
+                                  gpointer data) {
+    (void)conn; (void)sender; (void)path; (void)iface; (void)signal; (void)params;
+    int *count = data;
+    (*count)++;
+}
+
+/* Reads the flat top-level menu layout: labels, toggle state and revision. */
+static gboolean read_menu_layout(FakeWatcher *fw, char labels[][64], int max_labels,
+                                 int *count_out, int *auto_state, guint32 *rev_out) {
+    const char *names[] = { "type", "children-display", NULL };
+    GError *error = NULL;
+    GVariant *reply = fake_menu_call(fw, "GetLayout",
+                                     g_variant_new("(ii@as)", 0, -1,
+                                                   g_variant_new_strv(names, -1)),
+                                     G_VARIANT_TYPE("(u(ia{sv}av))"), &error);
+    if (reply == NULL) {
+        if (error != NULL) g_error_free(error);
+        return FALSE;
+    }
+    GVariant *rev_v = g_variant_get_child_value(reply, 0);
+    guint32 rev = g_variant_get_uint32(rev_v);
+    g_variant_unref(rev_v);
+    GVariant *root = g_variant_get_child_value(reply, 1);
+    g_variant_unref(reply);
+    gint32 root_id = -1;
+    GVariant *root_props = NULL, *children = NULL;
+    g_variant_get(root, "(i@a{sv}@av)", &root_id, &root_props, &children);
+    g_variant_unref(root_props);
+    g_variant_unref(root);
+    int count = 0;
+    int auto_val = -1;
+    gboolean ok = (root_id == 0 && children != NULL);
+    if (children != NULL) {
+        GVariantIter it;
+        g_variant_iter_init(&it, children);
+        GVariant *v;
+        while ((v = g_variant_iter_next_value(&it)) != NULL) {
+            GVariant *node = g_variant_get_variant(v);
+            g_variant_unref(v);
+            gint32 id = -1;
+            GVariant *props = NULL, *kids = NULL;
+            g_variant_get(node, "(i@a{sv}@av)", &id, &props, &kids);
+            g_variant_unref(node);
+            g_variant_unref(kids);
+            GVariant *label_v = g_variant_lookup_value(props, "label", G_VARIANT_TYPE_STRING);
+            if (label_v != NULL) {
+                if (count < max_labels) {
+                    g_strlcpy(labels[count], g_variant_get_string(label_v, NULL), 64);
+                }
+                count++;
+                g_variant_unref(label_v);
+            }
+            if (id == WF_SNI_MENU_AUTO) {
+                GVariant *ts = g_variant_lookup_value(props, "toggle-state",
+                                                      G_VARIANT_TYPE_INT32);
+                if (ts != NULL) {
+                    auto_val = g_variant_get_int32(ts);
+                    g_variant_unref(ts);
+                }
+            }
+            g_variant_unref(props);
+            if (count > max_labels) ok = FALSE;
+        }
+        g_variant_unref(children);
+    }
+    if (count_out != NULL) *count_out = count;
+    if (auto_state != NULL) *auto_state = auto_val;
+    if (rev_out != NULL) *rev_out = rev;
+    return ok && count > 0;
 }
 
 static char *item_title(FakeWatcher *fw) {
@@ -752,6 +898,7 @@ static void test_behavior(void) {
     CHECK(title != NULL && strcmp(title, "∞") == 0, "initial tray title is '%s'",
           title != NULL ? title : "(null)");
     g_free(title);
+
 
     update_fixture("live.json");
     pump_for_ms(50);
@@ -1267,6 +1414,186 @@ static uint32_t rnd_next(uint32_t *state) {
     return x;
 }
 
+static void test_menu(void) {
+    FakeWatcher fw;
+    CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for DBusMenu test");
+    wf_app_init();
+    wf_ui_init();
+    update_fixture("live.json");
+    CHECK(wait_tray_state(2, 3000), "tray registered for DBusMenu test");
+
+    GError *error = NULL;
+    GVariant *v = fake_item_get_property(&fw, "org.kde.StatusNotifierItem", "Menu", &error);
+    CHECK(v != NULL && g_variant_is_of_type(v, G_VARIANT_TYPE_OBJECT_PATH) &&
+              strcmp(g_variant_get_string(v, NULL), "/MenuBar") == 0,
+          "SNI Menu points to /MenuBar: '%s'",
+          v != NULL && g_variant_is_of_type(v, G_VARIANT_TYPE_OBJECT_PATH)
+              ? g_variant_get_string(v, NULL) : "(none)");
+    if (v != NULL) g_variant_unref(v);
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    v = fake_item_get_property(&fw, "org.kde.StatusNotifierItem", "ItemIsMenu", &error);
+    CHECK(v != NULL && g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN) &&
+              g_variant_get_boolean(v) == FALSE,
+          "ItemIsMenu is false so KDE/Xfce/Cinnamon keep sending Activate");
+    if (v != NULL) g_variant_unref(v);
+    if (error != NULL) { g_error_free(error); error = NULL; }
+
+    GVariant *ver = fake_menu_get_property(&fw, "Version", &error);
+    CHECK(ver != NULL && g_variant_get_uint32(ver) == 3, "DBusMenu Version is 3");
+    if (ver != NULL) g_variant_unref(ver);
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    GVariant *status = fake_menu_get_property(&fw, "Status", &error);
+    CHECK(status != NULL && strcmp(g_variant_get_string(status, NULL), "normal") == 0,
+          "DBusMenu Status is normal");
+    if (status != NULL) g_variant_unref(status);
+    if (error != NULL) { g_error_free(error); error = NULL; }
+
+    char labels[8][64];
+    int count = 0, auto_state = -1;
+    guint32 rev_before = 0, rev_after = 0;
+    CHECK(read_menu_layout(&fw, labels, 8, &count, &auto_state, &rev_before),
+          "GetLayout returns a valid root menu");
+    CHECK(count == 4 && strcmp(labels[0], "Open Whyfy") == 0 &&
+              strcmp(labels[1], "Scan now") == 0 &&
+              strcmp(labels[2], "Auto switch") == 0 &&
+              strcmp(labels[3], "Quit") == 0,
+          "DBusMenu has Open Whyfy, Scan now, Auto switch, Quit");
+    CHECK(auto_state == 1, "Auto switch is checked when auto_on is true (got %d)", auto_state);
+
+    g_menu_layout_signals = 0;
+    guint sub = g_dbus_connection_signal_subscribe(
+        fw.conn, NULL, "com.canonical.dbusmenu", "LayoutUpdated", "/MenuBar", NULL,
+        G_DBUS_SIGNAL_FLAGS_NONE, menu_layout_signal_cb, &g_menu_layout_signals, NULL);
+    update_fixture("live-best-notice.json");
+    pump_for_ms(80);
+    CHECK(read_menu_layout(&fw, labels, 8, &count, &auto_state, &rev_after),
+          "GetLayout after auto_on change");
+    CHECK(auto_state == 0, "Auto switch is unchecked when auto_on is false (got %d)", auto_state);
+    CHECK(rev_after > rev_before, "menu revision increases on state change (%u -> %u)",
+          rev_before, rev_after);
+    pump_for_ms(60);
+    CHECK(g_menu_layout_signals >= 1, "LayoutUpdated signal emitted (%d)",
+          g_menu_layout_signals);
+    g_dbus_connection_signal_unsubscribe(fw.conn, sub);
+    update_fixture("live.json");
+    pump_for_ms(80);
+    CHECK(read_menu_layout(&fw, labels, 8, &count, &auto_state, NULL) && auto_state == 1,
+          "Auto switch returns to checked with live model");
+
+    /* GetGroupProperties + GetProperty + AboutToShow. */
+    GVariantBuilder ids_b;
+    g_variant_builder_init(&ids_b, G_VARIANT_TYPE("ai"));
+    for (int i = 0; i <= 4; i++) g_variant_builder_add(&ids_b, "i", i);
+    GVariant *ids_v = g_variant_builder_end(&ids_b);
+    GVariant *group = fake_menu_call(
+        &fw, "GetGroupProperties",
+        g_variant_new("(@ai@as)", ids_v, g_variant_new_strv(NULL, 0)),
+        G_VARIANT_TYPE("(a(ia{sv}))"), &error);
+    CHECK(group != NULL, "GetGroupProperties succeeds");
+    if (group != NULL) {
+        GVariant *arr = g_variant_get_child_value(group, 0);
+        CHECK(g_variant_n_children(arr) == 5, "GetGroupProperties returns 5 items");
+        g_variant_unref(arr);
+        g_variant_unref(group);
+    }
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    GVariant *ts = fake_menu_call(&fw, "GetProperty",
+                                  g_variant_new("(is)", WF_SNI_MENU_AUTO, "toggle-state"),
+                                  G_VARIANT_TYPE("(v)"), &error);
+    CHECK(ts != NULL && g_variant_is_of_type(g_variant_get_child_value(ts, 0),
+                                             G_VARIANT_TYPE_VARIANT),
+          "GetProperty returns a variant");
+    if (ts != NULL) {
+        GVariant *iv = g_variant_get_child_value(ts, 0);
+        GVariant *inner = g_variant_get_variant(iv);
+        CHECK(g_variant_get_int32(inner) == 1, "GetProperty toggle-state is 1");
+        g_variant_unref(inner);
+        g_variant_unref(iv);
+        g_variant_unref(ts);
+    }
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    GVariant *about = fake_menu_call(&fw, "AboutToShow",
+                                     g_variant_new("(i)", 0),
+                                     G_VARIANT_TYPE("(b)"), &error);
+    CHECK(about != NULL && g_variant_get_boolean(g_variant_get_child_value(about, 0)) == FALSE,
+          "AboutToShow returns needUpdate=false");
+    if (about != NULL) g_variant_unref(about);
+    if (error != NULL) { g_error_free(error); error = NULL; }
+
+    /* Menu actions map to the existing click bits and Open toggles the popover. */
+    CHECK(wf_ui_is_open() == 0, "popover closed before menu actions");
+    CHECK(menu_event(&fw, 0, "opened"), "menu opened event accepted");
+    pump_for_ms(30);
+    CHECK(wf_ui_is_open() == 0 && wf_ui_take_clicks() == 0u,
+          "menu opened event is ignored");
+    CHECK(menu_event(&fw, WF_SNI_MENU_SCAN, "clicked"), "Scan now menu clicked");
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == WF_CLICK_SCAN, "Scan now menu emits WF_CLICK_SCAN");
+    CHECK(menu_event(&fw, WF_SNI_MENU_AUTO, "clicked"), "Auto switch menu clicked");
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == WF_CLICK_AUTO, "Auto switch menu emits WF_CLICK_AUTO");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "Open Whyfy menu clicked");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "Open Whyfy opens the popover");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "Open Whyfy toggled while open");
+    pump_for_ms(60);
+    CHECK(wf_ui_is_open() == 0, "Open Whyfy closes the visible popover");
+    CHECK(menu_event(&fw, WF_SNI_MENU_OPEN, "clicked"), "Open Whyfy reopened");
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "Open Whyfy opens again");
+    CHECK(menu_event(&fw, WF_SNI_MENU_QUIT, "clicked"), "Quit menu clicked");
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == WF_CLICK_QUIT, "Quit menu emits WF_CLICK_QUIT");
+    CHECK(wf_ui_is_open() == 0, "Quit menu hides the popover");
+
+    /* EventGroup routes valid ids and reports unknown ones. */
+    GVariantBuilder eg;
+    g_variant_builder_init(&eg, G_VARIANT_TYPE("a(isvu)"));
+    g_variant_builder_add(&eg, "(isvu)", WF_SNI_MENU_SCAN, "clicked",
+                          g_variant_new_int32(0), (guint32)0);
+    g_variant_builder_add(&eg, "(isvu)", 99, "clicked",
+                          g_variant_new_int32(0), (guint32)0);
+    GVariant *eg_v = g_variant_builder_end(&eg);
+    GVariant *eg_reply = fake_menu_call(&fw, "EventGroup",
+                                        g_variant_new("(@a(isvu))", eg_v),
+                                        G_VARIANT_TYPE("(ai)"), &error);
+    CHECK(eg_reply != NULL, "EventGroup succeeds");
+    if (eg_reply != NULL) {
+        GVariant *errs = g_variant_get_child_value(eg_reply, 0);
+        CHECK(g_variant_n_children(errs) == 1, "EventGroup reports unknown id");
+        g_variant_unref(errs);
+        g_variant_unref(eg_reply);
+    }
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == WF_CLICK_SCAN, "EventGroup click emits bit");
+
+    /* SecondaryActivate and ContextMenu present the popover (not toggle). */
+    GVariant *ctx = fake_item_call(&fw, "ContextMenu", g_variant_new("(ii)", 10, 20), &error);
+    if (ctx != NULL) g_variant_unref(ctx);
+    pump_for_ms(80);
+    CHECK(error == NULL, "ContextMenu succeeds");
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    CHECK(wf_ui_is_open() == 1, "ContextMenu opens the popover");
+    ctx = fake_item_call(&fw, "ContextMenu", g_variant_new("(ii)", 10, 20), &error);
+    if (ctx != NULL) g_variant_unref(ctx);
+    pump_for_ms(60);
+    CHECK(error == NULL && wf_ui_is_open() == 1, "ContextMenu keeps a visible popover open");
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 0, "Activate still closes after menu interactions");
+    GVariant *sec = fake_item_call(&fw, "SecondaryActivate", g_variant_new("(ii)", 10, 20), &error);
+    if (sec != NULL) g_variant_unref(sec);
+    pump_for_ms(80);
+    CHECK(error == NULL, "SecondaryActivate succeeds");
+    if (error != NULL) { g_error_free(error); error = NULL; }
+    CHECK(wf_ui_is_open() == 1, "SecondaryActivate opens the popover");
+    tray_activate(&fw, 1000, 12);
+    CHECK(wf_ui_is_open() == 0, "Activate toggles it closed again");
+
+    CHECK(g_failures == 0, "menu suite has no failures");
+}
+
 static void test_grace(void) {
     wf_ui_test_set_tray_grace_ms(250);
     wf_app_init();
@@ -1568,6 +1895,8 @@ int main(int argc, char **argv) {
         test_no_bus();
     } else if (strcmp(mode, "idle") == 0) {
         test_idle();
+    } else if (strcmp(mode, "menu") == 0) {
+        test_menu();
     } else if (strcmp(mode, "grace") == 0) {
         test_grace();
     } else if (strcmp(mode, "retry") == 0) {
