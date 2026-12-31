@@ -1,0 +1,21 @@
+{
+  "mode": "permission",
+  "menu_title": "∞ ?",
+  "chip": "Permission",
+  "chip_tone": "warn",
+  "ssid": "",
+  "meta": "",
+  "rssi": "",
+  "rssi_unit": "",
+  "mood": "weak",
+  "spark": [],
+  "auto_on": false,
+  "auto_caption": "Paused until Location access is allowed",
+  "nearby_chip": "",
+  "rows": [],
+  "login_on": false,
+  "permission_title": "Location access is off",
+  "permission_body": "Whyfy isn’t allowed to read Wi-Fi names, so it can’t tell which saved network has the strongest signal. Enable it in the system privacy settings to continue.",
+  "permission_button": "Open Location Settings…",
+  "notice": "Couldn’t open location settings"
+}

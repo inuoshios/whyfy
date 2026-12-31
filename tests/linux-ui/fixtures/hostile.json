@@ -1,0 +1,25 @@
+{
+  "mode": "live",
+  "menu_title": "∞ <b>−46</b> & \"x\"",
+  "chip": "<i>Watching</i> & 日本語",
+  "chip_tone": "accent",
+  "ssid": "Café Lumen 日本語 🌐 <b>not markup</b> & \"quotes\" 'x'",
+  "meta": "Sparkly · WPA2 · <script>alert(1)</script> · 802.11ax",
+  "rssi": "−46",
+  "rssi_unit": "dBm",
+  "mood": "weak",
+  "spark": [-60, -55, -58, -50, -53, -47, -46],
+  "auto_on": true,
+  "auto_caption": "On · switching to Café Lumen 日本語 <b>x</b> — a very long caption that must truncate",
+  "nearby_chip": "3 in range — a very long chip label that must truncate",
+  "rows": [
+    {"ssid": "Café Lumen 日本語 🌐 <b>not markup</b> & \"quotes\" 'x'", "sub": "9 dBm stronger · checking 2/3 · <b>x</b>", "badge": "Connected", "rssi": "−46", "rssi_unit": "dBm", "bars": 4, "tone": "accent", "current": true, "best": false},
+    {"ssid": "VeryLongNetworkName-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ-abcdef", "sub": "Saved network — a long subtitle that must be ellipsized cleanly", "badge": "Best", "rssi": "−63", "rssi_unit": "dBm", "bars": 3, "tone": "accent", "current": false, "best": true},
+    {"ssid": "Δοκιμή δικτύου 🛜", "sub": "Saved network", "badge": "", "rssi": "−74", "rssi_unit": "dBm", "bars": 1, "tone": "weak", "current": false, "best": false}
+  ],
+  "login_on": true,
+  "permission_title": "",
+  "permission_body": "",
+  "permission_button": "",
+  "notice": "Notice with <b>markup</b> & \"quotes\" and 日本語"
+}

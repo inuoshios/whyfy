@@ -1,0 +1,23 @@
+{
+  "mode": "live",
+  "menu_title": "∞ —",
+  "chip": "Searching",
+  "chip_tone": "accent",
+  "ssid": "Not connected",
+  "meta": "Searching for a known network",
+  "rssi": "—",
+  "rssi_unit": "",
+  "mood": "weak",
+  "spark": [-80],
+  "auto_on": true,
+  "auto_caption": "On · watching saved networks",
+  "nearby_chip": "None nearby",
+  "rows": [
+    {"ssid": "Studio", "sub": "Saved network", "badge": "", "rssi": "−58", "rssi_unit": "dBm", "bars": 3, "tone": "normal", "current": false, "best": false}
+  ],
+  "login_on": true,
+  "permission_title": "",
+  "permission_body": "",
+  "permission_button": "",
+  "notice": "No known networks nearby"
+}
