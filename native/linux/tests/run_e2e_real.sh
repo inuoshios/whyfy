@@ -46,6 +46,25 @@ expect_regex() {
     fi
 }
 
+dump_net_state() {
+    {
+        echo "--- nmcli device status"
+        nmcli -t device status 2>&1 || true
+        echo "--- nmcli active connections"
+        nmcli -t connection show --active 2>&1 || true
+        echo "--- nmcli device show ${CLIENT:-}"
+        if [ -n "${CLIENT:-}" ]; then
+            nmcli device show "$CLIENT" 2>&1 || true
+            iw dev "$CLIENT" link 2>&1 || true
+            iw dev "$CLIENT" info 2>&1 || true
+        fi
+        echo "--- NetworkManager journal"
+        journalctl -u NetworkManager --no-pager -n 100 2>&1 || true
+        echo "--- NetworkManager direct log"
+        tail -100 "$WORK/nm.log" 2>&1 || true
+    } >&2
+}
+
 echo "== REAL simulated-radio proof (mac80211_hwsim + hostapd + NetworkManager) =="
 
 mapfile -t WLANS < <(
@@ -286,6 +305,11 @@ done
 
 echo "-- join saved network B by SSID"
 "$PROBE_BIN" join whyfy-test-b > "$WORK/j.txt"
+if ! grep -qxF 'join.ssid.result=1' "$WORK/j.txt"; then
+    cat "$WORK/j.txt" >&2
+    dump_net_state
+    exit 1
+fi
 expect_line "$WORK/j.txt" "join.ssid.result=1"
 expect_line "$WORK/j.txt" "join.ssid.detail=0"
 "$PROBE_BIN" current > "$WORK/current.txt"
