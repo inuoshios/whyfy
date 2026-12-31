@@ -255,6 +255,7 @@ class Device(PropsObject):
     def RequestScan(self, options):
         count_call()
         mock_delay()
+        mock_delay_from("WF_MOCK_REQUEST_SCAN_DELAY_FILE")
         self.state.request_scan()
         return None
 

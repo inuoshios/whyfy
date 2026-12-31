@@ -1178,4 +1178,32 @@ cat "$WORK/idle_hung.txt"
 expect_line "$WORK/idle_hung.txt" "idle.last_rc=1"
 expect_line "$WORK/idle_hung.txt" "idle.last_power=1"
 
+echo "-- scan deadline: slow start plus hanging RequestScan stays in one absolute 12 s budget"
+sleep 2.3
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
+echo 1000 > "$WF_MOCK_DELAY_FILE"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_slow_start.txt"
+cat "$WORK/scan_slow_start.txt"
+expect_line "$WORK/scan_slow_start.txt" "scan.result=-3"
+slow_scan_ms=$(( $(date +%s%3N) - t0 ))
+echo "scan.slow_start_ms=$slow_scan_ms"
+test "$slow_scan_ms" -lt 14500
+echo 0 > "$WF_MOCK_DELAY_FILE"
+sleep 1.5
+
+echo "-- scan deadline: hanging RequestScan still finishes within the absolute deadline"
+sleep 2.3
+echo never > "$WF_MOCK_SCAN_CONTROL"
+echo 15000 > "$WF_MOCK_REQUEST_SCAN_DELAY_FILE"
+t0=$(date +%s%3N)
+"$PROBE_BIN" scan > "$WORK/scan_hang_request.txt"
+cat "$WORK/scan_hang_request.txt"
+expect_line "$WORK/scan_hang_request.txt" "scan.result=-3"
+hang_req_ms=$(( $(date +%s%3N) - t0 ))
+echo "scan.request_hang_ms=$hang_req_ms"
+test "$hang_req_ms" -lt 14500
+echo 0 > "$WF_MOCK_REQUEST_SCAN_DELAY_FILE"
+echo immediate > "$WF_MOCK_SCAN_CONTROL"
+
 echo "MOCKED NetworkManager D-Bus proof passed"

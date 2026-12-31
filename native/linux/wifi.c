@@ -2193,7 +2193,8 @@ static int wf_device_has_aps(sd_bus *bus, const char *dev_path) {
 
 static void wf_scan_worker(WFScanJob *job) {
     int32_t result = WF_SCAN_ERR_SCAN_FAILED;
-    wf_thread_deadline_ms = wf_now_ms() + WF_SCAN_DEADLINE_MS;
+    uint64_t scan_deadline = wf_now_ms() + WF_SCAN_DEADLINE_MS;
+    wf_thread_deadline_ms = scan_deadline;
     sd_bus *bus = wf_bus_open(WF_NM_WORKER_TIMEOUT_US);
     if (bus == NULL) {
         result = WF_SCAN_ERR_NO_INTERFACE;
@@ -2253,10 +2254,14 @@ static void wf_scan_worker(WFScanJob *job) {
          * 8 s) before the scan runs. Wait until LastScan changes so we never
          * report stale AP results as a completed scan. Even if RequestScan
          * returned a non-permission error, an in-flight scan may still
-         * complete and update LastScan. */
-        uint64_t deadline = wf_now_ms() + WF_SCAN_DEADLINE_MS;
+         * complete and update LastScan. Every wait uses the one absolute
+         * deadline armed when the worker started. */
+        uint64_t deadline = scan_deadline;
         int changed = 0;
         for (;;) {
+            if (wf_deadline_expired()) {
+                break;
+            }
             int64_t now = 0;
             if (wf_get_int64(bus, dev->path, WF_NM_IFACE_WIRELESS, "LastScan", &now) == 0) {
                 if (before_ok && before >= 0) {
@@ -2269,10 +2274,15 @@ static void wf_scan_worker(WFScanJob *job) {
                     break;
                 }
             }
-            if (wf_now_ms() >= deadline) {
+            uint64_t current = wf_now_ms();
+            if (current >= deadline) {
                 break;
             }
-            wf_sleep_ms(100u);
+            uint64_t left = deadline - current;
+            uint32_t sleep_ms = left < 100u ? (uint32_t)left : 100u;
+            if (sleep_ms > 0) {
+                wf_sleep_ms(sleep_ms);
+            }
         }
         if (!changed) {
             result = WF_SCAN_ERR_SCAN_FAILED;
