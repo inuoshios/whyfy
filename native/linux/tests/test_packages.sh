@@ -362,6 +362,30 @@ for rel in bin/whyfy share/applications/whyfy.desktop \
 done
 "$tar_dir/bin/whyfy" --version | grep -qF "whyfy ${VERSION} (Blood)" || fail "tarball --version mismatch"
 
+say "== tarball: install.sh checks the bundled binary before installing =="
+broken_tar="$WORK/tar-broken"
+cp -R "$tar_dir" "$broken_tar"
+printf '#!/bin/sh\necho "simulated missing library" >&2\nexit 127\n' > "$broken_tar/bin/whyfy"
+chmod 0755 "$broken_tar/bin/whyfy"
+broken_home="$WORK/broken-home"
+mkdir -p "$broken_home"
+if (
+    export HOME="$broken_home"
+    export XDG_CONFIG_HOME="$broken_home/.config"
+    export XDG_DATA_HOME="$broken_home/.local/share"
+    export XDG_STATE_HOME="$broken_home/.local/state"
+    "$broken_tar/install.sh"
+) > "$WORK/broken-install.out" 2>&1; then
+    fail "install.sh installed a binary whose --version fails"
+fi
+grep -qF 'supported systems:' "$WORK/broken-install.out" || {
+    cat "$WORK/broken-install.out" >&2
+    fail "failed --version preflight did not list supported systems"
+}
+grep -qF 'Ubuntu 22.04' "$WORK/broken-install.out" || fail "supported systems message missing Ubuntu 22.04"
+expect_absent "$broken_home/.local/bin/whyfy" "failed --version preflight installs nothing"
+say "-- install.sh runs --version before installing and stops with supported systems on failure"
+
 say "== tarball: install.sh and uninstall.sh refuse to run as root =="
 root_home="$WORK/root-home"
 mkdir -p "$root_home"

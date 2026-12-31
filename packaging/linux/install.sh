@@ -50,6 +50,15 @@ case "$DATA_DIR" in
     *) die "XDG_DATA_HOME must be an absolute path (got '$DATA_DIR')." ;;
 esac
 
+# Check that the bundled binary can run here before installing anything; a
+# missing glibc/GLib/GTK/NetworkManager dependency shows up here clearly.
+version_out=""
+if ! version_out="$("$HERE/bin/whyfy" --version 2>&1)"; then
+    printf 'whyfy-install: the bundled whyfy binary cannot run on this system.\n' >&2
+    [ -n "$version_out" ] && printf 'whyfy-install: %s\n' "$version_out" >&2
+    die "supported systems: Ubuntu 22.04, Debian 12, Ubuntu 24.04, Debian 13 and Fedora (x86-64; glibc 2.35+, GLib 2.72+, GTK 3, NetworkManager)."
+fi
+
 APPS_DIR="$DATA_DIR/applications"
 ICON_SCALABLE="$DATA_DIR/icons/hicolor/scalable/apps"
 ICON_PNG="$DATA_DIR/icons/hicolor/256x256/apps"
