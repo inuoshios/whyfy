@@ -43,11 +43,13 @@ int wf_render_debug_clip_violations(void) { return g_clip_violations; }
 
 const char *wf_render_debug_clip_note(void) { return g_clip_note; }
 
-static void debug_check_overhang(IDWriteTextLayout *layout, const char *where, WfRect rect) {
+static void debug_check_overhang(IDWriteTextLayout *layout, const char *where, WfRect rect,
+                                 float horizontal_tolerance) {
     DWRITE_OVERHANG_METRICS ov;
     memset(&ov, 0, sizeof(ov));
     layout->lpVtbl->GetOverhangMetrics(layout, &ov);
-    if (ov.left > 0.75f || ov.top > 0.75f || ov.right > 0.75f || ov.bottom > 0.75f) {
+    if (ov.left > horizontal_tolerance || ov.right > horizontal_tolerance ||
+        ov.top > 0.75f || ov.bottom > 0.75f) {
         g_clip_violations++;
         if (g_clip_note[0] == 0) {
             snprintf(g_clip_note, sizeof(g_clip_note),
@@ -404,35 +406,33 @@ static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int
         free(w);
         return;
     }
+    (void)trim;
+    /* Single-line text is drawn without D2D clip (so glyph side bearings are
+     * never sliced) and trimming always limits the line to the layout width. */
     IDWriteInlineObject *sign = NULL;
-    if (trim) {
-        DWRITE_TRIMMING tr;
-        tr.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
-        tr.delimiter = 0;
-        tr.delimiterCount = 0;
-        if (SUCCEEDED(g_dwrite->lpVtbl->CreateEllipsisTrimmingSign(g_dwrite, fmt, &sign))) {
-            fmt->lpVtbl->SetTrimming(fmt, &tr, sign);
-        } else {
-            fmt->lpVtbl->SetTrimming(fmt, &tr, NULL);
-        }
+    DWRITE_TRIMMING tr;
+    tr.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+    tr.delimiter = 0;
+    tr.delimiterCount = 0;
+    if (SUCCEEDED(g_dwrite->lpVtbl->CreateEllipsisTrimmingSign(g_dwrite, fmt, &sign))) {
+        fmt->lpVtbl->SetTrimming(fmt, &tr, sign);
+    } else {
+        fmt->lpVtbl->SetTrimming(fmt, &tr, NULL);
     }
     /* Give the layout box vertical slack so DirectWrite's clip does not cut
      * descenders that the macOS point-sized rects did not anticipate for
      * Segoe UI's slightly taller line box. */
-    /* One DIP of horizontal slack keeps normal glyph side bearings (e.g. a
-     * leading j or f) from touching the clip edge; the centre stays the same. */
     IDWriteTextLayout *layout = NULL;
     if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
-                                                     rect.w + 2.0f, rect.h + 4.0f, &layout))) {
+                                                     rect.w, rect.h + 4.0f, &layout))) {
 #ifdef WF_UI_TEST
-        debug_check_overhang(layout, "text", rect);
+        debug_check_overhang(layout, "text", rect, 1.5f);
 #endif
         ID2D1SolidColorBrush *b = make_brush(rt, color);
         if (b) {
-            rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x - 1.0f, rect.y},
+            rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x, rect.y},
                                        layout, (ID2D1Brush *)b,
-                                       D2D1_DRAW_TEXT_OPTIONS_CLIP |
-                                           D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                                       D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             b->lpVtbl->Release(b);
         }
         layout->lpVtbl->Release(layout);
@@ -516,7 +516,7 @@ static void draw_paragraph(ID2D1RenderTarget *rt, const WfStr *s, float size, in
                                                      (UINT32)draw_units, fmt,
                                                      rect.w, rect.h + 2.0f, &layout))) {
 #ifdef WF_UI_TEST
-        debug_check_overhang(layout, "paragraph", rect);
+        debug_check_overhang(layout, "paragraph", rect, 0.75f);
 #endif
         ID2D1SolidColorBrush *b = make_brush(rt, color);
         if (b) {
