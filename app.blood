@@ -11,11 +11,23 @@ priv const PHASE_DENIED: i32 = 2i32
 priv const NOTE_SHORT_MS: u64 = 8_000u64
 priv const NOTE_LONG_MS: u64 = 12_000u64
 
+pub const SAVED_REFRESH_MS: u64 = 60_000u64
+pub const SAVED_RETRY_BASE_MS: u64 = 2_000u64
+pub const SAVED_RETRY_MAX_MS: u64 = 60_000u64
+
 @derive(Copy, Eq)
 enum ManualRequest {
     None,
     Scan,
     Reconnect,
+}
+
+/// Scheduling and log decision for one saved-network refresh.
+@derive(Copy)
+pub struct SavedPlan {
+    pub failures: u32,
+    pub delay_ms: u64,
+    pub log: bool,
 }
 
 @derive(Copy, Eq)
@@ -68,6 +80,8 @@ pub struct Runtime {
     next_current_ms: u64,
     next_power_ms: u64,
     next_saved_ms: u64,
+    saved_failures: u32,
+    saved_loaded: bool,
     next_login_ms: u64,
     login_status: i32,
     running: bool,
@@ -119,6 +133,8 @@ pub fn Runtime.new(move cfg: whyfy.config.Config, move p: whyfy.paths.Paths) -> 
         next_current_ms: 0u64,
         next_power_ms: 0u64,
         next_saved_ms: 0u64,
+        saved_failures: 0u32,
+        saved_loaded: false,
         next_login_ms: 0u64,
         login_status: -2i32,
         running: true,
@@ -203,6 +219,95 @@ priv fn location_phase(st: i32) -> i32 {
     }
 }
 
+/// Backoff for failed saved-network reads on Linux and Windows; macOS keeps the
+/// existing fixed 60 s interval even though it never rereads it.
+priv fn saved_failure_delay(failures: u32) -> u64 {
+    let n = if failures == 0u32 { 1u32 } else { failures }
+    let delay: u64 = SAVED_RETRY_BASE_MS
+    let i: u32 = 1u32
+    while i < n && delay < SAVED_RETRY_MAX_MS {
+        delay = delay * 2u64
+        i += 1u32
+    }
+    if delay > SAVED_RETRY_MAX_MS {
+        SAVED_RETRY_MAX_MS
+    } else {
+        delay
+    }
+}
+
+pub fn plan_saved_ok(
+    os: std.os.Os,
+    count: u64,
+    prev_count: u64,
+    failures: u32,
+    loaded: bool,
+) -> SavedPlan {
+    match os {
+        .Linux => {
+            let changed = !loaded || prev_count != count || failures > 0u32
+            SavedPlan {
+                failures: 0u32,
+                delay_ms: SAVED_REFRESH_MS,
+                log: changed,
+            }
+        },
+        .Windows => {
+            let changed = !loaded || prev_count != count || failures > 0u32
+            SavedPlan {
+                failures: 0u32,
+                delay_ms: SAVED_REFRESH_MS,
+                log: changed,
+            }
+        },
+        _ => SavedPlan {
+            failures: failures,
+            delay_ms: SAVED_REFRESH_MS,
+            log: true,
+        },
+    }
+}
+
+pub fn plan_saved_failed(os: std.os.Os, failures: u32) -> SavedPlan {
+    match os {
+        .Linux => {
+            let next = if failures >= 16u32 { 16u32 } else { failures + 1u32 }
+            SavedPlan {
+                failures: next,
+                delay_ms: saved_failure_delay(next),
+                log: failures == 0u32,
+            }
+        },
+        .Windows => {
+            let next = if failures >= 16u32 { 16u32 } else { failures + 1u32 }
+            SavedPlan {
+                failures: next,
+                delay_ms: saved_failure_delay(next),
+                log: failures == 0u32,
+            }
+        },
+        _ => SavedPlan {
+            failures: failures,
+            delay_ms: SAVED_REFRESH_MS,
+            log: true,
+        },
+    }
+}
+
+pub fn saved_refresh_due(
+    os: std.os.Os,
+    authorized: bool,
+    whitelist_len: u64,
+    now: u64,
+    next_saved_ms: u64,
+) -> bool {
+    match os {
+        .Linux => authorized && whitelist_len == 0u64 && now >= next_saved_ms,
+        .Windows => authorized && whitelist_len == 0u64 && now >= next_saved_ms,
+        _ => false,
+    }
+}
+
 priv fn join_error_label(code: i32) -> str {
     if code == -1i32 {
         "no usable Wi-Fi interface"
@@ -262,23 +367,56 @@ fn Runtime.rebuild_allowed(mut r: Runtime) {
 
 fn Runtime.refresh_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
     let res = whyfy.platform.preferred_networks()
-    if res.ok {
-        let count = res.names.len()
+    let ok = res.ok
+    let count = res.names.len()
+    let plan = if ok {
+        plan_saved_ok(
+            std.os.target(),
+            count,
+            r.saved.len(),
+            r.saved_failures,
+            r.saved_loaded,
+        )
+    } else {
+        plan_saved_failed(std.os.target(), r.saved_failures)
+    }
+    if ok {
         r.saved = res.names
-        if std.os.target() is .MacOs {
-            r.log("loaded ${count} saved networks from macOS")
-        } else {
-            r.log("loaded ${count} saved networks")
+        if plan.log {
+            if std.os.target() is .MacOs {
+                r.log("loaded ${count} saved networks from macOS")
+            } else {
+                r.log("loaded ${count} saved networks")
+            }
         }
     } else {
-        if std.os.target() is .MacOs {
-            r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
-        } else {
-            r.log("could not read saved networks; keeping ${r.saved.len()} previously loaded")
+        if plan.log {
+            if std.os.target() is .MacOs {
+                r.log("could not read saved networks from networksetup; keeping ${r.saved.len()} previously loaded")
+            } else {
+                r.log("could not read saved networks; keeping ${r.saved.len()} previously loaded")
+            }
         }
     }
+    r.saved_failures = plan.failures
+    if ok {
+        r.saved_loaded = true
+    }
     r.rebuild_allowed()
-    r.next_saved_ms = now + 60_000u64
+    r.next_saved_ms = now + plan.delay_ms
+}
+
+fn Runtime.update_saved(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
+    if !saved_refresh_due(
+        std.os.target(),
+        r.is_authorized(),
+        r.cfg.whitelist.len(),
+        now,
+        r.next_saved_ms,
+    ) {
+        return
+    }
+    r.refresh_saved(now)
 }
 
 fn Runtime.on_authorized(mut r: Runtime, now: u64) needs { whyfy.platform.Sys } {
@@ -1329,6 +1467,7 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
         r.update_ui_open()
         r.sync_wifi(now)
         r.poll_job(now)
+        r.update_saved(now)
         r.update_login(now)
         r.schedule(now_ms())
         r.expire_note(now_ms())
