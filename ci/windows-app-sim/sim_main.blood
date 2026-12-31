@@ -9,7 +9,7 @@ extern service Sim {
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, whyfy.platform.Sys, Sim } {
+    provide { std.sys.Host, whyfy.platform.Sys, whyfy.platform.Platform.Live, Sim } {
         Sim.prepare()
         Sim.start()
         let rc = whyfy.app.run()
