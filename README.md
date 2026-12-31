@@ -224,6 +224,18 @@ Start at login on and deleted the app without turning it off first, remove the
 `Whyfy` value under
 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
 
+## Wi-Fi unavailable
+
+On Linux and Windows, Whyfy shows **Wi-Fi unavailable** (with **No adapter or
+service** under it) when it finds no usable Wi-Fi adapter or the Wi-Fi service is
+not running: NetworkManager on Linux, WLAN AutoConfig on Windows. Whyfy does not
+guess which one. While this lasts Whyfy does not scan or reconnect, Auto switch
+pauses, and `whyfy --scan` fails with `Scan failed: Wi-Fi unavailable: no adapter
+found or the Wi-Fi service is not running`. Check that a Wi-Fi adapter is enabled
+and that NetworkManager or the WLAN AutoConfig service is running; Whyfy picks
+the radio up again on its own. This is different from **Wi-Fi is off**, which
+means a radio is present but switched off.
+
 ## Verify downloads
 
 The download files have a `.sha256` file with the SHA-256 hash and file name.
@@ -563,6 +575,11 @@ details before posting logs or screenshots.
   Whyfy under System Settings → General → Login Items.
 - **The status file can be stale** if the app is killed rather than quit; `--status`
   prints what is there until the app runs again.
+- **A failed Linux join can block long enough for `--scan` to time out.** Returning
+  to the old network after a failed join can take up to about 15 s. If
+  `whyfy --scan` times out during such a join, run it again.
+- **Real Linux and Windows Wi-Fi hardware is untested.** Linux was tested with
+  simulated radios and Windows with simulated Wi-Fi only.
 - **Tests cover the rules and config, not live Wi-Fi.** Live behavior verified on the
   development Mac: Location permission across rebuilds, real SSID/RSSI scans,
   automatic reconnect after disconnection, automatic switching between two saved
