@@ -29,7 +29,8 @@ WfSni *wf_sni_new(GDBusConnection *conn, WfSniTrayFn on_tray,
                   WfSniActivateFn on_activate, WfSniMenuFn on_menu, void *user);
 void wf_sni_set_title(WfSni *sni, const char *title);
 void wf_sni_set_dark(WfSni *sni, gboolean dark);
-void wf_sni_set_auto_on(WfSni *sni, gboolean auto_on);
+void wf_sni_set_menu_state(WfSni *sni, gboolean auto_on, gboolean scan_enabled,
+                           gboolean auto_enabled);
 gboolean wf_sni_available(const WfSni *sni);
 
 #endif

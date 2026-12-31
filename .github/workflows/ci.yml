@@ -516,6 +516,153 @@ jobs:
         shell: pwsh
         run: pwsh -File native/windows/tests/run_tests.ps1
 
+
+  linux-packages:
+    name: Linux packages (tar.gz, deb, install proof)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux package proof tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            desktop-file-utils lintian dpkg-dev dbus dbus-x11 xvfb \
+            python3 python3-dbus python3-gi fonts-dejavu-core
+      - name: Build release on Ubuntu 22.04 and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build-linux-release.sh build/whyfy
+          scripts/package-linux.sh build/whyfy
+          (cd dist/linux && sha256sum -c *.sha256)
+      - name: Upload Linux packages and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: |
+            dist/linux/whyfy-*-linux-x64.tar.gz
+            dist/linux/whyfy-*-linux-x64.tar.gz.sha256
+            dist/linux/whyfy_*_amd64.deb
+            dist/linux/whyfy_*_amd64.deb.sha256
+          if-no-files-found: error
+      - name: Prove install, upgrade and removal on Ubuntu 24.04
+        shell: bash
+        run: |
+          set -euo pipefail
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            bash native/linux/tests/test_packages.sh dist/linux
+
+  linux-distros:
+    name: Linux distribution binary check (Ubuntu 22.04/24.04, Debian 12/13, Fedora containers)
+    needs: linux-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the uploaded Linux packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: linux-packages
+          path: dist/linux
+      - name: Verify checksums and extract the uploaded tarball binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < VERSION)"
+          ls -l dist/linux
+          (cd dist/linux && sha256sum -c \
+            "whyfy-${version}-linux-x64.tar.gz.sha256" \
+            "whyfy_${version}_amd64.deb.sha256")
+          extract="$RUNNER_TEMP/whyfy-distro-artifact"
+          rm -rf "$extract"
+          mkdir -p "$extract" build
+          tar -xzf "dist/linux/whyfy-${version}-linux-x64.tar.gz" -C "$extract"
+          test -x "$extract/whyfy-${version}-linux-x64/bin/whyfy"
+          cp "$extract/whyfy-${version}-linux-x64/bin/whyfy" build/whyfy
+          chmod +x build/whyfy
+          ./build/whyfy --version
+      - name: Require version, status and scan in five distribution containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash native/linux/tests/test_distro_binary.sh build/whyfy build/linux-distro-results.txt
+      - name: Upload distribution test results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-distro-results
+          path: build/linux-distro-results.txt
+          if-no-files-found: error
+
+  linux-live-ui:
+    name: Linux live UI on simulated radios (installed deb, tray, screenshots, idle)
+    needs: linux-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the uploaded Linux package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: linux-packages
+          path: dist/linux
+      - name: Install Linux live UI dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            network-manager hostapd iw wpasupplicant kmod dbus dbus-x11 xvfb \
+            python3 python3-dbus python3-gi gcc libasan8 \
+            fonts-inter fonts-dejavu-core fonts-noto-core fonts-noto-cjk \
+            fonts-noto-color-emoji xdotool imagemagick
+      - name: Install the uploaded deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < VERSION)"
+          ls -l dist/linux
+          (cd dist/linux && sha256sum -c "whyfy_${version}_amd64.deb.sha256")
+          sudo apt-get install -y "$PWD/dist/linux/whyfy_${version}_amd64.deb"
+          /usr/bin/whyfy --version
+      - name: Load simulated radios
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo modprobe mac80211_hwsim radios=3
+      - name: Run installed app on simulated radios (Xvfb, tray host, screenshots, idle)
+        shell: bash
+        env:
+          WHYFY_IDLE_SECONDS: "120"
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            WHYFY_IDLE_SECONDS="$WHYFY_IDLE_SECONDS" \
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            bash native/linux/tests/live_ui_proof.sh /usr/bin/whyfy "$PWD/build/live-ui" 2>&1 | tee build/live-ui.log
+      - name: Upload live UI screenshots and idle measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-live-ui
+          path: |
+            build/live-ui/screenshots
+            build/live-ui/idle-metrics.txt
+            build/live-ui/idle-*.txt
+            build/live-ui/idle-*-dbus.log
+            build/live-ui/app.log
+            build/live-ui.log
+          if-no-files-found: warn
+
   windows-ui:
     name: Windows UI proof (tray, popover, console, leaks)
     runs-on: windows-2025

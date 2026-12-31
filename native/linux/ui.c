@@ -665,6 +665,42 @@ static void sync_widgets_from_model(WfUi *ui) {
     gtk_widget_queue_draw(ui->canvas);
 }
 
+/* The tray menu mirrors what the popover offers and the app acts on, using
+ * only fields already in the UI JSON: permission mode hides both actions,
+ * starting ignores clicks, and Wi-Fi off/unavailable drops manual scan
+ * requests. */
+static gboolean model_is_live(const WfUiModel *m) {
+    return m != NULL && strcmp(m->mode, "live") == 0;
+}
+
+static gboolean model_is_starting(const WfUiModel *m) {
+    if (m == NULL) {
+        return FALSE;
+    }
+    const char *chip = m->chip != NULL ? m->chip : "";
+    const char *ssid = m->ssid != NULL ? m->ssid : "";
+    return strcmp(chip, "Starting") == 0 || strcmp(ssid, "Starting…") == 0;
+}
+
+static gboolean model_scan_enabled(const WfUiModel *m) {
+    if (!model_is_live(m) || model_is_starting(m)) {
+        return FALSE;
+    }
+    const char *chip = m->chip != NULL ? m->chip : "";
+    const char *ssid = m->ssid != NULL ? m->ssid : "";
+    if (strcmp(chip, "Wi-Fi off") == 0 || strcmp(chip, "Wi-Fi unavailable") == 0) {
+        return FALSE;
+    }
+    if (strcmp(ssid, "Wi-Fi is off") == 0 || strcmp(ssid, "Wi-Fi unavailable") == 0) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean model_auto_enabled(const WfUiModel *m) {
+    return model_is_live(m) && !model_is_starting(m);
+}
+
 static void apply_model(WfUi *ui, WfUiModel *incoming) {
     WfUiModel old = ui->model;
     ui->model = *incoming;
@@ -676,7 +712,9 @@ static void apply_model(WfUi *ui, WfUiModel *incoming) {
 
     const char *title = ui->model.menu_title[0] != '\0' ? ui->model.menu_title : "∞";
     wf_sni_set_title(ui->sni, title);
-    wf_sni_set_auto_on(ui->sni, ui->model.auto_on);
+    wf_sni_set_menu_state(ui->sni, ui->model.auto_on,
+                          model_scan_enabled(&ui->model),
+                          model_auto_enabled(&ui->model));
 
     if (g_activation_pending) {
         g_activation_pending = FALSE;

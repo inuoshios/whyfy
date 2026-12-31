@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Whyfy
+Source: https://github.com/inuoshios/whyfy
+
+Files: *
+Copyright: 2026 Whyfy
+License: all-rights-reserved
+
+ Whyfy is distributed as-is by the Whyfy project without a separate license
+ file in the source tree.
