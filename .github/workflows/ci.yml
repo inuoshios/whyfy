@@ -21,19 +21,16 @@ jobs:
         include:
           - os: macos-15
             name: macOS arm64
-            shell: bash
             target: macos-arm64
             probe_out: ../../build/ffi-probe
             probe_run: ./build/ffi-probe
           - os: ubuntu-24.04
             name: Ubuntu 24.04 x64
-            shell: bash
             target: linux-x64
             probe_out: ../../build/ffi-probe
             probe_run: ./build/ffi-probe
           - os: windows-2025
             name: Windows x64
-            shell: pwsh
             target: windows-x64
             probe_out: ../../build/ffi-probe.exe
             probe_run: ./build/ffi-probe.exe
@@ -45,14 +42,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-blood
       - name: Run unit tests
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: blood test core_tests.blood config_tests.blood
       - name: Build FFI probe
-        shell: ${{ matrix.shell }}
+        shell: bash
         working-directory: ci/ffi-probe
         run: blood build ffi_probe.main --target ${{ matrix.target }} -o ${{ matrix.probe_out }}
       - name: Run FFI probe
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: ${{ matrix.probe_run }}
 
   macos-app:
