@@ -196,13 +196,16 @@ extern "C" {
 #define WF_SCAN_ERR_NO_MEMORY (-4)
 #define WF_SCAN_ERR_INVALID_HANDLE (-100)
 
-/* Join job states returned by wf_join_poll. */
+/*
+ * Join job states returned by wf_join_poll. See wf_join_poll for the exact
+ * macOS result set and the Linux/Windows backend meanings.
+ */
 #define WF_JOIN_PENDING 0
 #define WF_JOIN_OK 1
-/* Common failure codes; other negative values are backend-specific failures. */
 #define WF_JOIN_ERR_NO_INTERFACE (-1)
 #define WF_JOIN_ERR_POWER_OFF (-2)
 #define WF_JOIN_ERR_NOT_IN_SCAN (-12)
+#define WF_JOIN_ERR_ACCEPTED_NO_CONNECT (-14)
 #define WF_JOIN_ERR_REJECTED (-23)
 #define WF_JOIN_ERR_NOT_CONNECTED (-24)
 #define WF_JOIN_ERR_INVALID_HANDLE (-100)
@@ -399,42 +402,71 @@ void wf_scan_release(uint64_t handle);
 /* ------------------------------------------------------------------------- */
 
 /*
- * Start joining the saved network named by the UTF-8 bytes `ssid[0..len)`, and
- * return an opaque handle, or 0 when the SSID is invalid (NULL, len == 0, or
- * len >= WF_SSID_CAP) or a job cannot be created. The call copies the SSID and
- * returns immediately. Whyfy only joins networks the OS already has saved
- * credentials for; a backend must not invent credentials or prompt for a
- * password. Never turns Wi-Fi on or off. On macOS the join tries the private
- * CoreWiFi saved-profile path and falls back to networksetup.
+ * Start joining the saved network named by the bytes `ssid[0..len)`, and
+ * return an opaque handle, or 0 when the pointer is NULL, len == 0,
+ * len >= WF_SSID_CAP, or a job cannot be created. The call copies the bytes
+ * and returns immediately. Only pointer/length are checked here: the bytes
+ * are interpreted as UTF-8 by the worker, and invalid UTF-8 is accepted by
+ * wf_join_start and later fails with poll result -1. Whyfy only joins networks
+ * the OS already has saved credentials for; a backend must not invent
+ * credentials or prompt for a password. Never turns Wi-Fi on or off. On macOS
+ * the join tries the private CoreWiFi saved-profile path and falls back to
+ * networksetup.
  */
 uint64_t wf_join_start(const uint8_t *ssid, uint64_t len);
 
 /*
  * Return the join job state: WF_JOIN_PENDING (0) while running,
- * WF_JOIN_OK (1) once connected, or a negative failure code:
- *   -1  no usable interface / empty or invalid SSID
+ * WF_JOIN_OK (1) once connected, or a negative failure code. Safe to poll
+ * from the main thread while the worker runs.
+ *
+ * macOS result set actually returned by wf_join_poll after a handle is
+ * started (besides pending 0):
+ *    1  connected
+ *   -1  no usable interface, or the target SSID was empty / invalid UTF-8
  *   -2  Wi-Fi is powered off
- *   -12 target not present in the directed scan (macOS CoreWiFi)
- *   -23 join was rejected or the helper was unavailable
- *   -24 join was accepted/attempted but the interface did not connect in time
- *  -100 invalid/NULL handle
- * macOS also reports -10/-11/-13/-14 for its private CoreWiFi path; other
- * backends use the common codes above and may define additional negative
- * codes for their own diagnostics. Safe to poll from the main thread while
- * the worker runs.
+ *  -12  wf_join_private's directed scan (scanForNetworksWithName) failed;
+ *       wf_join_detail carries the NSError code or 0
+ *  -14  CoreWiFi accepted the association but the interface did not connect
+ *       within 10 seconds (wf_join_detail is 0)
+ *  -23  the networksetup fallback failed to launch, exited non-zero, or
+ *       printed a failure marker (wf_join_detail holds -10, -11 or -13)
+ *  -24  the networksetup fallback ran but the interface did not connect
+ *       within 10 seconds (wf_join_detail holds -10, -11 or -13)
+ *  -100 wf_join_poll was called with handle 0 (not a job result)
+ * -10 (CoreWiFi API unavailable), -11 (no matching saved PSK profile) and
+ * -13 (airportd rejected the request) are never returned by wf_join_poll:
+ * wf_join_worker retries those through networksetup and saves the private
+ * code in wf_join_detail only if the fallback also fails.
+ *
+ * Linux and Windows backends must use these codes so the shared
+ * join_error_label() in app.blood displays the matching message:
+ *   -1  no usable Wi-Fi interface, or empty/invalid SSID
+ *   -2  Wi-Fi is powered off
+ *  -12  the target network is not present in the scan results
+ *  -14  the join was accepted but the interface did not connect in time
+ *  -23  the system rejected the join
+ *  -24  the network did not connect / join failed
+ *  -100 internal backend error (also returned by poll for handle 0)
+ * Any other negative code is shown by the app as "unknown error"; avoid new
+ * negative codes unless no listed code fits.
  */
 int32_t wf_join_poll(uint64_t handle);
 
 /*
- * Return the job's diagnostic detail code (0 when none; on macOS an NSError
- * code or private-path failure code, kept for the log line). Valid after a
- * poll result is final and until wf_join_release. Returns 0 for a NULL handle.
+ * Return the job's diagnostic detail code (0 when none). On macOS this is a
+ * private-path failure code (-10, -11 or -13) or an NSError code from the
+ * directed-scan failure; Linux/Windows backends may store a diagnostic code
+ * here (0 when none). Only call after a final (non-zero) wf_join_poll result
+ * and before wf_join_release; it must not be called while the job is pending.
+ * Returns 0 for handle 0.
  */
 int32_t wf_join_detail(uint64_t handle);
 
 /*
- * Release a join job. Safe with handle 0; the caller must not use the handle
- * afterwards.
+ * Release a join job. Only call after polling has reached a final result
+ * (never while the job is pending). Safe with handle 0; the caller must not
+ * use the handle afterwards.
  */
 void wf_join_release(uint64_t handle);
 
