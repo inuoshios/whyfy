@@ -10,8 +10,9 @@ Requirements
 - x86-64 Linux with glibc 2.35 or newer and GLib 2.72 or newer
 - GTK 3 (3.24.33 or newer), GIO, Cairo/Pango, libsystemd
 - NetworkManager managing the Wi-Fi adapter
-- Built on Ubuntu 22.04; tested on Ubuntu 22.04, Debian 12, Ubuntu 24.04,
-  Debian 13 and Fedora 45.
+- Built on Ubuntu 22.04. Started and checked in containers of Ubuntu 22.04,
+  Ubuntu 24.04, Debian 12, Debian 13 and Fedora 45, with simulated Wi-Fi.
+  Not tested on real Wi-Fi hardware or in a real desktop session.
 
 Install from the tarball (current user, no root)
 ------------------------------------------------
@@ -28,16 +29,16 @@ It installs under ~/.local:
   ~/.local/share/man/man1/whyfy.1
 
 Run install.sh again to upgrade in place. Quit Whyfy from its popover or tray
-menu before upgrading, then start it again afterwards. Quit it before running
-./uninstall.sh as well; Whyfy still running after an upgrade or uninstall is
-normal for a desktop app, but quitting first lets the old copy exit cleanly.
+menu before upgrading, then start the new copy afterwards. Quit it before
+running ./uninstall.sh too. If you do not quit first, the upgrade or uninstall
+still works, but the old process keeps running until you quit it.
 Run ./uninstall.sh to remove those files, the autostart entry
 (~/.config/autostart/whyfy.desktop), and nothing else. It is safe to run twice.
 Your configuration in ~/.config/whyfy and your status and logs in
 ~/.local/state/whyfy are kept as user data.
 
-Install from the .deb (Ubuntu 24.04 / Debian, system-wide)
-----------------------------------------------------------
+Install from the .deb (Ubuntu 22.04 and 24.04, Debian 12 and 13, system-wide)
+-----------------------------------------------------------------------------
     sudo apt install ./whyfy_@VERSION@_amd64.deb
 
 Uninstall with:
