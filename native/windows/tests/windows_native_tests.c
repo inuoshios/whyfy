@@ -2914,31 +2914,25 @@ static void test_real_wlan_ops_table(void) {
     if (ops == NULL) {
         return;
     }
-    CHECK(ops->open_handle == WlanOpenHandle, "real WLAN ops open_handle is WlanOpenHandle");
-    CHECK(ops->close_handle == WlanCloseHandle, "real WLAN ops close_handle is WlanCloseHandle");
-    CHECK(ops->free_memory == WlanFreeMemory, "real WLAN ops free_memory is WlanFreeMemory");
-    CHECK(ops->enum_interfaces == WlanEnumInterfaces,
-          "real WLAN ops enum_interfaces is WlanEnumInterfaces");
-    CHECK(ops->query_interface == WlanQueryInterface,
-          "real WLAN ops query_interface is WlanQueryInterface");
-    CHECK(ops->scan == WlanScan, "real WLAN ops scan is WlanScan");
-    CHECK(ops->get_network_bss_list == WlanGetNetworkBssList,
-          "real WLAN ops get_network_bss_list is WlanGetNetworkBssList");
-    CHECK(ops->register_notification == WlanRegisterNotification,
-          "real WLAN ops register_notification is WlanRegisterNotification");
-    CHECK(ops->get_profile_list == WlanGetProfileList,
-          "real WLAN ops get_profile_list is WlanGetProfileList");
-    CHECK(ops->get_profile == WlanGetProfile, "real WLAN ops get_profile is WlanGetProfile");
-    CHECK(ops->connect == WlanConnect, "real WLAN ops connect is WlanConnect");
-    CHECK(real_wlan_ops_matches(ops), "the real WlanApi function table matches every WlanApi entry");
+    CHECK(ops->open_handle == WlanOpenHandle);
+    CHECK(ops->close_handle == WlanCloseHandle);
+    CHECK(ops->free_memory == WlanFreeMemory);
+    CHECK(ops->enum_interfaces == WlanEnumInterfaces);
+    CHECK(ops->query_interface == WlanQueryInterface);
+    CHECK(ops->scan == WlanScan);
+    CHECK(ops->get_network_bss_list == WlanGetNetworkBssList);
+    CHECK(ops->register_notification == WlanRegisterNotification);
+    CHECK(ops->get_profile_list == WlanGetProfileList);
+    CHECK(ops->get_profile == WlanGetProfile);
+    CHECK(ops->connect == WlanConnect);
+    CHECK(real_wlan_ops_matches(ops));
 
     WfWlanOps swapped = *ops;
     char saved[sizeof(swapped.open_handle)];
     memcpy(saved, &swapped.open_handle, sizeof(saved));
     memcpy(&swapped.open_handle, &swapped.close_handle, sizeof(swapped.open_handle));
     memcpy(&swapped.close_handle, saved, sizeof(swapped.close_handle));
-    CHECK(!real_wlan_ops_matches(&swapped),
-          "swapping two real WlanApi table entries fails the table check");
+    CHECK(!real_wlan_ops_matches(&swapped));
 }
 
 static void test_real_wlan_api_no_adapter(void) {
