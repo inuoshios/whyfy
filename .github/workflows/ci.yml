@@ -108,15 +108,19 @@ jobs:
             wpasupplicant kmod dbus dbus-x11 xvfb python3 python3-dbus python3-gi gcc libasan8 \
             libtsan2 fonts-inter fonts-dejavu-core
       - name: Build Whyfy release binary
+        id: build_whyfy
         shell: bash
         run: blood build whyfy.main --release --target linux-x64 -o build/whyfy
       - name: Build native C probe
+        id: build_probe
         shell: bash
         run: |
           cc -std=c11 -Wall -Wextra -Werror -O2 -o build/wf_probe \
             native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
             -lsystemd -pthread
       - name: Run simulated-radio proof
+        id: run_real
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -127,11 +131,15 @@ jobs:
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
             bash native/linux/tests/run_e2e_real.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
       - name: Validate mocked NetworkManager D-Bus regression tests
+        id: run_mock
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' }}
         shell: bash
         run: |
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
             bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe"
       - name: Build ASan and UBSan probe
+        id: build_asan
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -140,6 +148,8 @@ jobs:
             native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
             -lsystemd -pthread
       - name: Run mocked regression suite with ASan and UBSan
+        id: run_asan
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' && steps.build_asan.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -147,12 +157,16 @@ jobs:
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
             bash native/linux/tests/run_e2e_mock.sh "$PWD/build/whyfy" "$PWD/build/wf_probe_asan"
       - name: Run 60 s stress with ASan and UBSan
+        id: run_asan_stress
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' && steps.build_asan.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             bash native/linux/tests/run_stress.sh "$PWD/build/wf_probe_asan" 60
       - name: Build ThreadSanitizer probe
+        id: build_tsan
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -161,6 +175,8 @@ jobs:
             native/linux/tests/wf_probe.c native/linux/wifi.c native/linux/sys.c \
             -lsystemd -pthread
       - name: Run 60 s stress with ThreadSanitizer
+        id: run_tsan
+        if: ${{ !cancelled() && steps.build_whyfy.outcome == 'success' && steps.build_probe.outcome == 'success' && steps.build_tsan.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
