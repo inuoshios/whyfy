@@ -868,6 +868,40 @@ fn Runtime.poll_scan_request(mut r: Runtime, now: u64) needs { whyfy.platform.Sy
     }
 }
 
+fn Runtime.answer_waiting_cli_on_quit(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        return
+    }
+    if r.pending_cli_token.len() > 0u64 {
+        let token = std.mem.replace(mut r.pending_cli_token, move "")
+        r.pending_cli_starting = false
+        r.write_scan_error(token, "Whyfy is quitting", now)
+        r.log("CLI scan request cancelled: Whyfy is quitting")
+        return
+    }
+    let exists = try { std.sys.Fs.exists(r.paths.scan_request)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return
+    }
+    let raw: str = try { std.sys.Fs.read_text(r.paths.scan_request)? } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    let removed = try { std.sys.Fs.remove(r.paths.scan_request)? }
+    match removed {
+        .Ok(_) => {}
+        .Err(e) => { r.log("could not remove scan request: ${e}") }
+    }
+    let token = "${std.text.trim(raw)}"
+    if token.len() == 0u64 && raw.len() == 0u64 {
+        return
+    }
+    r.write_scan_error(token, "Whyfy is quitting", now)
+    r.log("CLI scan request cancelled: Whyfy is quitting")
+}
+
 fn Runtime.update_pending_cli_scan(mut r: Runtime, now: u64) needs { whyfy.platform.Sys, std.sys.Fs } {
     if !r.pending_cli_starting || r.pending_cli_token.len() == 0u64 {
         return
@@ -1616,6 +1650,7 @@ pub fn run() -> u8 needs { whyfy.platform.Sys, std.sys.Fs, std.sys.Env, std.sys.
             let click_now = now_ms()
             r.handle_clicks(clicks, click_now)
             if !r.running {
+                r.answer_waiting_cli_on_quit(click_now)
                 break
             }
         }
