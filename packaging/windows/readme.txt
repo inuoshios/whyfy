@@ -8,7 +8,8 @@ one is clearly better, and reconnects when the connection drops.
 Requirements
 ------------
 Windows 10 or Windows 11, 64-bit (x64). No installer or extra runtime is
-needed: unzip and run whyfy.exe.
+needed: unzip and run whyfy.exe. If the zip includes DLL files, keep them in
+the same folder as whyfy.exe.
 
 Using it
 --------

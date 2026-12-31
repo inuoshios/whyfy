@@ -173,7 +173,7 @@ $isolatedEnv = @{
 
 function Invoke-CliFromCmd([string]$Arguments, [string]$OutFile) {
     $batch = Join-Path $runRoot 'cli_cmd.cmd'
-    $content = "@echo off`r`n`"$exePath`" $Arguments > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
+    $content = "@echo off`r`nstart `"`" /b /wait `"$exePath`" $Arguments > `"$OutFile`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"
     [System.IO.File]::WriteAllText($batch, $content, [System.Text.ASCIIEncoding]::new())
     if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
     $r = Invoke-ProcessCapture 'cmd.exe' @('/d', '/c', $batch) $isolatedEnv 30000
@@ -350,6 +350,7 @@ try {
 
     # --status and --scan against the running app from cmd, PowerShell and a pipe.
     $cmdStatus = Invoke-CliFromCmd '--status' (Join-Path $runRoot 'status_cmd.txt')
+    Add-ReportLine ("NOTE: cmd --status exit={0} out='{1}' err='{2}'" -f $cmdStatus.ExitCode, ($cmdStatus.Out.Trim() -replace "`r?`n", ' | '), ($cmdStatus.Err.Trim() -replace "`r?`n", ' | '))
     Check ($cmdStatus.ExitCode -eq 0 -and $cmdStatus.Out -match 'permission: authorized' -and $cmdStatus.Out -match 'not connected') '--status from cmd reports the running app state'
     $psStatus = Invoke-CliDirect '--status'
     Check ($psStatus.ExitCode -eq 0 -and $psStatus.Out -match 'permission: authorized' -and $psStatus.Out -match 'not connected') '--status from PowerShell reports the running app state'
@@ -357,6 +358,7 @@ try {
     Check ($pipeStatus.ExitCode -eq 0 -and $pipeStatus.Out -match 'permission: authorized' -and $pipeStatus.Out -match 'not connected') '--status through a pipe reports the running app state'
 
     $cmdScan = Invoke-CliFromCmd '--scan' (Join-Path $runRoot 'scan_cmd.txt')
+    Add-ReportLine ("NOTE: cmd --scan exit={0} out='{1}' err='{2}'" -f $cmdScan.ExitCode, ($cmdScan.Out.Trim() -replace "`r?`n", ' | '), ($cmdScan.Err.Trim() -replace "`r?`n", ' | '))
     Check ($cmdScan.ExitCode -ne 0 -and $cmdScan.Out -match 'Scan failed:') '--scan from cmd against the running no-adapter app fails clearly without inventing networks'
     $psScan = Invoke-CliDirect '--scan'
     Check ($psScan.ExitCode -ne 0 -and $psScan.Out -match 'Scan failed:') '--scan from PowerShell against the running no-adapter app fails clearly'
@@ -365,18 +367,15 @@ try {
     Add-ReportLine ("NOTE: no-adapter --scan message: {0}" -f (($cmdScan.Out.Trim() -replace "`r?`n", ' | ')))
 
     # Second start must exit quickly and not create a second window/icon.
-    $psi2 = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi2.FileName = $exePath
-    $psi2.UseShellExecute = $false
-    $psi2.WorkingDirectory = $runRoot
-    $psi2.CreateNoWindow = $true
-    $psi2.Environment['APPDATA'] = $appdata
-    $psi2.Environment['LOCALAPPDATA'] = $localappdata
-    $second = [System.Diagnostics.Process]::Start($psi2)
-    $secondExited = $second.WaitForExit(5000)
-    $secondCode = if ($secondExited) { $second.ExitCode } else { -1 }
-    Check ($secondExited -and $secondCode -eq 0) ("second start exits promptly with code 0 (exited={0}, code={1})" -f $secondExited, $secondCode)
-    if (-not $secondExited) { try { $second.Kill($true) } catch {} }
+    $secondTimedOut = $false
+    $secondCode = -1
+    try {
+        $secondResult = Invoke-ProcessCapture $exePath @() $isolatedEnv 5000
+        $secondCode = $secondResult.ExitCode
+    } catch {
+        $secondTimedOut = $true
+    }
+    Check ((-not $secondTimedOut) -and $secondCode -eq 0) ("second start exits promptly with code 0 (timedOut={0}, code={1})" -f $secondTimedOut, $secondCode)
     Check ([WhyfyWin]::CountWindows('WhyfyPopoverWindow', 0) -eq 1) 'second start created no second popover window'
     Check ((Test-ProcessAlive $proc) -and [WhyfyWin]::TrayIconRegistered($hwnd)) 'first instance and its tray icon remain after the second start'
     $logAfterSecond = Read-TextIfExists $logPath
@@ -472,7 +471,8 @@ try {
     Check ([WhyfyWin]::CountWindows('WhyfyPopoverWindow', 0) -eq 0) 'no Whyfy window remains after quit'
 }
 catch {
-    Check $false ("unexpected test error: {0}" -f $_.Exception.Message)
+    $lineNo = $_.InvocationInfo.ScriptLineNumber
+    Check $false ("unexpected test error at line {0}: {1}" -f $lineNo, $_.Exception.Message)
 }
 finally {
     if ($null -ne $proc) {

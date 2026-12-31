@@ -153,7 +153,11 @@ jobs:
           $line = (Get-Content -Raw -LiteralPath $sha).Trim()
           $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($line -ne "$actual  $leaf") { throw "sha256 file '$line' does not match $actual  $leaf" }
-          Write-Host "PASS: $leaf SHA-256 $actual"
+          $expand = Join-Path (Get-Location) 'build\win-pkg-check'
+          if (Test-Path -LiteralPath $expand) { Remove-Item -LiteralPath $expand -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $expand
+          ./ci/windows-ui/check_pe.ps1 -Path (Join-Path $expand 'whyfy.exe') -RequireBundledRuntime -BundleDir $expand
+          Write-Host "PASS: $leaf SHA-256 $actual and extracted exe is self-contained with its bundled runtime DLLs"
       - name: Upload Windows download artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -371,9 +375,18 @@ jobs:
           New-Item -ItemType Directory -Force -Path $root | Out-Null
           $env:WF_SIM_ROOT = $root
           $status = 0
+          $simPsi = [System.Diagnostics.ProcessStartInfo]::new()
+          $simPsi.FileName = (Join-Path (Get-Location) 'build\win-app-sim.exe')
+          $simPsi.UseShellExecute = $false
+          $simPsi.WorkingDirectory = (Get-Location).Path
+          $simPsi.Environment['WF_SIM_ROOT'] = $root
           try {
-            & .\build\win-app-sim.exe
-            $status = $LASTEXITCODE
+            $simProc = [System.Diagnostics.Process]::Start($simPsi)
+            if (-not $simProc.WaitForExit(60000)) {
+              try { $simProc.Kill($true) } catch {}
+              throw 'simulated app-loop binary did not exit within 60 seconds'
+            }
+            $status = $simProc.ExitCode
           } catch {
             Write-Host "Failed to run simulated app-loop binary: $($_.Exception.Message)"
             $status = 1

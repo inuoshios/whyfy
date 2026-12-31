@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Path,
-    [string]$ExpectedVersion = ''
+    [string]$ExpectedVersion = '',
+    [switch]$RequireBundledRuntime,
+    [string]$BundleDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,15 +38,11 @@ Write-Host "PASS: PE32+ Windows GUI subsystem (no console window on double-click
 $vi = (Get-Item -LiteralPath $full).VersionInfo
 if ($vi.ProductName -ne "Whyfy") { Fail "ProductName is '$($vi.ProductName)', expected 'Whyfy'" }
 if ($vi.FileDescription -ne "Whyfy Wi-Fi switcher") { Fail "FileDescription is '$($vi.FileDescription)'" }
-$parts = $ExpectedVersion.Split('.')
-if ($vi.FileMajorPart -ne [int]$parts[0] -or $vi.FileMinorPart -ne [int]$parts[1] -or
-    $vi.FilePrivatePart -ne [int]$parts[2]) {
-    Fail "FileVersion is '$($vi.FileVersion)', expected $ExpectedVersion (from VERSION)"
+$fv = "$($vi.FileVersion)".Trim()
+if (-not ($fv -eq $ExpectedVersion -or $fv.StartsWith("$ExpectedVersion."))) {
+    Fail "FileVersion is '$fv', expected $ExpectedVersion (from VERSION)"
 }
-if (-not $vi.FileVersion.StartsWith("$ExpectedVersion.") -and $vi.FileVersion -ne $ExpectedVersion) {
-    Fail "FileVersion is '$($vi.FileVersion)', expected $ExpectedVersion (from VERSION)"
-}
-$pv = $vi.ProductVersion
+$pv = "$($vi.ProductVersion)".Trim()
 if (-not ($pv -eq $ExpectedVersion -or $pv.StartsWith("$ExpectedVersion."))) {
     Fail "ProductVersion is '$pv', expected $ExpectedVersion (from VERSION)"
 }
@@ -165,7 +163,25 @@ foreach ($dll in $imports) {
         $forbidden += $dll
     }
 }
+Write-Host "Imports: $($imports -join ', ')"
 if ($forbidden.Count -gt 0) {
-    Fail "exe imports VC++ runtime DLL(s) not present on clean Windows 10/11: $($forbidden -join ', ')"
+    if (-not $RequireBundledRuntime) {
+        Write-Host "NOTE: exe imports VC++ runtime DLL(s) $($forbidden -join ', '); the Windows download must bundle them next to whyfy.exe"
+    } else {
+        $missing = @()
+        foreach ($dll in $forbidden) {
+            $ok = $false
+            if ($BundleDir) {
+                $candidate = Join-Path $BundleDir $dll
+                if (Test-Path -LiteralPath $candidate) { $ok = $true }
+            }
+            if (-not $ok) { $missing += $dll }
+        }
+        if ($missing.Count -gt 0) {
+            Fail "exe imports VC++ runtime DLL(s) not present on clean Windows 10/11 and not bundled next to whyfy.exe: $($missing -join ', ')"
+        }
+        Write-Host "PASS: VC++ runtime DLL(s) are bundled next to whyfy.exe: $($forbidden -join ', ')"
+    }
+} else {
+    Write-Host "PASS: imports are Windows system DLLs only"
 }
-Write-Host "PASS: imports are Windows system DLLs only: $($imports -join ', ')"
