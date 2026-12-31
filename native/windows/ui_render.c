@@ -419,15 +419,17 @@ static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int
     /* Give the layout box vertical slack so DirectWrite's clip does not cut
      * descenders that the macOS point-sized rects did not anticipate for
      * Segoe UI's slightly taller line box. */
+    /* One DIP of horizontal slack keeps normal glyph side bearings (e.g. a
+     * leading j or f) from touching the clip edge; the centre stays the same. */
     IDWriteTextLayout *layout = NULL;
     if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
-                                                     rect.w, rect.h + 4.0f, &layout))) {
+                                                     rect.w + 2.0f, rect.h + 4.0f, &layout))) {
 #ifdef WF_UI_TEST
         debug_check_overhang(layout, "text", rect);
 #endif
         ID2D1SolidColorBrush *b = make_brush(rt, color);
         if (b) {
-            rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x, rect.y},
+            rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x - 1.0f, rect.y},
                                        layout, (ID2D1Brush *)b,
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP |
                                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
