@@ -74,7 +74,10 @@
 #define WF_SCAN_DEADLINE_MS 12000ULL
 #define WF_JOIN_SCAN_WAIT_MS 9000ULL
 #define WF_JOIN_TIMEOUT_MS 12000ULL
-#define WF_ROLLBACK_TIMEOUT_MS 6000ULL
+/* A rollback activation can stay ACTIVATING while the radio rescans and
+ * associates; wait for it to connect, fail or be replaced, but never leave a
+ * second activation request queued by starting another rollback. */
+#define WF_ROLLBACK_TIMEOUT_MS 15000ULL
 #define WF_LINUX_JOIN_ERR_INTERNAL (-100)
 
 /* NetworkManager enums from nm-dbus-interface.h */
@@ -3246,6 +3249,10 @@ static void wf_rollback_previous(sd_bus *bus, const char *dev_path,
         if (still_rollback) {
             if (ar == 0 && dr == 0 && astate == WF_NM_ACTIVE_STATE_ACTIVATED &&
                 dstate == WF_NM_DEVICE_STATE_ACTIVATED) {
+                wf_device_active_free(&cur);
+                break;
+            }
+            if (dr == 0 && dstate == WF_NM_DEVICE_STATE_FAILED) {
                 wf_device_active_free(&cur);
                 break;
             }
