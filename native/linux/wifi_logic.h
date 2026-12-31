@@ -1,0 +1,283 @@
+/* Pure helpers shared by the Linux NetworkManager backend and its C tests.
+ *
+ * Signal conversion
+ * -----------------
+ * NetworkManager's D-Bus AccessPoint.Strength is a 0..100 quality value, not
+ * dBm. NetworkManager derives it from a link-quality scale that saturates for
+ * strong signals (around -40 dBm). Whyfy's switching rules need negative dBm
+ * values and the contract forbids mixing scales inside one scan, so every
+ * Strength value (scan records and the connected network's live reading) is
+ * converted with the same documented linear mapping:
+ *
+ *     strength 0   -> -100 dBm
+ *     strength 50  ->  -70 dBm
+ *     strength 100 ->  -40 dBm
+ *
+ * In formula form: dBm = -100 + round(strength * 3 / 5). The result is always
+ * in [-100, -40], so it is never the contract's "unknown" value 0.
+ */
+#ifndef WHYFY_LINUX_WIFI_LOGIC_H
+#define WHYFY_LINUX_WIFI_LOGIC_H
+
+#include "../whyfy.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* NetworkManager AP Flags / WpaFlags / RsnFlags bits (nm-dbus-interface.h).
+ * Kept here so parsing and mapping can be unit-tested without NetworkManager
+ * headers or D-Bus. */
+#define WF_NM_AP_FLAG_PRIVACY 0x00000001u
+#define WF_NM_AP_FLAG_WPS 0x00000002u
+#define WF_NM_AP_FLAG_WPS_PBC 0x00000004u
+#define WF_NM_AP_FLAG_WPS_PIN 0x00000008u
+
+#define WF_NM_AP_SEC_PAIR_WEP40 0x00000001u
+#define WF_NM_AP_SEC_PAIR_WEP104 0x00000002u
+#define WF_NM_AP_SEC_PAIR_TKIP 0x00000004u
+#define WF_NM_AP_SEC_PAIR_CCMP 0x00000008u
+#define WF_NM_AP_SEC_GROUP_WEP40 0x00000010u
+#define WF_NM_AP_SEC_GROUP_WEP104 0x00000020u
+#define WF_NM_AP_SEC_GROUP_TKIP 0x00000040u
+#define WF_NM_AP_SEC_GROUP_CCMP 0x00000080u
+#define WF_NM_AP_SEC_KEY_MGMT_PSK 0x00000100u
+#define WF_NM_AP_SEC_KEY_MGMT_802_1X 0x00000200u
+#define WF_NM_AP_SEC_KEY_MGMT_SAE 0x00000400u
+#define WF_NM_AP_SEC_KEY_MGMT_OWE 0x00000800u
+#define WF_NM_AP_SEC_KEY_MGMT_OWE_TM 0x00001000u
+#define WF_NM_AP_SEC_KEY_MGMT_EAP_SUITE_B_192 0x00002000u
+
+#define WF_NM_AP_SEC_WEP_MASK \
+    (WF_NM_AP_SEC_PAIR_WEP40 | WF_NM_AP_SEC_PAIR_WEP104 | WF_NM_AP_SEC_GROUP_WEP40 | \
+     WF_NM_AP_SEC_GROUP_WEP104)
+#define WF_NM_AP_SEC_CIPHER_MASK \
+    (WF_NM_AP_SEC_PAIR_TKIP | WF_NM_AP_SEC_PAIR_CCMP | WF_NM_AP_SEC_GROUP_TKIP | \
+     WF_NM_AP_SEC_GROUP_CCMP)
+#define WF_NM_AP_SEC_KNOWN_KM \
+    (WF_NM_AP_SEC_KEY_MGMT_PSK | WF_NM_AP_SEC_KEY_MGMT_802_1X | WF_NM_AP_SEC_KEY_MGMT_SAE | \
+     WF_NM_AP_SEC_KEY_MGMT_OWE | WF_NM_AP_SEC_KEY_MGMT_OWE_TM | \
+     WF_NM_AP_SEC_KEY_MGMT_EAP_SUITE_B_192)
+#define WF_NM_AP_SEC_ALL_KNOWN \
+    (WF_NM_AP_SEC_CIPHER_MASK | WF_NM_AP_SEC_WEP_MASK | WF_NM_AP_SEC_KNOWN_KM)
+
+static inline int32_t wf_nm_strength_to_dbm(uint8_t strength) {
+    uint32_t s = (uint32_t)strength;
+    if (s > 100u) {
+        s = 100u;
+    }
+    return -100 + (int32_t)((3u * s + 2u) / 5u);
+}
+
+static inline int32_t wf_nm_security(uint32_t flags, uint32_t wpa_flags, uint32_t rsn_flags) {
+    if ((rsn_flags & WF_NM_AP_SEC_KEY_MGMT_EAP_SUITE_B_192) != 0u) {
+        return WF_SECURITY_WPA3_ENTERPRISE;
+    }
+    if ((rsn_flags & WF_NM_AP_SEC_KEY_MGMT_SAE) != 0u) {
+        return WF_SECURITY_WPA3;
+    }
+    if ((rsn_flags & (WF_NM_AP_SEC_KEY_MGMT_OWE | WF_NM_AP_SEC_KEY_MGMT_OWE_TM)) != 0u) {
+        return WF_SECURITY_OWE;
+    }
+    if ((rsn_flags & WF_NM_AP_SEC_KEY_MGMT_802_1X) != 0u) {
+        return WF_SECURITY_WPA2_ENTERPRISE;
+    }
+    if ((wpa_flags & WF_NM_AP_SEC_KEY_MGMT_802_1X) != 0u) {
+        return WF_SECURITY_WPA_ENTERPRISE;
+    }
+    if ((rsn_flags & WF_NM_AP_SEC_KEY_MGMT_PSK) != 0u ||
+        (rsn_flags & WF_NM_AP_SEC_CIPHER_MASK) != 0u) {
+        return WF_SECURITY_WPA2;
+    }
+    if ((wpa_flags & WF_NM_AP_SEC_KEY_MGMT_PSK) != 0u ||
+        (wpa_flags & WF_NM_AP_SEC_CIPHER_MASK) != 0u) {
+        return WF_SECURITY_WPA;
+    }
+    if (((flags & WF_NM_AP_FLAG_PRIVACY) != 0u) ||
+        ((wpa_flags & WF_NM_AP_SEC_WEP_MASK) != 0u) ||
+        ((rsn_flags & WF_NM_AP_SEC_WEP_MASK) != 0u)) {
+        if ((wpa_flags & ~WF_NM_AP_SEC_WEP_MASK) != 0u ||
+            (rsn_flags & ~WF_NM_AP_SEC_WEP_MASK) != 0u) {
+            return WF_SECURITY_UNKNOWN;
+        }
+        return WF_SECURITY_WEP;
+    }
+    if (wpa_flags != 0u || rsn_flags != 0u) {
+        return WF_SECURITY_UNKNOWN;
+    }
+    return WF_SECURITY_OPEN;
+}
+
+/* NetworkManager does not expose a PHY mode property on AccessPoint. This maps
+ * the reported Frequency and MaxBitrate (kbit/s) to the closest contract PHY
+ * with the same heuristic on every record; 0 (unknown) is returned when the
+ * band/rate cannot identify one. 6 GHz is 802.11ax only. */
+static inline int32_t wf_nm_phy_mode(uint32_t frequency_mhz, uint32_t max_bitrate_kbps) {
+    if (frequency_mhz >= 5925u && frequency_mhz <= 7125u) {
+        return WF_PHY_11AX;
+    }
+    if (frequency_mhz >= 2400u && frequency_mhz <= 2500u) {
+        if (max_bitrate_kbps == 0u) {
+            return WF_PHY_UNKNOWN;
+        }
+        if (max_bitrate_kbps <= 11000u) {
+            return WF_PHY_11B;
+        }
+        if (max_bitrate_kbps <= 54000u) {
+            return WF_PHY_11G;
+        }
+        return WF_PHY_11N;
+    }
+    if (frequency_mhz >= 4900u && frequency_mhz <= 5895u) {
+        if (max_bitrate_kbps == 0u) {
+            return WF_PHY_UNKNOWN;
+        }
+        if (max_bitrate_kbps <= 54000u) {
+            return WF_PHY_11A;
+        }
+        if (max_bitrate_kbps <= 600000u) {
+            return WF_PHY_11N;
+        }
+        return WF_PHY_11AC;
+    }
+    return WF_PHY_UNKNOWN;
+}
+
+/* Strict UTF-8 validation for untrusted SSID bytes. Embedded NUL is rejected
+ * because these names cross C string boundaries (logs, D-Bus text fields,
+ * desktop markup). Overlong encodings, surrogates and > U+10FFFF are rejected. */
+static inline int wf_utf8_valid(const uint8_t *s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        uint8_t c = s[i];
+        if (c == 0u) {
+            return 0;
+        }
+        if (c < 0x80u) {
+            i += 1;
+        } else if (c >= 0xC2u && c <= 0xDFu) {
+            if (i + 1 >= len) {
+                return 0;
+            }
+            if ((s[i + 1] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 2;
+        } else if (c == 0xE0u) {
+            if (i + 2 >= len) {
+                return 0;
+            }
+            if (s[i + 1] < 0xA0u || s[i + 1] > 0xBFu || (s[i + 2] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 3;
+        } else if (c >= 0xE1u && c <= 0xECu) {
+            if (i + 2 >= len) {
+                return 0;
+            }
+            if ((s[i + 1] & 0xC0u) != 0x80u || (s[i + 2] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 3;
+        } else if (c == 0xEDu) {
+            if (i + 2 >= len) {
+                return 0;
+            }
+            if (s[i + 1] < 0x80u || s[i + 1] > 0x9Fu || (s[i + 2] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 3;
+        } else if (c >= 0xEEu && c <= 0xEFu) {
+            if (i + 2 >= len) {
+                return 0;
+            }
+            if ((s[i + 1] & 0xC0u) != 0x80u || (s[i + 2] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 3;
+        } else if (c == 0xF0u) {
+            if (i + 3 >= len) {
+                return 0;
+            }
+            if (s[i + 1] < 0x90u || s[i + 1] > 0xBFu || (s[i + 2] & 0xC0u) != 0x80u ||
+                (s[i + 3] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 4;
+        } else if (c >= 0xF1u && c <= 0xF3u) {
+            if (i + 3 >= len) {
+                return 0;
+            }
+            if ((s[i + 1] & 0xC0u) != 0x80u || (s[i + 2] & 0xC0u) != 0x80u ||
+                (s[i + 3] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 4;
+        } else if (c == 0xF4u) {
+            if (i + 3 >= len) {
+                return 0;
+            }
+            if (s[i + 1] < 0x80u || s[i + 1] > 0x8Fu || (s[i + 2] & 0xC0u) != 0x80u ||
+                (s[i + 3] & 0xC0u) != 0x80u) {
+                return 0;
+            }
+            i += 4;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static inline int wf_is_redacted(const uint8_t *s, size_t len) {
+    static const char redacted[] = "<redacted>";
+    return len == sizeof(redacted) - 1u && memcmp(s, redacted, sizeof(redacted) - 1u) == 0;
+}
+
+/* A usable SSID for scan/current/preferred records: non-empty, strict UTF-8,
+ * not the redaction sentinel, and strictly shorter than WF_SSID_CAP. */
+static inline int wf_ssid_is_usable(const uint8_t *s, size_t len) {
+    if (s == NULL || len == 0 || len >= (size_t)WF_SSID_CAP) {
+        return 0;
+    }
+    if (wf_is_redacted(s, len)) {
+        return 0;
+    }
+    return wf_utf8_valid(s, len);
+}
+
+/* BSSIDs are colon-separated hex octets ("aa:bb:cc:dd:ee:ff"). Untrusted text
+ * that does not match is treated as unavailable (empty). */
+static inline int wf_bssid_text_valid(const char *s, size_t len) {
+    if (s == NULL || len != 17u) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (i == 2u || i == 5u || i == 8u || i == 11u || i == 14u) {
+            if (s[i] != ':') {
+                return 0;
+            }
+        } else {
+            char c = s[i];
+            int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                      (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static inline int wf_error_is_permission(const char *name) {
+    if (name == NULL) {
+        return 0;
+    }
+    return strstr(name, "PermissionDenied") != NULL ||
+           strstr(name, "AccessDenied") != NULL ||
+           strstr(name, "NotAuthorized") != NULL ||
+           strstr(name, "NotPrivileged") != NULL ||
+           strstr(name, "AuthFailed") != NULL;
+}
+
+#endif /* WHYFY_LINUX_WIFI_LOGIC_H */

@@ -58,6 +58,29 @@ jobs:
         shell: bash
         run: ${{ matrix.probe_run }}
 
+  linux-wifi-unit:
+    name: Linux Wi-Fi C tests (ASan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install C test tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc libasan8
+      - name: Build and run parsing, conversion and mapping tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+            -o build/test_wifi_logic native/linux/tests/test_wifi_logic.c
+          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+            ./build/test_wifi_logic
+
   macos-app:
     name: macOS app check, lint and release build
     runs-on: macos-15
