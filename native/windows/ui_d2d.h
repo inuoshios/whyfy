@@ -97,6 +97,11 @@ typedef enum {
 } D2D1_FIGURE_END;
 
 typedef enum {
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE = 0,
+    D2D1_ANTIALIAS_MODE_ALIASED = 1
+} D2D1_ANTIALIAS_MODE;
+
+typedef enum {
     D2D1_TEXT_ANTIALIAS_MODE_DEFAULT = 0,
     D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE = 1,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2,
@@ -463,8 +468,9 @@ typedef struct ID2D1RenderTargetVtbl {
     void *Flush;                              /* 42 */
     void *SaveDrawingState;                   /* 43 */
     void *RestoreDrawingState;                /* 44 */
-    void *PushAxisAlignedClip;                /* 45 */
-    void *PopAxisAlignedClip;                 /* 46 */
+    void (STDMETHODCALLTYPE *PushAxisAlignedClip)(ID2D1RenderTarget *, const D2D1_RECT_F *,
+                                                  D2D1_ANTIALIAS_MODE); /* 45 */
+    void (STDMETHODCALLTYPE *PopAxisAlignedClip)(ID2D1RenderTarget *); /* 46 */
     void (STDMETHODCALLTYPE *Clear)(ID2D1RenderTarget *, const D2D1_COLOR_F *); /* 47 */
     void (STDMETHODCALLTYPE *BeginDraw)(ID2D1RenderTarget *); /* 48 */
     HRESULT (STDMETHODCALLTYPE *EndDraw)(ID2D1RenderTarget *, UINT64 *, UINT64 *); /* 49 */

@@ -211,6 +211,12 @@ static const char JSON_LONG_NONLATIN[] =
     "\"permission_button\":\"\",\"notice\":\"A very long notice that should truncate with an ellipsis instead of overflowing the pill\""
     "}";
 
+/* Tall scripts: Thai, Devanagari, Tibetan and Arabic with stacked marks and
+ * diacritics in the hero, nearby chip and rows. Their ink must stay inside
+ * each line's box and never overlap the line below. */
+static const char JSON_TALL_SCRIPTS[] =
+    "{\"mode\":\"live\",\"menu_title\":\"\342\210\236 \342\210\22262\",\"chip\":\"Watching\",\"chip_tone\":\"accent\",\"ssid\":\"\340\270\243\340\271\211\340\270\262\340\270\231\340\270\201\340\270\262\340\271\201\340\270\237\340\271\203\340\270\201\340\270\245\340\271\211\340\270\232\340\271\211\340\270\262\340\270\231\",\"meta\":\"Cozy \302\267 WPA2 \302\267 802.11ax\",\"rssi\":\"\342\210\22262\",\"rssi_unit\":\"dBm\",\"mood\":\"good\",\"spark\":[-60,-61,-62,-63,-62,-61],\"auto_on\":true,\"auto_caption\":\"On \302\267 watching saved networks\",\"nearby_chip\":\"\340\244\266\340\245\215\340\244\260\340\245\200\340\244\260\340\244\276\340\244\256 \340\244\250\340\245\207\340\244\237\340\244\265\340\244\260\340\245\215\340\244\225 is stronger\",\"rows\":[{\"ssid\":\"\340\270\243\340\271\211\340\270\262\340\270\231\340\270\201\340\270\262\340\271\201\340\270\237\340\271\203\340\270\201\340\270\245\340\271\211\340\270\232\340\271\211\340\270\262\340\270\231\",\"sub\":\"Strongest saved network\",\"badge\":\"Connected\",\"rssi\":\"\342\210\22262\",\"rssi_unit\":\"dBm\",\"bars\":3,\"tone\":\"accent\",\"current\":true,\"best\":false},{\"ssid\":\"\340\244\266\340\245\215\340\244\260\340\245\200\340\244\260\340\244\276\340\244\256 \340\244\256\340\245\213\340\244\254\340\244\276\340\244\207\340\244\262 \340\244\250\340\245\207\340\244\237\340\244\265\340\244\260\340\245\215\340\244\225\",\"sub\":\"Saved network\",\"badge\":\"Best\",\"rssi\":\"\342\210\22255\",\"rssi_unit\":\"dBm\",\"bars\":4,\"tone\":\"accent\",\"current\":false,\"best\":true},{\"ssid\":\"\340\275\226\340\275\274\340\275\221\340\274\213\340\275\200\340\276\261\340\275\262\340\274\213\340\275\221\340\276\262\340\274\213\340\275\242\340\276\222\340\276\261\340\274\213\340\275\226\340\275\274\340\275\221\340\274\213\340\275\241\340\275\262\340\275\202\",\"sub\":\"Saved network\",\"badge\":\"\",\"rssi\":\"\342\210\22271\",\"rssi_unit\":\"dBm\",\"bars\":2,\"tone\":\"normal\",\"current\":false,\"best\":false},{\"ssid\":\"\330\264\331\216\330\250\331\216\331\203\331\216\330\251\331\217 \330\247\331\204\331\204\331\216\331\221\330\247\330\263\331\220\331\204\331\222\331\203\331\220\331\212\331\216\331\221\330\251\331\220 \330\247\331\204\331\222\330\271\331\216\330\261\331\216\330\250\331\220\331\212\331\216\331\221\330\251\",\"sub\":\"Saved network\",\"badge\":\"\",\"rssi\":\"\342\210\22276\",\"rssi_unit\":\"dBm\",\"bars\":1,\"tone\":\"weak\",\"current\":false,\"best\":false}],\"login_on\":false,\"permission_title\":\"\",\"permission_body\":\"\",\"permission_button\":\"\",\"notice\":\"\"}";
+
 typedef struct {
     const char *name;
     const char *json;
@@ -224,6 +230,7 @@ static const SnapshotState STATES[] = {
     {"permission_wait", JSON_PERMISSION_WAIT},
     {"permission_denied", JSON_PERMISSION_DENIED},
     {"long_nonlatin", JSON_LONG_NONLATIN},
+    {"tall_scripts", JSON_TALL_SCRIPTS},
 };
 
 /* ---- Helpers for controls, metrics, console probe -------------------- */

@@ -64,6 +64,36 @@ static void debug_check_overhang(IDWriteTextLayout *layout, const char *where, W
         }
     }
 }
+
+/* Check the real ink box of a single-line layout against the line's rect, so
+ * tall scripts (Thai, Devanagari, Tibetan, Arabic) cannot spill into the line
+ * below even when their fallback font has taller ascent/descent metrics. */
+static void debug_check_ink_in_rect(IDWriteTextLayout *layout, const char *where, WfRect rect,
+                                    float origin_y, float horizontal_tolerance) {
+    DWRITE_TEXT_METRICS metrics;
+    DWRITE_OVERHANG_METRICS ov;
+    memset(&metrics, 0, sizeof(metrics));
+    memset(&ov, 0, sizeof(ov));
+    if (FAILED(layout->lpVtbl->GetMetrics(layout, &metrics)) ||
+        FAILED(layout->lpVtbl->GetOverhangMetrics(layout, &ov))) {
+        g_clip_violations++;
+        if (g_clip_note[0] == 0) {
+            snprintf(g_clip_note, sizeof(g_clip_note), "%s text metrics failed", where);
+        }
+        return;
+    }
+    float ink_top = origin_y + metrics.top - ov.top;
+    float ink_bottom = origin_y + metrics.top + metrics.height + ov.bottom;
+    if (ov.left > horizontal_tolerance || ov.right > horizontal_tolerance ||
+        ink_top < rect.y - 0.75f || ink_bottom > rect.y + rect.h + 0.75f) {
+        g_clip_violations++;
+        if (g_clip_note[0] == 0) {
+            snprintf(g_clip_note, sizeof(g_clip_note),
+                     "%s box %.1fx%.1f ink y=%.2f..%.2f overhang l=%.2f r=%.2f",
+                     where, rect.w, rect.h, ink_top, ink_bottom, ov.left, ov.right);
+        }
+    }
+}
 #endif
 
 static D2D1_COLOR_F d2c(WfColor c) {
@@ -402,21 +432,17 @@ static float measure_wfstr(const WfStr *s, float size, int weight) {
     return w;
 }
 
-/* Draw single-line text with clipping/ellipsis in a design-unit rectangle. */
-static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int weight,
-                          WfColor color, WfRect rect, int center, int trim) {
-    if (!s || !s->data || s->len == 0 || rect_empty(rect) || color.a <= 0.0f) return;
-    size_t units = 0;
-    uint16_t *w = wf_utf8_to_utf16(s->data, s->len, &units);
-    if (!w) return;
+/* Build a no-wrap, ellipsis-trimmed single-line layout with generous height so
+ * the line's true ink bounds can be measured before drawing. */
+static IDWriteTextLayout *make_line_layout(const uint16_t *w, size_t units, float size,
+                                           int weight, int center, float width,
+                                           IDWriteTextFormat **fmt_out,
+                                           IDWriteInlineObject **sign_out) {
+    *fmt_out = NULL;
+    *sign_out = NULL;
     IDWriteTextFormat *fmt = make_text_format(size, weight, center, 0);
-    if (!fmt) {
-        free(w);
-        return;
-    }
-    (void)trim;
-    /* Single-line text is drawn without D2D clip (so glyph side bearings are
-     * never sliced) and trimming always limits the line to the layout width. */
+    if (!fmt) return NULL;
+    (void)weight;
     IDWriteInlineObject *sign = NULL;
     DWRITE_TRIMMING tr;
     tr.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
@@ -427,26 +453,92 @@ static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int
     } else {
         fmt->lpVtbl->SetTrimming(fmt, &tr, NULL);
     }
-    /* Give the layout box vertical slack so DirectWrite's clip does not cut
-     * descenders that the macOS point-sized rects did not anticipate for
-     * Segoe UI's slightly taller line box. */
     IDWriteTextLayout *layout = NULL;
-    if (SUCCEEDED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
-                                                     rect.w, rect.h + 4.0f, &layout))) {
+    if (FAILED(g_dwrite->lpVtbl->CreateTextLayout(g_dwrite, (const WCHAR *)w, (UINT32)units, fmt,
+                                                  width, 200.0f, &layout)) ||
+        layout == NULL) {
+        if (layout) layout->lpVtbl->Release(layout);
+        if (sign) sign->lpVtbl->Release(sign);
+        fmt->lpVtbl->Release(fmt);
+        return NULL;
+    }
+    *fmt_out = fmt;
+    *sign_out = sign;
+    return layout;
+}
+
+/* Draw single-line text with ellipsis trimming in a design-unit rectangle.
+ * DirectWrite reports a line's real ink bounds through metrics/overhang; tall
+ * scripts (Thai, Devanagari, Tibetan, Arabic) can be much taller than Segoe
+ * UI's Latin line box. Scale such lines down just enough to fit their box,
+ * center the ink vertically in it, and clip vertically at the box edge so ink
+ * never overlaps the line below. Horizontal clipping stays off so glyph side
+ * bearings are never sliced. */
+static void draw_text_box(ID2D1RenderTarget *rt, const WfStr *s, float size, int weight,
+                          WfColor color, WfRect rect, int center, int trim) {
+    if (!s || !s->data || s->len == 0 || rect_empty(rect) || color.a <= 0.0f) return;
+    size_t units = 0;
+    uint16_t *w = wf_utf8_to_utf16(s->data, s->len, &units);
+    if (!w) return;
+    (void)trim;
+    float use_size = size;
+    IDWriteTextFormat *fmt = NULL;
+    IDWriteInlineObject *sign = NULL;
+    IDWriteTextLayout *layout = NULL;
+    DWRITE_TEXT_METRICS metrics;
+    DWRITE_OVERHANG_METRICS ov;
+    memset(&metrics, 0, sizeof(metrics));
+    memset(&ov, 0, sizeof(ov));
+    float ink_top = 0.0f;
+    float ink_bottom = 0.0f;
+    float ink_h = 0.0f;
+    int have_metrics = 0;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        layout = make_line_layout(w, units, use_size, weight, center, rect.w, &fmt, &sign);
+        if (!layout) break;
+        if (FAILED(layout->lpVtbl->GetMetrics(layout, &metrics)) ||
+            FAILED(layout->lpVtbl->GetOverhangMetrics(layout, &ov))) {
+            have_metrics = 0;
+            break;
+        }
+        ink_top = metrics.top - ov.top;
+        ink_bottom = metrics.top + metrics.height + ov.bottom;
+        ink_h = ink_bottom - ink_top;
+        have_metrics = 1;
+        if (ink_h <= rect.h + 0.25f || attempt == 3) break;
+        float next = size * (rect.h / ink_h);
+        if (next < size * 0.5f) next = size * 0.5f;
+        if (next >= use_size - 0.05f) break;
+        layout->lpVtbl->Release(layout);
+        layout = NULL;
+        if (sign) sign->lpVtbl->Release(sign);
+        sign = NULL;
+        fmt->lpVtbl->Release(fmt);
+        fmt = NULL;
+        use_size = next;
+    }
+    if (layout) {
+        float draw_y = rect.y;
+        if (have_metrics && ink_h >= 0.0f) {
+            draw_y = rect.y + (rect.h - ink_h) * 0.5f - ink_top;
+        }
 #ifdef WF_UI_TEST
-        debug_check_overhang(layout, "text", rect, 1.5f);
+        debug_check_ink_in_rect(layout, "text", rect, draw_y, 1.5f);
 #endif
         ID2D1SolidColorBrush *b = make_brush(rt, color);
         if (b) {
-            rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x, rect.y},
+            D2D1_RECT_F clip = {0.0f, rect.y - 0.5f, 10000.0f, rect.y + rect.h + 0.5f};
+            rt->lpVtbl->PushAxisAlignedClip(rt, &clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt->lpVtbl->DrawTextLayout(rt, (D2D1_POINT_2F){rect.x, draw_y},
                                        layout, (ID2D1Brush *)b,
                                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            rt->lpVtbl->PopAxisAlignedClip(rt);
             b->lpVtbl->Release(b);
         }
         layout->lpVtbl->Release(layout);
     }
     if (sign) sign->lpVtbl->Release(sign);
-    fmt->lpVtbl->Release(fmt);
+    if (fmt) fmt->lpVtbl->Release(fmt);
     free(w);
 }
 
