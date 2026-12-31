@@ -332,7 +332,7 @@ static int wf_enumerate_wifi(sd_bus *bus, WFDeviceList *out) {
     sd_bus_error_free(&err);
     r = sd_bus_message_enter_container(reply, 'a', "o");
     int rc = r < 0 ? r : 0;
-    if (r >= 0) {
+    if (r > 0) {
         const char *path = NULL;
         for (;;) {
             int rr = sd_bus_message_read(reply, "o", &path);
@@ -819,7 +819,7 @@ static void wf_scan_worker(WFScanJob *job) {
         }
         any_query_ok = 1;
         r = sd_bus_message_enter_container(reply, 'a', "o");
-        if (r >= 0) {
+        if (r > 0) {
             const char *ap_path = NULL;
             for (;;) {
                 r = sd_bus_message_read(reply, "o", &ap_path);
@@ -1215,39 +1215,41 @@ static int wf_find_saved_for_ssid(sd_bus *bus, const uint8_t *ssid, size_t len,
         return r;
     }
     int rc = 0;
-    const char *path = NULL;
-    for (;;) {
-        int rr = sd_bus_message_read(reply, "o", &path);
-        if (rr < 0) {
-            rc = rr;
-            break;
+    if (r > 0) {
+        const char *path = NULL;
+        for (;;) {
+            int rr = sd_bus_message_read(reply, "o", &path);
+            if (rr < 0) {
+                rc = rr;
+                break;
+            }
+            if (rr == 0) {
+                break;
+            }
+            int is_wifi = 0;
+            uint8_t conn_ssid[WF_SSID_CAP];
+            size_t conn_ssid_len = 0;
+            char iface[WF_IFACE_CAP];
+            iface[0] = '\0';
+            int sr = wf_connection_settings(bus, path, &is_wifi, conn_ssid, sizeof(conn_ssid),
+                                            &conn_ssid_len, iface, sizeof(iface));
+            if (sr < 0) {
+                continue;
+            }
+            if (!is_wifi || conn_ssid_len != len || conn_ssid_len == 0) {
+                continue;
+            }
+            if (memcmp(conn_ssid, ssid, len) != 0) {
+                continue;
+            }
+            int ar = wf_saved_append(out, path, iface);
+            if (ar < 0) {
+                rc = ar;
+                break;
+            }
         }
-        if (rr == 0) {
-            break;
-        }
-        int is_wifi = 0;
-        uint8_t conn_ssid[WF_SSID_CAP];
-        size_t conn_ssid_len = 0;
-        char iface[WF_IFACE_CAP];
-        iface[0] = '\0';
-        int sr = wf_connection_settings(bus, path, &is_wifi, conn_ssid, sizeof(conn_ssid),
-                                        &conn_ssid_len, iface, sizeof(iface));
-        if (sr < 0) {
-            continue;
-        }
-        if (!is_wifi || conn_ssid_len != len || conn_ssid_len == 0) {
-            continue;
-        }
-        if (memcmp(conn_ssid, ssid, len) != 0) {
-            continue;
-        }
-        int ar = wf_saved_append(out, path, iface);
-        if (ar < 0) {
-            rc = ar;
-            break;
-        }
+        (void)sd_bus_message_exit_container(reply);
     }
-    (void)sd_bus_message_exit_container(reply);
     sd_bus_message_unref(reply);
     return rc;
 }
@@ -1316,37 +1318,39 @@ int32_t wf_preferred_refresh(void) {
         return -1;
     }
     int32_t rc = 0;
-    const char *path = NULL;
-    for (;;) {
-        int rr = sd_bus_message_read(reply, "o", &path);
-        if (rr < 0) {
-            rc = -1;
-            break;
+    if (r > 0) {
+        const char *path = NULL;
+        for (;;) {
+            int rr = sd_bus_message_read(reply, "o", &path);
+            if (rr < 0) {
+                rc = -1;
+                break;
+            }
+            if (rr == 0) {
+                break;
+            }
+            int is_wifi = 0;
+            uint8_t conn_ssid[WF_SSID_CAP];
+            size_t conn_ssid_len = 0;
+            int sr = wf_connection_settings(bus, path, &is_wifi, conn_ssid, sizeof(conn_ssid),
+                                            &conn_ssid_len, NULL, 0);
+            if (sr < 0) {
+                rc = -1;
+                break;
+            }
+            if (!is_wifi) {
+                continue;
+            }
+            if (!wf_ssid_is_usable(conn_ssid, conn_ssid_len)) {
+                continue;
+            }
+            if (wf_preferred_add(conn_ssid, conn_ssid_len) < 0) {
+                rc = -1;
+                break;
+            }
         }
-        if (rr == 0) {
-            break;
-        }
-        int is_wifi = 0;
-        uint8_t conn_ssid[WF_SSID_CAP];
-        size_t conn_ssid_len = 0;
-        int sr = wf_connection_settings(bus, path, &is_wifi, conn_ssid, sizeof(conn_ssid),
-                                        &conn_ssid_len, NULL, 0);
-        if (sr < 0) {
-            rc = -1;
-            break;
-        }
-        if (!is_wifi) {
-            continue;
-        }
-        if (!wf_ssid_is_usable(conn_ssid, conn_ssid_len)) {
-            continue;
-        }
-        if (wf_preferred_add(conn_ssid, conn_ssid_len) < 0) {
-            rc = -1;
-            break;
-        }
+        (void)sd_bus_message_exit_container(reply);
     }
-    (void)sd_bus_message_exit_container(reply);
     sd_bus_message_unref(reply);
     wf_bus_close(bus);
     if (rc < 0) {
@@ -1442,33 +1446,35 @@ static int wf_find_target_ap(sd_bus *bus, const WFDeviceList *devs,
             continue;
         }
         any_ok = 1;
-        const char *ap_path = NULL;
-        for (;;) {
-            r = sd_bus_message_read(reply, "o", &ap_path);
-            if (r <= 0) {
-                break;
+        if (r > 0) {
+            const char *ap_path = NULL;
+            for (;;) {
+                r = sd_bus_message_read(reply, "o", &ap_path);
+                if (r <= 0) {
+                    break;
+                }
+                uint8_t ap_ssid[WF_SSID_CAP];
+                size_t ap_len = 0;
+                if (wf_get_ay(bus, ap_path, WF_NM_IFACE_AP, "Ssid", ap_ssid,
+                              sizeof(ap_ssid), &ap_len) != 0) {
+                    continue;
+                }
+                if (ap_len != len || memcmp(ap_ssid, ssid, len) != 0) {
+                    continue;
+                }
+                int rssi = 0;
+                uint8_t strength = 0;
+                if (wf_get_uint8(bus, ap_path, WF_NM_IFACE_AP, "Strength", &strength) == 0) {
+                    rssi = wf_nm_strength_to_dbm(strength);
+                }
+                if (!found || rssi > best_s) {
+                    found = 1;
+                    best_s = rssi;
+                    best_i = (int)i;
+                }
             }
-            uint8_t ap_ssid[WF_SSID_CAP];
-            size_t ap_len = 0;
-            if (wf_get_ay(bus, ap_path, WF_NM_IFACE_AP, "Ssid", ap_ssid,
-                          sizeof(ap_ssid), &ap_len) != 0) {
-                continue;
-            }
-            if (ap_len != len || memcmp(ap_ssid, ssid, len) != 0) {
-                continue;
-            }
-            int rssi = 0;
-            uint8_t strength = 0;
-            if (wf_get_uint8(bus, ap_path, WF_NM_IFACE_AP, "Strength", &strength) == 0) {
-                rssi = wf_nm_strength_to_dbm(strength);
-            }
-            if (!found || rssi > best_s) {
-                found = 1;
-                best_s = rssi;
-                best_i = (int)i;
-            }
+            (void)sd_bus_message_exit_container(reply);
         }
-        (void)sd_bus_message_exit_container(reply);
         sd_bus_message_unref(reply);
     }
     if (found) {
@@ -1494,7 +1500,7 @@ static int wf_get_device_failure_reason(sd_bus *bus, const char *dev_path, uint3
         }
         return r < 0 ? r : -EIO;
     }
-    r = sd_bus_message_enter_container(reply, 'r', "(uu)");
+    r = sd_bus_message_enter_container(reply, 'r', "uu");
     uint32_t state = 0;
     uint32_t why = 0;
     if (r >= 0) {
