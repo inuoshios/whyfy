@@ -461,7 +461,7 @@ static void detect_current_cmd(const char *trigger, const char *expected,
     printf("detect.ready=1\ndetect.initial_rc=%d\ndetect.initial_ssid=%s\n",
            (int)rc, text);
     fflush(stdout);
-    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+    for (int i = 0; i < 3000 && !file_exists(trigger); i++) {
         sleep_ms(10);
     }
     int want_disconnected = strcmp(expected, "-") == 0;
@@ -503,7 +503,7 @@ static void detect_saved_cmd(const char *trigger, const char *expected,
     printf("detect.saved_ready=1\ndetect.saved_initial_count=%d\n",
            (int)wf_preferred_count());
     fflush(stdout);
-    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+    for (int i = 0; i < 3000 && !file_exists(trigger); i++) {
         sleep_ms(10);
     }
     uint64_t t0 = mono_us();
@@ -582,7 +582,7 @@ static void detect_power_cmd(const char *trigger, int32_t expected,
     int32_t pw = wf_wifi_power();
     printf("detect.power_ready=1\ndetect.power_start=%d\n", (int)pw);
     fflush(stdout);
-    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+    for (int i = 0; i < 3000 && !file_exists(trigger); i++) {
         sleep_ms(10);
     }
     uint64_t t0 = mono_us();
@@ -626,7 +626,7 @@ static void detect_bssid_cmd(const char *trigger, const char *expected,
     printf("detect.bssid_ready=1\ndetect.bssid_start_rc=%d\ndetect.bssid_start=%s\n",
            (int)rc, text);
     fflush(stdout);
-    for (int i = 0; i < 500 && !file_exists(trigger); i++) {
+    for (int i = 0; i < 3000 && !file_exists(trigger); i++) {
         sleep_ms(10);
     }
     uint64_t t0 = mono_us();
