@@ -422,8 +422,9 @@ for attempt in 1 2; do
     expect_present "$TAR_HOME/.local/share/icons/hicolor/256x256/apps/whyfy.png" "tarball installs PNG icon (run $attempt)"
     expect_present "$TAR_HOME/.local/share/whyfy/config.example.json" "tarball installs config example (run $attempt)"
     expect_present "$TAR_HOME/.local/share/man/man1/whyfy.1" "tarball installs man page (run $attempt)"
-    grep -qF "Exec=$TAR_HOME/.local/bin/whyfy" "$TAR_HOME/.local/share/applications/whyfy.desktop" || \
-        fail "installed tarball desktop entry does not point at ~/.local/bin/whyfy"
+    grep -qxF "Exec=\"$TAR_HOME/.local/bin/whyfy\"" \
+        "$TAR_HOME/.local/share/applications/whyfy.desktop" || \
+        fail "installed tarball desktop entry has no exact quoted Exec line for ~/.local/bin/whyfy"
     cmp -s "$TAR_HOME/.config/whyfy/config.json" "$WORK/tar-config.before" || \
         fail "tarball install $attempt changed user config"
 done
