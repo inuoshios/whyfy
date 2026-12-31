@@ -4,6 +4,7 @@
  * Linux popover looks and behaves like the macOS one.
  */
 #include "ui_internal.h"
+#include "ui_test.h"
 
 #include <math.h>
 #include <pango/pangocairo.h>
@@ -965,7 +966,10 @@ static void draw_live(cairo_t *cr, int dark, const WfUiModel *m, const WfLayout 
               1.2, FALSE);
     const char *chip = m->nearby_chip != NULL ? m->nearby_chip : "";
     if (chip[0] != '\0') {
-        double cw = wf_measure_text(chip, 10.0, PANGO_WEIGHT_SEMIBOLD, 0.0, FALSE) + 16.0;
+        double text_w = wf_measure_text(chip, 10.0, PANGO_WEIGHT_SEMIBOLD, 0.0, FALSE);
+        /* 16px pill padding plus 2px so Pango's ellipsizer does not cut text
+         * that fits (macOS measures with ceil too). */
+        double cw = text_w + 18.0;
         if (cw > 190.0) cw = 190.0;
         WfRect chip_rect;
         chip_rect.x = section.x + section.w - cw;
@@ -1240,3 +1244,18 @@ cairo_surface_t *wf_draw_status_icon(int pixel_size, gboolean dark) {
     cairo_destroy(cr);
     return surf;
 }
+
+#ifdef WF_UI_DEBUG_HOOKS
+int wf_ui_test_text_fits(const char *text, double px, int weight, double kern,
+                         double width) {
+    ensure_draw_init();
+    if (text == NULL) {
+        return 0;
+    }
+    PangoLayout *layout = make_layout(g_measure_ctx, text, px, weight, kern, FALSE,
+                                      width, PANGO_ALIGN_CENTER, FALSE, TRUE, NULL);
+    gboolean fits = !pango_layout_is_ellipsized(layout);
+    g_object_unref(layout);
+    return fits ? 1 : 0;
+}
+#endif

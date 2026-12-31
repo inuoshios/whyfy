@@ -1228,6 +1228,12 @@ static void test_limits(void) {
     CHECK(gtk_widget_get_allocated_height(window) == 710,
           "8-row window height stays bounded at 710 (got %d)",
           gtk_widget_get_allocated_height(window));
+    {
+        const char *chip = "Auto switch is off";
+        double m = wf_measure_text(chip, 10.0, PANGO_WEIGHT_SEMIBOLD, 0.0, FALSE);
+        CHECK(wf_ui_test_text_fits(chip, 10.0, PANGO_WEIGHT_SEMIBOLD, 0.0, m + 2.0) == 1,
+              "nearby chip 'Auto switch is off' fits with piggybacked 2px slack");
+    }
     CHECK(g_failures == 0, "limits suite has no failures");
 }
 
