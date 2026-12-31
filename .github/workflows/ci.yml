@@ -156,6 +156,13 @@ jobs:
           $expand = Join-Path (Get-Location) 'build\win-pkg-check'
           if (Test-Path -LiteralPath $expand) { Remove-Item -LiteralPath $expand -Recurse -Force }
           Expand-Archive -LiteralPath $zip -DestinationPath $expand
+          if (-not (Test-Path -LiteralPath (Join-Path $expand 'THIRD-PARTY-NOTICES.txt'))) {
+            throw 'packaged zip is missing THIRD-PARTY-NOTICES.txt'
+          }
+          $notices = Get-Content -Raw -LiteralPath (Join-Path $expand 'THIRD-PARTY-NOTICES.txt')
+          if ($notices -notmatch 'Microsoft Visual C\+\+ Runtime' -or $notices -notmatch 'Visual Studio redistributable terms') {
+            throw 'THIRD-PARTY-NOTICES.txt is missing required Microsoft runtime notice text'
+          }
           ./ci/windows-ui/check_pe.ps1 -Path (Join-Path $expand 'whyfy.exe') -RequireBundledRuntime -BundleDir $expand
           Write-Host "PASS: $leaf SHA-256 $actual and extracted exe is self-contained with its bundled runtime DLLs"
       - name: Upload Windows download artifact

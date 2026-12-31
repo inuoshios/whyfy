@@ -1,0 +1,38 @@
+Third-party notices for Whyfy @VERSION@ (Windows x64)
+=====================================================
+
+Microsoft Visual C++ Runtime (VCRUNTIME140.dll)
+-----------------------------------------------
+The file VCRUNTIME140.dll included in this package is the Microsoft Visual C++
+Runtime library (Visual C++ V14 / VC145, x64). It is Microsoft Corporation's
+software and belongs to Microsoft, not to Whyfy. Whyfy redistributes it
+unmodified, copied from the Visual Studio 2026 x64 VC Redist folder
+(VC\Redist\MSVC\<version>\x64\Microsoft.VC145.CRT\VCRUNTIME140.dll).
+
+It is provided under Microsoft's Visual Studio redistributable terms. The
+official Visual Studio 2026 license terms are at:
+  https://aka.ms/VisualStudioLicenses
+and the official Visual Studio 2026 redistribution list ("Distributable List")
+is at:
+  https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution
+
+That redistribution page states:
+
+  "If you have a validly licensed copy of such software, you may copy and
+  distribute with your program the unmodified form of the files listed below,
+  subject to the License Terms for the software."
+
+and, under "Visual C++ Runtime Files":
+
+  "Subject to the License Terms for the software, you may copy and distribute
+  with your program any of the files within the following folder and its
+  subfolders except as noted below. You may not modify these files."
+  - [VisualStudioFolder]\VC\redist
+
+The page also notes that contents of the debug_nonredist folders may not be
+distributed, and files or components marked pre-release or preview are not
+licensed for redistribution.
+
+This file is a notice only, not a license. Microsoft's Visual Studio license
+terms govern the runtime file and are available at the links above. Microsoft
+and Visual C++ are trademarks of Microsoft Corporation.

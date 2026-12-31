@@ -146,6 +146,9 @@ try {
     $readme = Get-Content -Raw -LiteralPath (Join-Path $repo 'packaging/windows/readme.txt')
     $readme = $readme.Replace('@VERSION@', $version)
     [System.IO.File]::WriteAllText((Join-Path $stage 'readme.txt'), $readme, [System.Text.UTF8Encoding]::new($false))
+    $notices = Get-Content -Raw -LiteralPath (Join-Path $repo 'packaging/windows/THIRD-PARTY-NOTICES.txt')
+    $notices = $notices.Replace('@VERSION@', $version)
+    [System.IO.File]::WriteAllText((Join-Path $stage 'THIRD-PARTY-NOTICES.txt'), $notices, [System.Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath (Join-Path $repo 'install/config.example.json') -Destination (Join-Path $stage 'config.example.json')
 
     $zipName = "whyfy-$version-windows-x64.zip"
@@ -157,7 +160,10 @@ try {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $names = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
-        $expected = @('config.example.json', 'readme.txt', 'whyfy.exe') + @($runtimeDlls)
+        $expected = @('THIRD-PARTY-NOTICES.txt', 'config.example.json', 'readme.txt', 'whyfy.exe') + @($runtimeDlls)
+        if (-not ($names -contains 'THIRD-PARTY-NOTICES.txt')) {
+            throw 'zip is missing THIRD-PARTY-NOTICES.txt for the bundled Microsoft runtime'
+        }
         $expected = @($expected | Sort-Object)
         if (($names -join ',') -ne ($expected -join ',')) {
             throw "zip entries are '$($names -join ', ')', expected '$($expected -join ', ')'"
