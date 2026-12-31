@@ -850,6 +850,26 @@ static void test_mouse_controls(void) {
     check(wf_ui_is_open() == 0, "Escape closes the popover");
 }
 
+static void test_context_click(void) {
+    HWND hwnd = wf_ui_debug_hwnd();
+    run_update(JSON_LIVE_GOOD);
+    wf_ui_debug_open();
+    check(wf_ui_is_open() == 1, "context-click test opens popover");
+    wf_ui_debug_tray_click(WM_CONTEXTMENU);
+    check(wf_ui_is_open() == 0, "right-click closes an open popover");
+    wf_ui_debug_open();
+    SendMessageW(hwnd, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0);
+    check(wf_ui_is_open() == 0, "focus loss closes popover before right-click");
+    wf_ui_debug_tray_click(WM_CONTEXTMENU);
+    check(wf_ui_is_open() == 0,
+          "right-click right after focus loss does not close and reopen the popover");
+    Sleep(450);
+    wf_ui_debug_tray_click(WM_CONTEXTMENU);
+    check(wf_ui_is_open() == 1, "right-click opens the popover after the guard window");
+    wf_ui_debug_tray_click(WM_CONTEXTMENU);
+    check(wf_ui_is_open() == 0, "right-click toggles the popover closed");
+}
+
 static void test_keyboard(void) {
     HWND hwnd = wf_ui_debug_hwnd();
     run_update(JSON_LIVE_GOOD);
@@ -1160,6 +1180,7 @@ int wf_test_run(void) {
     test_numeric_bounds();
     test_window_lifecycle();
     test_mouse_controls();
+    test_context_click();
     test_keyboard();
     test_accessibility();
     test_performance_and_handles();

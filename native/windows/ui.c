@@ -1589,10 +1589,8 @@ static LRESULT CALLBACK wf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 is_select = 1;
             else if (ev == WM_CONTEXTMENU)
                 is_context = 1;
-            if (is_select) {
+            if (is_select || is_context) {
                 wf_tray_select();
-            } else if (is_context) {
-                if (!g_visible) wf_show_popover();
             }
             g_pump_wake = 1;
             return 0;
