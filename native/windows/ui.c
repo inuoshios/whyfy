@@ -17,13 +17,14 @@ void wf_ui_pump(double seconds) {
         return;
     }
     double ms = seconds * 1000.0;
+    if (ms < 1.0) {
+        ms = 1.0;
+    }
     if (ms > 2147483647.0) {
         ms = 2147483647.0;
     }
     DWORD wait_ms = (DWORD)ms;
-    if (wait_ms > 0) {
-        Sleep(wait_ms);
-    }
+    Sleep(wait_ms);
 }
 
 void wf_ui_update(const uint8_t *json, uint64_t len) {
