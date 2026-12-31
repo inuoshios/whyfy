@@ -218,8 +218,14 @@ if ($null -ne $runKey) {
 $env:ASAN_OPTIONS = 'halt_on_error=1:detect_leaks=0'
 $testStarted = $false
 try {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $testExe
+    $psi.WorkingDirectory = $repo
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
     try {
-        $proc = Start-Process -FilePath $testExe -NoNewWindow -PassThru -Wait
+        $proc = [System.Diagnostics.Process]::Start($psi)
     } catch {
         throw "Failed to start Windows native tests ($testExe): $($_.Exception.Message)"
     }
@@ -227,6 +233,17 @@ try {
         throw "Failed to start Windows native tests ($testExe): no process was created"
     }
     $testStarted = $true
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    $outText = $outTask.GetAwaiter().GetResult()
+    $errText = $errTask.GetAwaiter().GetResult()
+    if ($outText) {
+        Write-Host -NoNewline $outText
+    }
+    if ($errText) {
+        Write-Host -NoNewline $errText
+    }
     $testRc = $proc.ExitCode
     if ($null -eq $testRc) {
         throw 'Windows native tests did not report an exit code'
