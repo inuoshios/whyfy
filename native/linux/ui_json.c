@@ -97,8 +97,6 @@ typedef struct {
 } Parser;
 
 #define WF_JSON_MAX_DEPTH 64
-#define WF_JSON_MAX_ROWS 256
-#define WF_JSON_MAX_SPARK 4096
 
 static void skip_ws(Parser *ps) {
     while (ps->p < ps->end) {
@@ -180,6 +178,10 @@ static gboolean parse_string(Parser *ps, char **out) {
     ps->p++;
     GString *s = g_string_new(NULL);
     while (ps->p < ps->end) {
+        if (s->len > WF_UI_MAX_STRING_BYTES) {
+            g_string_free(s, TRUE);
+            return FALSE;
+        }
         unsigned char c = (unsigned char)*ps->p;
         if (c == '"') {
             ps->p++;
@@ -520,7 +522,7 @@ static gboolean parse_spark(Parser *ps, GArray *spark) {
             gboolean is_int = FALSE;
             int64_t iv = 0;
             if (!parse_number(ps, &is_int, &iv)) return FALSE;
-            if (is_int && spark->len < WF_JSON_MAX_SPARK) {
+            if (is_int && spark->len < WF_UI_MAX_SPARK) {
                 g_array_append_val(spark, iv);
             }
         } else {
@@ -566,7 +568,7 @@ static gboolean parse_row(Parser *ps, GPtrArray *rows) {
     ps->p++;
     skip_ws(ps);
     WfUiRow *r = NULL;
-    gboolean keep = rows->len < WF_JSON_MAX_ROWS;
+    gboolean keep = rows->len < WF_UI_MAX_ROWS;
     if (keep) {
         r = row_new();
     }
@@ -658,6 +660,9 @@ static gboolean parse_rows(Parser *ps, GPtrArray *rows) {
 
 gboolean wf_model_parse(const uint8_t *json, size_t len, WfUiModel *out) {
     if (json == NULL || len == 0 || out == NULL) {
+        return FALSE;
+    }
+    if (len > WF_UI_MAX_JSON_BYTES) {
         return FALSE;
     }
     if (!g_utf8_validate((const char *)json, (gssize)len, NULL)) {

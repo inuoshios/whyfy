@@ -20,6 +20,13 @@ typedef struct WfUiRow {
     gboolean best;
 } WfUiRow;
 
+/* Untrusted JSON bounds: keeps a hostile update from allocating unbounded
+ * text or growing the popover beyond the screen. */
+#define WF_UI_MAX_JSON_BYTES 65536u
+#define WF_UI_MAX_STRING_BYTES 1024u
+#define WF_UI_MAX_ROWS 8u
+#define WF_UI_MAX_SPARK 512u
+
 typedef struct WfUiModel {
     char *mode;
     char *menu_title;

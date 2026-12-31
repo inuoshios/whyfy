@@ -1149,6 +1149,88 @@ static uint32_t rnd_next(uint32_t *state) {
     return x;
 }
 
+static void test_limits(void) {
+    FakeWatcher fw;
+    CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for size-limit test");
+    wf_app_init();
+    wf_ui_init();
+    update_fixture("live.json");
+    CHECK(wait_tray_state(2, 3000), "tray registered for size-limit test");
+    tray_activate(&fw, 1000, 12);
+    pump_for_ms(80);
+    CHECK(wf_ui_is_open() == 1, "popover open for size-limit test");
+    update_json("{\"mode\":\"live\",\"menu_title\":\"∞ Base\",\"ssid\":\"Base\",\"rows\":[{\"ssid\":\"Base\",\"rssi\":\"−50\",\"rssi_unit\":\"dBm\",\"tone\":\"normal\"}]}");
+    pump_for_ms(50);
+    char *title = item_title(&fw);
+    CHECK(title != NULL && strcmp(title, "∞ Base") == 0, "base title set");
+    g_free(title);
+    GtkWidget *window = wf_ui_test_window();
+    int base_h = gtk_widget_get_allocated_height(window);
+
+    GString *big = g_string_new("{\"mode\":\"live\",\"menu_title\":\"∞ Huge\",\"pad\":\"");
+    for (int i = 0; i < 70000; i++) g_string_append_c(big, 'a');
+    g_string_append(big, "\"}");
+    CHECK(big->len > 65536, "oversized JSON fixture is %zu bytes", big->len);
+    wf_ui_update((const uint8_t *)big->str, (uint64_t)big->len);
+    g_string_free(big, TRUE);
+    pump_for_ms(40);
+    title = item_title(&fw);
+    CHECK(title != NULL && strcmp(title, "∞ Base") == 0,
+          "oversized JSON (>64 KiB) is ignored: '%s'", title != NULL ? title : "(null)");
+    g_free(title);
+
+    GString *long_str = g_string_new("{\"mode\":\"live\",\"menu_title\":\"∞ Long\",\"ssid\":\"");
+    for (int i = 0; i < 1100; i++) g_string_append_c(long_str, 'x');
+    g_string_append(long_str, "\"}");
+    wf_ui_update((const uint8_t *)long_str->str, (uint64_t)long_str->len);
+    g_string_free(long_str, TRUE);
+    pump_for_ms(40);
+    title = item_title(&fw);
+    CHECK(title != NULL && strcmp(title, "∞ Base") == 0,
+          "string over 1024 bytes is ignored: '%s'", title != NULL ? title : "(null)");
+    g_free(title);
+
+    GString *long_body = g_string_new("{\"mode\":\"permission\",\"menu_title\":\"∞ Perm\",\"permission_title\":\"T\",\"permission_body\":\"");
+    for (int i = 0; i < 1100; i++) g_string_append_c(long_body, 'w');
+    g_string_append(long_body, "\"}");
+    wf_ui_update((const uint8_t *)long_body->str, (uint64_t)long_body->len);
+    g_string_free(long_body, TRUE);
+    pump_for_ms(40);
+    title = item_title(&fw);
+    CHECK(title != NULL && strcmp(title, "∞ Base") == 0,
+          "oversized permission body cannot grow the window: '%s'",
+          title != NULL ? title : "(null)");
+    g_free(title);
+    CHECK(gtk_widget_get_allocated_height(window) == base_h,
+          "window height unchanged after rejected large text (%d)", base_h);
+
+    GString *rows = g_string_new("{\"mode\":\"live\",\"menu_title\":\"∞ Rows\",\"auto_caption\":\"c\",\"rows\":[");
+    for (int i = 0; i < 100; i++) {
+        if (i > 0) g_string_append_c(rows, ',');
+        g_string_append_printf(rows, "{\"ssid\":\"R%d\",\"rssi\":\"−50\",\"rssi_unit\":\"dBm\",\"tone\":\"normal\"}", i);
+    }
+    g_string_append(rows, "],\"spark\":[");
+    for (int i = 0; i < 1000; i++) {
+        if (i > 0) g_string_append_c(rows, ',');
+        g_string_append_printf(rows, "%d", -50 - (i % 20));
+    }
+    g_string_append(rows, "]}");
+    wf_ui_update((const uint8_t *)rows->str, (uint64_t)rows->len);
+    g_string_free(rows, TRUE);
+    pump_for_ms(80);
+    title = item_title(&fw);
+    CHECK(title != NULL && strcmp(title, "∞ Rows") == 0, "bounded rows model applies");
+    g_free(title);
+    CHECK(wf_ui_test_model_rows() == 8, "rows are capped at 8 (got %d)",
+          wf_ui_test_model_rows());
+    CHECK(wf_ui_test_model_spark() == 512, "spark samples capped at 512 (got %d)",
+          wf_ui_test_model_spark());
+    CHECK(gtk_widget_get_allocated_height(window) == 710,
+          "8-row window height stays bounded at 710 (got %d)",
+          gtk_widget_get_allocated_height(window));
+    CHECK(g_failures == 0, "limits suite has no failures");
+}
+
 static void test_fuzz(void) {
     FakeWatcher fw;
     CHECK(fake_watcher_start(&fw, TRUE), "fake watcher for fuzz test");
@@ -1272,6 +1354,8 @@ int main(int argc, char **argv) {
         test_no_bus();
     } else if (strcmp(mode, "idle") == 0) {
         test_idle();
+    } else if (strcmp(mode, "limits") == 0) {
+        test_limits();
     } else if (strcmp(mode, "fuzz") == 0) {
         test_fuzz();
     } else if (strcmp(mode, "second-instance") == 0) {

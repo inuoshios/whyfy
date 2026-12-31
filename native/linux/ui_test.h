@@ -14,6 +14,8 @@ void *wf_ui_test_control(int ctrl);
 int wf_ui_test_has_model(void);
 int wf_ui_test_tray_state(void);
 int wf_ui_test_no_tray_mode(void);
+int wf_ui_test_model_rows(void);
+int wf_ui_test_model_spark(void);
 #endif
 
 #endif

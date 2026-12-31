@@ -1177,4 +1177,18 @@ int wf_ui_test_no_tray_mode(void) {
     return (g_ui != NULL && g_ui->no_tray_mode) ? 1 : 0;
 }
 
+int wf_ui_test_model_rows(void) {
+    if (g_ui == NULL || !g_ui->has_model || g_ui->model.rows == NULL) {
+        return 0;
+    }
+    return (int)g_ui->model.rows->len;
+}
+
+int wf_ui_test_model_spark(void) {
+    if (g_ui == NULL || !g_ui->has_model || g_ui->model.spark == NULL) {
+        return 0;
+    }
+    return (int)g_ui->model.spark->len;
+}
+
 #endif
