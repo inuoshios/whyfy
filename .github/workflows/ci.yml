@@ -235,6 +235,89 @@ jobs:
             Write-Host "PASS: deliberately adding VCRUNTIME140.dll to the zip failed the check: $msg"
           }
           if (-not $caught) { throw 'zip check did not reject a DLL in the zip' }
+      - name: Start packaged exe from extracted zip with installed redistributable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $expand = Join-Path $root 'build\win-pkg-check'
+          $exe = Join-Path $expand 'whyfy.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "missing extracted $exe" }
+          $packagedDlls = @(Get-ChildItem -LiteralPath $expand -Recurse -File -Filter '*.dll')
+          if ($packagedDlls.Count -gt 0) {
+            throw "extracted zip unexpectedly contains DLL(s): $((@($packagedDlls | ForEach-Object { $_.Name })) -join ', ')"
+          }
+          $systemRuntime = Join-Path $env:SystemRoot 'System32\vcruntime140.dll'
+          if (-not (Test-Path -LiteralPath $systemRuntime)) {
+            throw "this runner has no installed $systemRuntime; cannot test startup with the installed redistributable"
+          }
+          $runtimeVersion = (Get-Item -LiteralPath $systemRuntime).VersionInfo.FileVersion
+          Write-Host "Installed Microsoft Visual C++ runtime: $systemRuntime (version $runtimeVersion)"
+          $version = (Get-Content -Raw VERSION).Trim()
+          $vpsi = [System.Diagnostics.ProcessStartInfo]::new()
+          $vpsi.FileName = $exe
+          $vpsi.Arguments = '--version'
+          $vpsi.UseShellExecute = $false
+          $vpsi.RedirectStandardOutput = $true
+          $vpsi.RedirectStandardError = $true
+          $vpsi.CreateNoWindow = $true
+          $vpsi.WorkingDirectory = $expand
+          $vproc = [System.Diagnostics.Process]::Start($vpsi)
+          $vout = $vproc.StandardOutput.ReadToEnd()
+          $verr = $vproc.StandardError.ReadToEnd()
+          if (-not $vproc.WaitForExit(10000)) {
+            try { $vproc.Kill($true) } catch {}
+            throw 'packaged whyfy.exe --version timed out'
+          }
+          $vcode = $vproc.ExitCode
+          $vproc.Dispose()
+          if ($vcode -ne 0 -or $vout.Trim() -ne "whyfy $version (Blood)") {
+            throw "packaged whyfy.exe --version failed: exit=$vcode out='$($vout.Trim())' err='$($verr.Trim())'"
+          }
+          Write-Host "PASS: packaged whyfy.exe --version ran from the extracted zip with no local DLL: $($vout.Trim())"
+          $runRoot = Join-Path $root 'build\win-pkg-run'
+          if (Test-Path -LiteralPath $runRoot) { Remove-Item -LiteralPath $runRoot -Recurse -Force }
+          $appdata = Join-Path $runRoot 'appdata'
+          $localappdata = Join-Path $runRoot 'localappdata'
+          New-Item -ItemType Directory -Force -Path $appdata | Out-Null
+          New-Item -ItemType Directory -Force -Path $localappdata | Out-Null
+          $statusPath = Join-Path $localappdata 'Whyfy\status.txt'
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = $exe
+          $psi.UseShellExecute = $false
+          $psi.WorkingDirectory = $expand
+          $psi.CreateNoWindow = $true
+          $psi.Environment['APPDATA'] = $appdata
+          $psi.Environment['LOCALAPPDATA'] = $localappdata
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            $started = $false
+            while ([DateTime]::UtcNow -lt $deadline) {
+              if ($proc.HasExited) { throw "packaged whyfy.exe exited before starting (exit $($proc.ExitCode))" }
+              if (Test-Path -LiteralPath $statusPath) { $started = $true; break }
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $started) { throw 'packaged whyfy.exe did not start and write status.txt within 15 seconds' }
+            $proc.Refresh()
+            $runtimeModules = @($proc.Modules | Where-Object { $_.ModuleName -ieq 'vcruntime140.dll' })
+            if ($runtimeModules.Count -ne 1) {
+              throw "expected running packaged whyfy.exe to load one vcruntime140.dll, found $($runtimeModules.Count)"
+            }
+            $loadedPath = $runtimeModules[0].FileName
+            $expectedDir = Join-Path $env:SystemRoot 'System32'
+            if ((Split-Path -Parent $loadedPath) -ine $expectedDir) {
+              throw "packaged whyfy.exe loaded vcruntime140.dll from '$loadedPath', expected the installed copy in '$expectedDir'"
+            }
+            Write-Host "PASS: packaged whyfy.exe started from the extracted zip and loaded installed $loadedPath"
+            Write-Host "NOTE: this CI machine has the Visual C++ Redistributable installed. CI did not test a machine without it: a machine without the redistributable was not shown here to start whyfy.exe; Windows shows 'VCRUNTIME140.dll was not found' and whyfy.exe does not start."
+          } finally {
+            if (-not $proc.HasExited) {
+              try { $proc.Kill($true); [void]$proc.WaitForExit(5000) } catch {}
+            }
+            $proc.Dispose()
+          }
       - name: Upload Windows download artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
