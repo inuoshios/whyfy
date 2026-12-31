@@ -1553,6 +1553,14 @@ static void test_menu(void) {
     pump_for_ms(40);
     CHECK(wf_ui_take_clicks() == 0u, "disabled Scan now emits no click");
 
+    /* No adapter/service: the app also drops manual scan requests. */
+    update_json("{\"mode\":\"live\",\"chip\":\"Wi-Fi unavailable\",\"ssid\":\"Wi-Fi unavailable\"}");
+    pump_for_ms(80);
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 0,
+          "Scan now is disabled when Wi-Fi is unavailable");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 1,
+          "Auto switch stays toggleable when Wi-Fi is unavailable");
+
     /* Permission mode: both actions are hidden from the popover (and ignored
      * by the app until allowed), so neither may look active in the tray menu. */
     update_fixture("permission.json");

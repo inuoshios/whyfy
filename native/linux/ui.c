@@ -678,10 +678,12 @@ static gboolean model_scan_enabled(const WfUiModel *m) {
     }
     const char *chip = m->chip != NULL ? m->chip : "";
     const char *ssid = m->ssid != NULL ? m->ssid : "";
-    if (strcmp(chip, "Wi-Fi off") == 0 || strcmp(chip, "Starting") == 0) {
+    if (strcmp(chip, "Wi-Fi off") == 0 || strcmp(chip, "Wi-Fi unavailable") == 0 ||
+        strcmp(chip, "Starting") == 0) {
         return FALSE;
     }
-    if (strcmp(ssid, "Wi-Fi is off") == 0 || strcmp(ssid, "Starting…") == 0) {
+    if (strcmp(ssid, "Wi-Fi is off") == 0 || strcmp(ssid, "Wi-Fi unavailable") == 0 ||
+        strcmp(ssid, "Starting…") == 0) {
         return FALSE;
     }
     return TRUE;
