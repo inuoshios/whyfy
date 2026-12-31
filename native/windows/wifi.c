@@ -1002,6 +1002,13 @@ static void clear_selected_iface(void) {
     ReleaseSRWLockExclusive(&g_iface_lock);
 }
 
+static void remember_selected_iface(const GUID *guid) {
+    AcquireSRWLockExclusive(&g_iface_lock);
+    g_iface_selected = *guid;
+    g_iface_selected_valid = 1;
+    ReleaseSRWLockExclusive(&g_iface_lock);
+}
+
 /*
  * Select from an enumerated interface list.
  * Returns 0 ok (chosen is usable), -1 no interface, -2 every radio is off
@@ -2218,13 +2225,14 @@ static DWORD WINAPI join_worker(LPVOID param) {
     memset(&chosen, 0, sizeof(chosen));
     int radio = -1;
     int sel = select_from_list(ops, handle, list, &chosen, &radio);
-    ops->free_memory(list);
     if (sel == -1) {
+        ops->free_memory(list);
         final_code = WF_JOIN_ERR_NO_INTERFACE;
         final_detail = 0;
         goto done;
     }
     if (sel == -2) {
+        ops->free_memory(list);
         final_code = WF_JOIN_ERR_POWER_OFF;
         final_detail = 0;
         goto done;
@@ -2233,17 +2241,20 @@ static DWORD WINAPI join_worker(LPVOID param) {
     if (chosen.state == wlan_interface_state_connected) {
         int q = query_connected_target(ops, handle, &chosen.guid, job->ssid, job->ssid_len);
         if (q == 1) {
+            ops->free_memory(list);
             final_code = WF_JOIN_OK;
             final_detail = 0;
             goto done;
         }
         if (q == -1) {
+            ops->free_memory(list);
             location_mark_denied();
             final_code = WF_JOIN_ERR_REJECTED;
             final_detail = (int32_t)ERROR_ACCESS_DENIED;
             goto done;
         }
         if (q == -2) {
+            ops->free_memory(list);
             final_code = WF_JOIN_ERR_NO_INTERFACE;
             final_detail = 0;
             goto done;
@@ -2252,7 +2263,37 @@ static DWORD WINAPI join_worker(LPVOID param) {
 
     FindProfile fp;
     memset(&fp, 0, sizeof(fp));
-    if (!find_profile_for_ssid(ops, handle, &chosen.guid, job->ssid, job->ssid_len, &fp)) {
+    int have_profile =
+        find_profile_for_ssid(ops, handle, &chosen.guid, job->ssid, job->ssid_len, &fp);
+    if (!have_profile) {
+        /* Search the chosen adapter first, then other usable adapters, and
+         * join on the adapter that owns the profile. */
+        for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+            const WLAN_INTERFACE_INFO *ii = &list->InterfaceInfo[i];
+            if (IsEqualGUID(&ii->InterfaceGuid, &chosen.guid)) {
+                continue;
+            }
+            if (ii->isState == wlan_interface_state_not_ready) {
+                continue;
+            }
+            int alt_radio = query_radio_state(ops, handle, &ii->InterfaceGuid);
+            if (alt_radio == 0) {
+                continue;
+            }
+            FindProfile alt;
+            memset(&alt, 0, sizeof(alt));
+            if (find_profile_for_ssid(ops, handle, &ii->InterfaceGuid, job->ssid,
+                                      job->ssid_len, &alt)) {
+                copy_iface_info(&chosen, ii);
+                fp = alt;
+                have_profile = 1;
+                remember_selected_iface(&chosen.guid);
+                break;
+            }
+        }
+    }
+    ops->free_memory(list);
+    if (!have_profile) {
         final_code = WF_JOIN_ERR_NOT_CONNECTED;
         final_detail = (int32_t)ERROR_NOT_FOUND;
         goto done;

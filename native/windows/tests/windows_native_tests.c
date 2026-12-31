@@ -721,6 +721,14 @@ static DWORD WINAPI fake_get_profile(HANDLE handle, const GUID *guid, LPCWSTR na
     return ERROR_NOT_FOUND;
 }
 
+static void fake_mark_iface_connected(const GUID *guid) {
+    for (int i = 0; i < fake.iface_count; ++i) {
+        if (IsEqualGUID(&fake.ifaces[i].guid, guid)) {
+            fake.ifaces[i].state = wlan_interface_state_connected;
+        }
+    }
+}
+
 static DWORD WINAPI fake_connect(HANDLE handle, const GUID *guid,
                                  const PWLAN_CONNECTION_PARAMETERS params, PVOID reserved) {
     (void)handle;
@@ -858,6 +866,9 @@ static DWORD WINAPI fake_connect(HANDLE handle, const GUID *guid,
         case FAKE_CONNECT_TIMEOUT:
         default:
             break;
+    }
+    if (fake.conn_connected) {
+        fake_mark_iface_connected(guid);
     }
     return ERROR_SUCCESS;
 }
@@ -1976,6 +1987,45 @@ static void test_join_profile_matching_success(void) {
     wf_join_release(h);
 }
 
+static void test_join_falls_back_to_profile_owner(void) {
+    const uint8_t target[] = "FallbackNet";
+    uint64_t h;
+    wchar_t xml[FAKE_XML_CHARS];
+    uint8_t iface[WF_IFACE_CAP];
+    uint8_t ssid[WF_SSID_CAP], bssid[WF_BSSID_CAP];
+    uint64_t sl = 0, bl = 0;
+    int32_t rssi = 0, phy = 0, sec = 0;
+
+    reset_all();
+    wf_wifi_test_set_timeouts(500, 1500, 10, 1000);
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"First Adapter");
+    fake_add_iface(1, wlan_interface_state_disconnected, 1, L"Second Adapter");
+    fake_add_bss(target, sizeof(target) - 1, -50, dot11_phy_type_ht, 0);
+    make_profile_xml_hex(xml, FAKE_XML_CHARS, target, sizeof(target) - 1, 0);
+    fake_add_profile(1, L"Second Only Profile", xml, ERROR_SUCCESS);
+    fake.scan_mode = FAKE_SCAN_COMPLETE;
+    fake.connect_mode = FAKE_CONNECT_OK;
+
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 13);
+    CHECK(memcmp(iface, "First Adapter", 13) == 0);
+
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    CHECK_I(fake.connect_calls, 1);
+    CHECK(IsEqualGUID(&fake.last_connect_guid, &fake.ifaces[1].guid));
+
+    fake.last_current_guid = guid_for(99);
+    CHECK_I(wf_wifi_current(ssid, sizeof(ssid), &sl, bssid, sizeof(bssid), &bl, &rssi, &phy,
+                            &sec, 1),
+            1);
+    CHECK(sl == sizeof(target) - 1 && memcmp(ssid, target, sizeof(target) - 1) == 0);
+    CHECK(IsEqualGUID(&fake.last_current_guid, &fake.ifaces[1].guid));
+    CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 14);
+    CHECK(memcmp(iface, "Second Adapter", 14) == 0);
+    wf_join_release(h);
+}
+
 static void test_join_failures_and_limits(void) {
     const uint8_t target[] = "TargetNet";
 
@@ -2372,6 +2422,7 @@ static void test_adapter_selection_unified_and_sticky(void) {
     wf_join_release(h);
 
     /* A newly connected adapter beats the sticky choice. */
+    fake.ifaces[1].state = wlan_interface_state_disconnected;
     fake.ifaces[0].state = wlan_interface_state_connected;
     CHECK_I(wf_wifi_iface(iface, sizeof(iface)), 9);
     CHECK(memcmp(iface, "Adapter B", 9) == 0);
@@ -2765,6 +2816,7 @@ int main(int argc, char **argv) {
     RUN_FAKE_TEST(test_preferred_networks_and_profiles);
     RUN_FAKE_TEST(test_profiles_multiple_ssids_and_name_length);
     RUN_FAKE_TEST(test_join_profile_matching_success);
+    RUN_FAKE_TEST(test_join_falls_back_to_profile_owner);
     RUN_FAKE_TEST(test_join_failures_and_limits);
     RUN_FAKE_TEST(test_join_notifications_radio_and_link);
     RUN_FAKE_TEST(test_duplicates_and_stress);
