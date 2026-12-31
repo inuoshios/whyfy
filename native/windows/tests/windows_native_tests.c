@@ -1508,6 +1508,38 @@ static void test_join_profile_matching_success(void) {
     CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
     CHECK(fake.query_calls >= 3);
     wf_join_release(h);
+
+    /* Join does not block the caller while its scan runs. */
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake.scan_delay_ms = 250;
+    ULONGLONG started = GetTickCount64();
+    h = wf_join_start(target, sizeof(target) - 1);
+    ULONGLONG elapsed = GetTickCount64() - started;
+    CHECK(h != 0);
+    CHECK(elapsed < 150);
+    CHECK_I(wf_join_poll(h), WF_JOIN_PENDING);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    wf_join_release(h);
+
+    /* Duplicate SSIDs in the scan still produce one successful join. */
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake_add_bss(target, sizeof(target) - 1, -60, dot11_phy_type_ht, 0);
+    fake_add_bss(target, sizeof(target) - 1, -45, dot11_phy_type_vht, 0);
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_OK);
+    CHECK_I(fake.connect_calls, 1);
+    wf_join_release(h);
+
+    /* A hidden entry (empty SSID) is skipped, so the target is not present. */
+    prepare_join_ok(target, sizeof(target) - 1, 0);
+    fake.bss_count = 0;
+    fake_add_bss(NULL, 0, -40, dot11_phy_type_ht, 0);
+    h = wf_join_start(target, sizeof(target) - 1);
+    CHECK(h != 0);
+    CHECK_I(wait_join(h, 3000), WF_JOIN_ERR_NOT_IN_SCAN);
+    CHECK_I(fake.connect_calls, 0);
+    wf_join_release(h);
 }
 
 static void test_join_failures_and_limits(void) {
