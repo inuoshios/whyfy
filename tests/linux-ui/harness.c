@@ -1541,6 +1541,26 @@ static void test_menu(void) {
     CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 1,
           "Auto switch is enabled in live mode");
 
+    /* Starting: app.blood ignores clicks until startup finishes. */
+    update_json("{\"mode\":\"live\",\"chip\":\"Starting\",\"ssid\":\"Starting…\",\"menu_title\":\"∞ ?\",\"auto_on\":true}");
+    pump_for_ms(80);
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 0,
+          "Scan now is disabled while starting");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 0,
+          "Auto switch is disabled while starting");
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_AUTO, "toggle-state") == 0,
+          "Auto switch is unchecked while starting");
+    CHECK(wf_ui_take_clicks() == 0u, "clicks empty before starting menu click");
+    CHECK(menu_event(&fw, WF_SNI_MENU_AUTO, "clicked"), "starting Auto switch event accepted");
+    pump_for_ms(40);
+    CHECK(wf_ui_take_clicks() == 0u, "starting Auto switch emits no click");
+    update_fixture("live.json");
+    pump_for_ms(80);
+    CHECK(menu_prop_int(&fw, WF_SNI_MENU_SCAN, "enabled") == 1 &&
+              menu_prop_int(&fw, WF_SNI_MENU_AUTO, "enabled") == 1 &&
+              menu_prop_int(&fw, WF_SNI_MENU_AUTO, "toggle-state") == 1,
+          "both menu actions return to normal after starting");
+
     /* Wi-Fi off: the app skips manual scans, so Scan now is disabled. */
     update_fixture("live-offline.json");
     pump_for_ms(80);
