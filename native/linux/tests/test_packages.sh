@@ -263,6 +263,12 @@ cmp -s "$DEB_HOME/.config/whyfy/config.json" "$WORK/deb-config.before" || \
     fail ".deb upgrade changed user config"
 say "-- .deb apt upgrade $older_version -> $installed_new preserved user config"
 
+say "== .deb: Depends includes GDK and NetworkManager =="
+deb_depends="$(dpkg-deb -f "$DEB" Depends)"
+printf '%s\n' "$deb_depends" | grep -qF 'libgdk-3-0' || fail "Depends missing GDK library: $deb_depends"
+printf '%s\n' "$deb_depends" | grep -qF 'network-manager' || fail "Depends missing network-manager: $deb_depends"
+say "-- Depends: $deb_depends"
+
 say "== .deb: installed files, desktop-file-validate, lintian =="
 expect_present /usr/bin/whyfy ".deb installs /usr/bin/whyfy"
 expect_present /usr/share/applications/whyfy.desktop ".deb installs desktop entry"
