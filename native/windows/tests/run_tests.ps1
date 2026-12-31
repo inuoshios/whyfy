@@ -88,6 +88,45 @@ if (-not $clang) {
 $env:PATH = (Split-Path $clang) + ';' + $env:PATH
 Write-Host "Using clang: $clang"
 
+# Put Clang's matching ASan runtime DLL next to the test executable so the
+# Windows loader cannot pick up a stale copy from PATH.
+$resourceDir = ''
+$oldErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$resLines = & $clang -print-resource-dir 2>$null
+$resRc = $LASTEXITCODE
+$ErrorActionPreference = $oldErrorAction
+if ($resRc -eq 0 -and $null -ne $resLines) {
+    $resourceDir = (@($resLines) | Select-Object -First 1).ToString().Trim()
+}
+$runtimeDirs = @()
+if ($resourceDir) {
+    $runtimeDirs += (Join-Path $resourceDir 'lib\windows')
+}
+$runtimeDirs += (Split-Path $clang -Parent)
+$copiedAsan = $false
+foreach ($dir in $runtimeDirs) {
+    if (-not (Test-Path $dir)) {
+        continue
+    }
+    $dll = Join-Path $dir 'clang_rt.asan_dynamic-x86_64.dll'
+    if (Test-Path $dll) {
+        Copy-Item -Force $dll (Join-Path $outDir 'clang_rt.asan_dynamic-x86_64.dll')
+        Write-Host "Copied ASan runtime: $dll"
+        $copiedAsan = $true
+        break
+    }
+}
+if (-not $copiedAsan) {
+    Write-Host "ASan runtime DLL not found (resource dir: '$resourceDir')"
+    $runtimeWin = if ($resourceDir) { Join-Path $resourceDir 'lib\windows' } else { '' }
+    if ($runtimeWin -and (Test-Path $runtimeWin)) {
+        Get-ChildItem -Path $runtimeWin -Filter 'clang_rt.asan*' -ErrorAction SilentlyContinue |
+            Select-Object -First 10 |
+            ForEach-Object { Write-Host "  runtime file: $($_.Name)" }
+    }
+}
+
 $common = @(
     '--target=x86_64-pc-windows-msvc',
     '-std=c11',
