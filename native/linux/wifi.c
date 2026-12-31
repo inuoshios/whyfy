@@ -235,6 +235,14 @@ static int wf_get_ay(sd_bus *bus, const char *path, const char *iface,
     return 0;
 }
 
+static int wf_connection_settings(sd_bus *bus, const char *conn_path, int *is_wifi,
+                                  uint8_t *ssid, size_t ssid_cap, size_t *ssid_len,
+                                  char *iface, size_t iface_cap);
+static int wf_connection_ssid_from_active(sd_bus *bus, const char *active_path,
+                                          uint8_t *ssid, size_t cap, size_t *len);
+static int wf_active_connection_ssid(sd_bus *bus, const char *dev_path,
+                                     uint8_t *ssid, size_t cap, size_t *len);
+
 static int wf_read_power(sd_bus *bus, int *enabled, int *hardware) {
     int en = 0;
     int r = wf_get_bool(bus, WF_NM_PATH, WF_NM_IFACE, "WirelessEnabled", &en);
@@ -508,25 +516,41 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
     rc = 0;
     ap_path = wf_get_path_dup(bus, devs.items[idx].path, WF_NM_IFACE_WIRELESS,
                               "ActiveAccessPoint");
-    if (ap_path == NULL || strcmp(ap_path, "/") == 0) {
-        goto done;
+    if (ap_path != NULL && strcmp(ap_path, "/") == 0) {
+        free(ap_path);
+        ap_path = NULL;
     }
     uint8_t name[WF_SSID_CAP];
     size_t name_len = 0;
-    int sr = wf_get_ay(bus, ap_path, WF_NM_IFACE_AP, "Ssid", name, sizeof(name), &name_len);
-    if (sr < 0) {
-        goto done;
+    int got_name = 0;
+    if (ap_path != NULL) {
+        int sr = wf_get_ay(bus, ap_path, WF_NM_IFACE_AP, "Ssid", name, sizeof(name), &name_len);
+        if (sr == 1) {
+            /* Longer than the contract's SSID buffer: cannot encode. */
+            rc = -2;
+            goto done;
+        }
+        if (sr == 0 && name_len > 0 && !wf_is_redacted(name, name_len)) {
+            if (!wf_utf8_valid(name, name_len)) {
+                rc = -2;
+                goto done;
+            }
+            got_name = 1;
+        }
     }
-    if (sr == 1) {
-        /* Longer than the contract's SSID buffer: cannot encode. */
-        rc = -2;
-        goto done;
+    if (!got_name) {
+        /* During an active NetworkManager scan the AP object can be
+         * momentarily unavailable; the activated connection's saved SSID is
+         * still the real current network. */
+        size_t fallback_len = 0;
+        if (wf_active_connection_ssid(bus, devs.items[idx].path,
+                                      name, sizeof(name), &fallback_len) == 0) {
+            name_len = fallback_len;
+            got_name = 1;
+        }
     }
-    if (name_len == 0 || wf_is_redacted(name, name_len)) {
-        goto done;
-    }
-    if (!wf_utf8_valid(name, name_len)) {
-        rc = -2;
+    if (!got_name) {
+        rc = 0;
         goto done;
     }
     if ((uint64_t)name_len > ssid_cap) {
@@ -540,12 +564,14 @@ int32_t wf_wifi_current(uint8_t *ssid, uint64_t ssid_cap, uint64_t *ssid_len,
     memcpy(ssid, name, name_len);
     *ssid_len = (uint64_t)name_len;
 
-    uint8_t strength = 0;
-    if (wf_get_uint8(bus, ap_path, WF_NM_IFACE_AP, "Strength", &strength) == 0) {
-        *rssi = wf_nm_strength_to_dbm(strength);
+    if (ap_path != NULL) {
+        uint8_t strength = 0;
+        if (wf_get_uint8(bus, ap_path, WF_NM_IFACE_AP, "Strength", &strength) == 0) {
+            *rssi = wf_nm_strength_to_dbm(strength);
+        }
     }
 
-    if (with_details != 0) {
+    if (with_details != 0 && ap_path != NULL) {
         char *bssid_text = wf_get_string_dup(bus, ap_path, WF_NM_IFACE_AP, "HwAddress");
         if (bssid_text != NULL) {
             size_t blen = strlen(bssid_text);
@@ -1150,6 +1176,55 @@ static int wf_connection_settings(sd_bus *bus, const char *conn_path, int *is_wi
     return r;
 }
 
+static int wf_connection_ssid_from_active(sd_bus *bus, const char *active_path,
+                                          uint8_t *ssid, size_t cap, size_t *len) {
+    if (len != NULL) {
+        *len = 0;
+    }
+    uint32_t state = 0;
+    if (wf_get_uint32(bus, active_path, WF_NM_IFACE_ACTIVE, "State", &state) < 0 ||
+        state != WF_NM_ACTIVE_STATE_ACTIVATED) {
+        return -1;
+    }
+    char *conn_path = wf_get_path_dup(bus, active_path, WF_NM_IFACE_ACTIVE, "Connection");
+    if (conn_path == NULL || strcmp(conn_path, "/") == 0) {
+        free(conn_path);
+        return -1;
+    }
+    int is_wifi = 0;
+    uint8_t name[WF_SSID_CAP];
+    size_t name_len = 0;
+    int r = wf_connection_settings(bus, conn_path, &is_wifi, name, sizeof(name),
+                                   &name_len, NULL, 0);
+    free(conn_path);
+    if (r < 0 || !is_wifi || !wf_ssid_is_usable(name, name_len)) {
+        return -1;
+    }
+    if (name_len > cap || ssid == NULL) {
+        return -1;
+    }
+    memcpy(ssid, name, name_len);
+    if (len != NULL) {
+        *len = name_len;
+    }
+    return 0;
+}
+
+static int wf_active_connection_ssid(sd_bus *bus, const char *dev_path,
+                                     uint8_t *ssid, size_t cap, size_t *len) {
+    if (len != NULL) {
+        *len = 0;
+    }
+    char *active_path = wf_get_path_dup(bus, dev_path, WF_NM_IFACE_DEVICE, "ActiveConnection");
+    if (active_path == NULL || strcmp(active_path, "/") == 0) {
+        free(active_path);
+        return -1;
+    }
+    int r = wf_connection_ssid_from_active(bus, active_path, ssid, cap, len);
+    free(active_path);
+    return r;
+}
+
 static int wf_list_connection_paths(sd_bus *bus, sd_bus_message **out_reply) {
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
@@ -1639,17 +1714,31 @@ static void wf_join_worker(WFJoinJob *job) {
             char *ap_path = wf_get_path_dup(bus, dev->path, WF_NM_IFACE_WIRELESS,
                                             "ActiveAccessPoint");
             int ssid_matches = 0;
+            int ap_readable = 0;
             if (ap_path != NULL && strcmp(ap_path, "/") != 0) {
                 uint8_t ap_ssid[WF_SSID_CAP];
                 size_t ap_len = 0;
                 if (wf_get_ay(bus, ap_path, WF_NM_IFACE_AP, "Ssid", ap_ssid,
-                              sizeof(ap_ssid), &ap_len) == 0 &&
-                    ap_len == target_len && memcmp(ap_ssid, target, target_len) == 0) {
-                    ssid_matches = 1;
+                              sizeof(ap_ssid), &ap_len) == 0 && ap_len > 0) {
+                    ap_readable = 1;
+                    if (ap_len == target_len && memcmp(ap_ssid, target, target_len) == 0) {
+                        ssid_matches = 1;
+                    }
                 }
             }
             free(ap_path);
-            if (belongs && ssid_matches) {
+            int active_matches = 0;
+            if (belongs && !ap_readable) {
+                uint8_t active_ssid[WF_SSID_CAP];
+                size_t active_len = 0;
+                if (wf_connection_ssid_from_active(bus, active_path, active_ssid,
+                                                   sizeof(active_ssid), &active_len) == 0 &&
+                    active_len == target_len &&
+                    memcmp(active_ssid, target, target_len) == 0) {
+                    active_matches = 1;
+                }
+            }
+            if (belongs && (ssid_matches || active_matches)) {
                 result = WF_JOIN_OK;
                 detail = 0;
                 goto cleanup;
