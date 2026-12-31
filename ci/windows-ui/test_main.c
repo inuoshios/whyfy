@@ -1240,6 +1240,8 @@ static HWND find_app_window(DWORD pid, int timeout_ms) {
 }
 
 static int console_check_helper(DWORD pid) {
+    /* Detach from any console first so the result reflects the target only. */
+    FreeConsole();
     if (AttachConsole(pid)) {
         printf("HAS_CONSOLE");
         FreeConsole();
