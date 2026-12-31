@@ -52,7 +52,7 @@ docker run --rm --platform linux/amd64 \
         actual_fpr="$(gpg --show-keys --with-colons /tmp/llvm-snapshot.gpg.key 2>/dev/null |
             awk -F: "\$1 == \"fpr\" {print \$10; exit}")"
         if [ "$actual_fpr" != "$LLVM_KEY_FINGERPRINT" ]; then
-            echo "apt.llvm.org key fingerprint mismatch: got '$actual_fpr', expected '$LLVM_KEY_FINGERPRINT'" >&2
+            echo "apt.llvm.org key fingerprint mismatch: got ${actual_fpr}, expected ${LLVM_KEY_FINGERPRINT}" >&2
             exit 1
         fi
         gpg --dearmor -o /usr/share/keyrings/llvm.gpg < /tmp/llvm-snapshot.gpg.key
