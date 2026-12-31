@@ -1,0 +1,21 @@
+{
+  "mode": "live",
+  "menu_title": "∞ off",
+  "chip": "Wi-Fi off",
+  "chip_tone": "muted",
+  "ssid": "Wi-Fi is off",
+  "meta": "Whyfy won’t turn it on",
+  "rssi": "—",
+  "rssi_unit": "",
+  "mood": "weak",
+  "spark": [],
+  "auto_on": false,
+  "auto_caption": "Off · monitoring only",
+  "nearby_chip": "No saved networks",
+  "rows": [],
+  "login_on": false,
+  "permission_title": "",
+  "permission_body": "",
+  "permission_button": "",
+  "notice": ""
+}
