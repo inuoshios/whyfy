@@ -3,13 +3,15 @@
  * logging, opening logs and Location settings, start-at-login (per-user Run
  * key with a quoted path), single instance (per-session named mutex) and
  * process id. Every path uses wide-character Win32 APIs after strict UTF-8
- * conversion so non-ASCII user names work.
+ * conversion so non-ASCII user names work. Paths longer than MAX_PATH are not
+ * given a \\?\ prefix here (documented limitation; relies on longPathAware).
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 
 #include "../whyfy.h"
+#include "wifi_internal.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -154,7 +156,11 @@ int32_t wf_open_logs(const uint8_t *path, uint64_t len) {
 int32_t wf_open_location_settings(void) {
     HINSTANCE result = ShellExecuteW(NULL, L"open", WF_LOCATION_SETTINGS_URI, NULL, NULL,
                                      SW_SHOWNORMAL);
-    return ((INT_PTR)result > 32) ? 0 : -1;
+    if ((INT_PTR)result > 32) {
+        wf_location_note_settings_opened();
+        return 0;
+    }
+    return -1;
 }
 
 static wchar_t *get_exe_path(void) {

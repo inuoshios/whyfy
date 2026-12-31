@@ -51,4 +51,7 @@ void wf_wifi_test_set_timeouts(uint32_t scan_timeout_ms, uint32_t join_timeout_m
                                uint32_t join_poll_ms, uint32_t location_recheck_ms);
 void wf_wifi_test_reset_state(void);
 
+/* Called by wf_open_location_settings so the location probe runs sooner. */
+void wf_location_note_settings_opened(void);
+
 #endif /* WHYFY_WINDOWS_WIFI_INTERNAL_H */

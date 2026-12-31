@@ -737,43 +737,112 @@ static void parse_profile_ssids(const wchar_t *xml, const wchar_t *end,
 /* Location permission (Windows 11 24H2+ precise-location consent)            */
 /* ------------------------------------------------------------------------- */
 
+/*
+ * Probing runs on a background thread so a Windows consent prompt or a slow
+ * WLAN call can never block the main thread. While not granted we re-probe
+ * about every 5 s; while granted, successful affected calls refresh the timer
+ * and a throttled probe notices revocation when the app is idle/disconnected.
+ */
 static SRWLOCK g_loc_lock = SRWLOCK_INIT;
 static int g_loc_initialized = 0;
 static int32_t g_loc_status = WF_LOCATION_UNKNOWN;
 static ULONGLONG g_loc_last_probe = 0;
+static int g_loc_probe_wanted = 0;
+static int g_loc_probe_running = 0;
+static HANDLE g_loc_probe_thread = NULL;
 
+typedef struct {
+    const WfWlanOps *ops;
+} LocationProbeContext;
+
+static uint32_t location_recheck_snapshot(void) {
+    AcquireSRWLockShared(&g_config_lock);
+    uint32_t ms = g_location_recheck_ms;
+    ReleaseSRWLockShared(&g_config_lock);
+    return ms;
+}
+
+/* Query current_connection on every adapter; any ERROR_ACCESS_DENIED means
+ * precise-location consent is missing. Missing service/adapter is not denial. */
 static int32_t probe_location(const WfWlanOps *ops) {
     HANDLE handle = NULL;
     DWORD negotiated = 0;
     DWORD r = ops->open_handle(2u, NULL, &negotiated, &handle);
     if (r != ERROR_SUCCESS || handle == NULL) {
-        /* A missing service or adapter is not missing consent. */
         if (handle != NULL) {
             ops->close_handle(handle, NULL);
         }
         return WF_LOCATION_WHEN_IN_USE;
     }
-    int32_t status = WF_LOCATION_WHEN_IN_USE;
+    int denied = 0;
     WLAN_INTERFACE_INFO_LIST *list = NULL;
     r = ops->enum_interfaces(handle, NULL, &list);
-    if (r == ERROR_SUCCESS && list != NULL && list->dwNumberOfItems > 0) {
-        GUID guid = list->InterfaceInfo[0].InterfaceGuid;
-        DWORD size = 0;
-        PVOID data = NULL;
-        r = ops->query_interface(handle, &guid, wlan_intf_opcode_current_connection, NULL,
-                                 &size, &data, NULL);
-        if (r == ERROR_ACCESS_DENIED) {
-            status = WF_LOCATION_DENIED;
-        }
-        if (data != NULL) {
-            ops->free_memory(data);
+    if (r == ERROR_SUCCESS && list != NULL) {
+        for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+            GUID guid = list->InterfaceInfo[i].InterfaceGuid;
+            DWORD size = 0;
+            PVOID data = NULL;
+            DWORD qr = ops->query_interface(handle, &guid,
+                                            wlan_intf_opcode_current_connection, NULL,
+                                            &size, &data, NULL);
+            if (qr == ERROR_ACCESS_DENIED) {
+                denied = 1;
+            }
+            if (data != NULL) {
+                ops->free_memory(data);
+            }
         }
     }
     if (list != NULL) {
         ops->free_memory(list);
     }
     ops->close_handle(handle, NULL);
-    return status;
+    return denied ? WF_LOCATION_DENIED : WF_LOCATION_WHEN_IN_USE;
+}
+
+static DWORD WINAPI location_probe_worker(LPVOID param) {
+    LocationProbeContext *ctx = (LocationProbeContext *)param;
+    const WfWlanOps *ops = ctx->ops;
+    free(ctx);
+    int32_t status = probe_location(ops);
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (g_loc_initialized) {
+        g_loc_status = status;
+        g_loc_last_probe = GetTickCount64();
+    }
+    g_loc_probe_running = 0;
+    ReleaseSRWLockExclusive(&g_loc_lock);
+    return 0;
+}
+
+static void location_maybe_start_probe_locked(uint32_t recheck_ms) {
+    if (!g_loc_initialized || g_loc_probe_running) {
+        return;
+    }
+    ULONGLONG now = GetTickCount64();
+    int due = g_loc_probe_wanted || g_loc_last_probe == 0 ||
+              now - g_loc_last_probe >= (ULONGLONG)recheck_ms;
+    if (!due) {
+        return;
+    }
+    if (g_loc_probe_thread != NULL) {
+        CloseHandle(g_loc_probe_thread);
+        g_loc_probe_thread = NULL;
+    }
+    LocationProbeContext *ctx = (LocationProbeContext *)malloc(sizeof(*ctx));
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->ops = current_ops();
+    g_loc_probe_running = 1;
+    g_loc_probe_wanted = 0;
+    HANDLE thread = CreateThread(NULL, 0, location_probe_worker, ctx, 0, NULL);
+    if (thread == NULL) {
+        free(ctx);
+        g_loc_probe_running = 0;
+        return;
+    }
+    g_loc_probe_thread = thread;
 }
 
 static void location_mark_denied(void) {
@@ -787,10 +856,17 @@ static void location_mark_denied(void) {
 
 static void location_note_allowed(void) {
     AcquireSRWLockExclusive(&g_loc_lock);
-    if (g_loc_initialized && g_loc_status != WF_LOCATION_WHEN_IN_USE &&
-        g_loc_status != WF_LOCATION_ALWAYS) {
+    if (g_loc_initialized) {
         g_loc_status = WF_LOCATION_WHEN_IN_USE;
         g_loc_last_probe = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&g_loc_lock);
+}
+
+void wf_location_note_settings_opened(void) {
+    AcquireSRWLockExclusive(&g_loc_lock);
+    if (g_loc_initialized) {
+        g_loc_probe_wanted = 1;
     }
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
@@ -801,40 +877,33 @@ void wf_location_init(void) {
         g_loc_initialized = 1;
         g_loc_status = WF_LOCATION_UNKNOWN;
         g_loc_last_probe = 0;
+        g_loc_probe_wanted = 0;
     }
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
 
 void wf_location_request(void) {
+    uint32_t recheck_ms = location_recheck_snapshot();
     AcquireSRWLockExclusive(&g_loc_lock);
     if (!g_loc_initialized) {
         g_loc_initialized = 1;
         g_loc_status = WF_LOCATION_UNKNOWN;
         g_loc_last_probe = 0;
+        g_loc_probe_wanted = 0;
     }
-    const WfWlanOps *ops = current_ops();
-    g_loc_status = probe_location(ops);
-    g_loc_last_probe = GetTickCount64();
+    g_loc_probe_wanted = 1;
+    location_maybe_start_probe_locked(recheck_ms);
     ReleaseSRWLockExclusive(&g_loc_lock);
 }
 
 int32_t wf_location_status(void) {
+    uint32_t recheck_ms = location_recheck_snapshot();
     AcquireSRWLockExclusive(&g_loc_lock);
     if (!g_loc_initialized) {
         ReleaseSRWLockExclusive(&g_loc_lock);
         return WF_LOCATION_UNKNOWN;
     }
-    int authorized = g_loc_status == WF_LOCATION_WHEN_IN_USE ||
-                     g_loc_status == WF_LOCATION_ALWAYS;
-    if (!authorized) {
-        ULONGLONG now = GetTickCount64();
-        if (g_loc_last_probe == 0 ||
-            now - g_loc_last_probe >= (ULONGLONG)g_location_recheck_ms) {
-            const WfWlanOps *ops = current_ops();
-            g_loc_status = probe_location(ops);
-            g_loc_last_probe = now;
-        }
-    }
+    location_maybe_start_probe_locked(recheck_ms);
     int32_t status = g_loc_status;
     ReleaseSRWLockExclusive(&g_loc_lock);
     return status;
@@ -2431,13 +2500,26 @@ void wf_join_release(uint64_t handle) {
 void wf_wifi_test_reset_state(void) {
     wf_wifi_test_set_timeouts(WF_SCAN_TIMEOUT_MS, WF_JOIN_TIMEOUT_MS, WF_JOIN_POLL_MS,
                               WF_LOCATION_RECHECK_MS);
-    AcquireSRWLockExclusive(&g_loc_lock);
-    g_loc_initialized = 0;
-    g_loc_status = WF_LOCATION_UNKNOWN;
-    g_loc_last_probe = 0;
-    ReleaseSRWLockExclusive(&g_loc_lock);
     AcquireSRWLockExclusive(&g_pref_lock);
     clear_preferred_locked();
     ReleaseSRWLockExclusive(&g_pref_lock);
     clear_selected_iface();
+    HANDLE thread = NULL;
+    AcquireSRWLockExclusive(&g_loc_lock);
+    g_loc_initialized = 0;
+    thread = g_loc_probe_thread;
+    g_loc_probe_thread = NULL;
+    ReleaseSRWLockExclusive(&g_loc_lock);
+    if (thread != NULL) {
+        WaitForSingleObject(thread, 5000);
+        CloseHandle(thread);
+    }
+    AcquireSRWLockExclusive(&g_loc_lock);
+    g_loc_initialized = 0;
+    g_loc_status = WF_LOCATION_UNKNOWN;
+    g_loc_last_probe = 0;
+    g_loc_probe_wanted = 0;
+    g_loc_probe_running = 0;
+    g_loc_probe_thread = NULL;
+    ReleaseSRWLockExclusive(&g_loc_lock);
 }

@@ -130,6 +130,8 @@ typedef struct {
     FakeBss bss[FAKE_MAX_BSS];
 
     int conn_access_denied;
+    DWORD conn_denied_mask;
+    int query_current_delay_ms;
     int conn_connected;
     uint8_t conn_ssid[32];
     uint32_t conn_ssid_len;
@@ -165,6 +167,7 @@ typedef struct {
     volatile LONG scan_calls;
     volatile LONG bss_calls;
     volatile LONG connect_calls;
+    volatile LONG current_queries;
     int query_calls;
 
     GUID last_scan_guid;
@@ -441,7 +444,19 @@ static DWORD WINAPI fake_query_interface(HANDLE handle, const GUID *guid,
     }
     if (opcode == wlan_intf_opcode_current_connection) {
         fake.last_current_guid = *guid;
-        if (fake.conn_access_denied) {
+        InterlockedIncrement(&fake.current_queries);
+        if (fake.query_current_delay_ms > 0) {
+            Sleep((DWORD)fake.query_current_delay_ms);
+        }
+        int iface_index = -1;
+        for (int i = 0; i < fake.iface_count; ++i) {
+            if (IsEqualGUID(&fake.ifaces[i].guid, guid)) {
+                iface_index = i;
+                break;
+            }
+        }
+        if (fake.conn_access_denied ||
+            (iface_index >= 0 && (fake.conn_denied_mask & (1u << (unsigned)iface_index)) != 0)) {
             *data = NULL;
             return ERROR_ACCESS_DENIED;
         }
@@ -866,6 +881,34 @@ static int32_t wait_join(uint64_t handle, int timeout_ms) {
             return -999;
         }
         Sleep(2);
+    }
+}
+
+static int32_t wait_location(int32_t expected, int timeout_ms) {
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+    for (;;) {
+        int32_t state = wf_location_status();
+        if (state == expected) {
+            return state;
+        }
+        if (GetTickCount64() >= deadline) {
+            return state;
+        }
+        Sleep(5);
+    }
+}
+
+static int32_t wait_location_known(int timeout_ms) {
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+    for (;;) {
+        int32_t state = wf_location_status();
+        if (state != WF_LOCATION_UNKNOWN) {
+            return state;
+        }
+        if (GetTickCount64() >= deadline) {
+            return state;
+        }
+        Sleep(5);
     }
 }
 
@@ -1436,23 +1479,23 @@ static void test_location_consent_flow(void) {
     fake.conn_access_denied = 1;
     wf_location_init();
     wf_location_request();
-    CHECK_I(wf_location_status(), WF_LOCATION_DENIED);
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 2000), WF_LOCATION_DENIED);
     /* The user grants consent in Settings; the next probe sees it. */
     fake.conn_access_denied = 0;
     fake.conn_connected = 0;
-    CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
 
     /* Missing service and missing adapter are not "denied". */
     reset_all();
     fake.open_error = ERROR_SERVICE_NOT_ACTIVE;
     wf_location_init();
     wf_location_request();
-    CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
 
     reset_all();
     wf_location_init();
     wf_location_request();
-    CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
 
     /* Denied scan marks denied; a later allowed scan marks restored without
        waiting for the recheck interval. */
@@ -1477,6 +1520,108 @@ static void test_location_consent_flow(void) {
     CHECK_I(wait_scan(h, 2000), WF_SCAN_DONE);
     CHECK_I(wf_location_status(), WF_LOCATION_WHEN_IN_USE);
     wf_scan_release(h);
+}
+
+static void test_location_probe_async_and_every_adapter(void) {
+    /* The probe runs off the main thread and never blocks callers. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi A");
+    fake.query_current_delay_ms = 150;
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 5000);
+    wf_location_init();
+    ULONGLONG started = GetTickCount64();
+    wf_location_request();
+    ULONGLONG elapsed = GetTickCount64() - started;
+    CHECK(elapsed < 80);
+    started = GetTickCount64();
+    int32_t status = wf_location_status();
+    elapsed = GetTickCount64() - started;
+    CHECK(elapsed < 50);
+    CHECK(status == WF_LOCATION_UNKNOWN || status == WF_LOCATION_WHEN_IN_USE);
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
+    fake.query_current_delay_ms = 0;
+
+    /* Denial on any adapter is detected; every adapter is queried. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi A");
+    fake_add_iface(1, wlan_interface_state_disconnected, 1, L"Wi-Fi B");
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 5000);
+    fake.conn_denied_mask = 1u << 1;
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 2000), WF_LOCATION_DENIED);
+    CHECK_I(fake.current_queries, 2);
+
+    /* Denial on the first adapter also queries the rest. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi A");
+    fake_add_iface(1, wlan_interface_state_disconnected, 1, L"Wi-Fi B");
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 5000);
+    fake.conn_denied_mask = 1u << 0;
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 2000), WF_LOCATION_DENIED);
+    CHECK_I(fake.current_queries, 2);
+}
+
+static void test_location_revocation_throttle_and_settings(void) {
+    /* Revocation while authorized and disconnected is noticed by the
+       throttled background probe even though no scan/current call runs. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    fake.conn_connected = 0;
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 60);
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
+    LONG before = InterlockedCompareExchange(&fake.current_queries, 0, 0);
+    fake.conn_access_denied = 1;
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 1500), WF_LOCATION_DENIED);
+    CHECK(InterlockedCompareExchange(&fake.current_queries, 0, 0) > before);
+
+    /* While denied with the default-ish interval, repeated status calls do
+       not start a probe each time. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 5000);
+    fake.conn_access_denied = 1;
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 2000), WF_LOCATION_DENIED);
+    LONG probes = InterlockedCompareExchange(&fake.current_queries, 0, 0);
+    for (int i = 0; i < 10; ++i) {
+        CHECK_I(wf_location_status(), WF_LOCATION_DENIED);
+    }
+    Sleep(20);
+    for (int i = 0; i < 10; ++i) {
+        CHECK_I(wf_location_status(), WF_LOCATION_DENIED);
+    }
+    CHECK_I(fake.current_queries, probes);
+
+    /* A short interval does re-probe while denied. */
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 60);
+    Sleep(90);
+    wf_location_status();
+    CHECK(wait_counter_ge(&fake.current_queries, probes + 1, 1000));
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 1000), WF_LOCATION_DENIED);
+
+    /* Opening Location settings makes the next status check probe sooner
+       even with a long interval. */
+    reset_all();
+    fake_add_iface(0, wlan_interface_state_disconnected, 1, L"Wi-Fi");
+    wf_wifi_test_set_timeouts(2000, 2000, 10, 60000);
+    wf_location_init();
+    wf_location_request();
+    CHECK_I(wait_location(WF_LOCATION_WHEN_IN_USE, 2000), WF_LOCATION_WHEN_IN_USE);
+    LONG before_settings = InterlockedCompareExchange(&fake.current_queries, 0, 0);
+    fake.conn_access_denied = 1;
+    Sleep(20);
+    wf_location_status();
+    CHECK_I(fake.current_queries, before_settings);
+    wf_location_note_settings_opened();
+    wf_location_status();
+    CHECK_I(wait_location(WF_LOCATION_DENIED, 1500), WF_LOCATION_DENIED);
+    CHECK(InterlockedCompareExchange(&fake.current_queries, 0, 0) > before_settings);
 }
 
 static void test_preferred_networks_and_profiles(void) {
@@ -2454,7 +2599,7 @@ static void test_real_wlan_api_no_adapter(void) {
        reported as denied consent. */
     wf_location_init();
     wf_location_request();
-    int32_t loc = wf_location_status();
+    int32_t loc = wait_location_known(5000);
     CHECK(loc == WF_LOCATION_WHEN_IN_USE || loc == WF_LOCATION_DENIED);
     printf("real WLAN on runner: power=%d iface=%d current=%d scan=%d join=%d preferred=%d location=%d\n",
            (int)power, (int)iface_rc, (int)cur, (int)st, (int)j, (int)pref, (int)loc);
@@ -2473,6 +2618,7 @@ static void test_real_wlan_api_no_adapter(void) {
             CHECK_I(pref, 0);
         }
     }
+    wf_wifi_test_reset_state();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2497,6 +2643,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_current_power_iface);
     RUN_TEST(test_current_security_mapping);
     RUN_TEST(test_location_consent_flow);
+    RUN_TEST(test_location_probe_async_and_every_adapter);
+    RUN_TEST(test_location_revocation_throttle_and_settings);
     RUN_TEST(test_preferred_networks_and_profiles);
     RUN_TEST(test_profiles_multiple_ssids_and_name_length);
     RUN_TEST(test_join_profile_matching_success);
