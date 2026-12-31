@@ -149,6 +149,14 @@ static uint64_t mono_us(void) {
     return 0;
 }
 
+static uint64_t realtime_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    }
+    return 0;
+}
+
 static int write_text_file(const char *path, const char *text) {
     FILE *f = fopen(path, "w");
     if (f == NULL) {
@@ -466,6 +474,7 @@ static void detect_current_cmd(const char *trigger, const char *expected,
     }
     int want_disconnected = strcmp(expected, "-") == 0;
     uint64_t t0 = mono_us();
+    uint64_t match_ms = 0;
     int matched = 0;
     for (;;) {
         rc = wf_wifi_current(ssid, sizeof(ssid), &slen,
@@ -481,14 +490,20 @@ static void detect_current_cmd(const char *trigger, const char *expected,
         } else {
             matched = rc == 1 && strcmp(text, expected) == 0;
         }
-        if (matched || (mono_us() - t0) / 1000u >= timeout_ms) {
+        if (matched) {
+            match_ms = realtime_ms();
+            break;
+        }
+        if ((mono_us() - t0) / 1000u >= timeout_ms) {
             break;
         }
         sleep_ms(50);
     }
-    printf("detect.current_ms=%llu\ndetect.current_rc=%d\ndetect.current_ssid=%s\n"
+    printf("detect.current_ms=%llu\ndetect.match_ms=%llu\n"
+           "detect.current_rc=%d\ndetect.current_ssid=%s\n"
            "detect.current_ok=%d\n",
-           (unsigned long long)((mono_us() - t0) / 1000u), (int)rc, text, matched);
+           (unsigned long long)((mono_us() - t0) / 1000u),
+           (unsigned long long)match_ms, (int)rc, text, matched);
 }
 
 static void detect_saved_cmd(const char *trigger, const char *expected,

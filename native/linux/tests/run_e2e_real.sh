@@ -50,6 +50,67 @@ expect_regex() {
     fi
 }
 
+start_signal_log() {
+    local name=$1
+    rm -f "$WORK/sig_${name}.log"
+    dbus-monitor --system "type='signal',member='StateChanged'" \
+        > "$WORK/sig_${name}.log" 2>/dev/null &
+    echo $! > "$WORK/sig_${name}.pid"
+    sleep 0.05
+}
+
+stop_signal_log() {
+    local name=$1
+    local pid
+    pid=$(cat "$WORK/sig_${name}.pid" 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+    python3 - "$WORK/sig_${name}.log" "$name" <<'PY'
+import re
+import sys
+path, name = sys.argv[1], sys.argv[2]
+lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+blocks = []
+cur = None
+for line in lines:
+    if line.startswith("signal "):
+        if cur is not None:
+            blocks.append(cur)
+        cur = {"header": line, "args": []}
+    elif cur is not None:
+        m = re.match(r"\s+uint32 (\d+)\s*$", line)
+        if m:
+            cur["args"].append(int(m.group(1)))
+if cur is not None:
+    blocks.append(cur)
+events = []
+for b in blocks:
+    h = b["header"]
+    mt = re.search(r"time=([0-9.]+)", h)
+    t_ms = int(round(float(mt.group(1)) * 1000)) if mt else 0
+    mp = re.search(r"path=([^;]+)", h)
+    mi = re.search(r"interface=([^;]+)", h)
+    p = mp.group(1) if mp else "?"
+    ifc = mi.group(1) if mi else "?"
+    tail = p.rsplit("/", 1)[-1]
+    if ifc.endswith(".Device") and len(b["args"]) >= 3:
+        events.append((t_ms, "signal.%s device state=%d old=%d reason=%d path=%s" %
+                       (name, b["args"][0], b["args"][1], b["args"][2], tail)))
+    elif ifc.endswith(".Connection.Active") and len(b["args"]) >= 2:
+        events.append((t_ms, "signal.%s active state=%d reason=%d path=%s" %
+                       (name, b["args"][0], b["args"][1], tail)))
+events.sort()
+if not events:
+    print("signal.%s none=1" % name)
+else:
+    base = events[0][0]
+    for t_ms, line in events:
+        print("%s t_ms=%d" % (line, t_ms - base))
+PY
+}
+
 dump_net_state() {
     {
         echo "--- nmcli device status"
@@ -202,6 +263,8 @@ fi
 cat > /etc/NetworkManager/conf.d/90-whyfy-e2e.conf <<EOF
 [main]
 plugins=keyfile
+[connection]
+802-1x.auth-timeout=3
 [device]
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
@@ -443,12 +506,13 @@ fi
 
 echo "-- change detection on simulated radios: current network"
 rm -f "$WORK/trigger-current" "$WORK/nm_monitor.log"
-"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-a 4000 > "$WORK/detect_current.txt" &
+"$PROBE_BIN" detect-current "$WORK/trigger-current" whyfy-test-a 20000 > "$WORK/detect_current.txt" &
 DPID=$!
 for _ in $(seq 1 100); do
     grep -q '^detect.ready=1$' "$WORK/detect_current.txt" 2>/dev/null && break
     sleep 0.05
 done
+grep -q '^detect.ready=1$' "$WORK/detect_current.txt"
 python3 - "$WORK/nm_monitor.log" <<'PY' &
 import signal
 import subprocess
@@ -467,42 +531,42 @@ for line in p.stdout:
 PY
 MONITOR_PID=$!
 sleep 0.2
-nmcli connection up "Profile One" > "$WORK/nmcli_up.txt" 2>&1 &
-NMCLI_PID=$!
-nm_seen_ms=0
-for _ in $(seq 1 400); do
-    state_out=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null || true)
-    if printf '%s\n' "$state_out" | grep -qxF 'GENERAL.CONNECTION:Profile One' &&
-       printf '%s\n' "$state_out" | grep -q '^GENERAL.STATE:100 '; then
-        nm_seen_ms=$(date +%s%3N)
-        break
-    fi
-    sleep 0.05
-done
-if [ "$nm_seen_ms" -eq 0 ]; then
-    echo "FAIL: NetworkManager did not report Profile One connected within 20 s" >&2
-    cat "$WORK/nmcli_up.txt" >&2
-    cat "$WORK/nm_monitor.log" >&2
-    exit 1
-fi
-echo "$nm_seen_ms nmcli device show: Profile One connected" >> "$WORK/nm_monitor.log"
+# The probe watches from before the connection is requested; the trigger
+# starts its clock before nmcli asks NetworkManager to connect.
 touch "$WORK/trigger-current"
 wf_trigger_ms=$(date +%s%3N)
+nmcli connection up "Profile One" > "$WORK/nmcli_up.txt" 2>&1 &
+NMCLI_PID=$!
 wait "$DPID"
 if ! wait "$NMCLI_PID"; then
     echo "FAIL: nmcli connection up Profile One failed" >&2
     cat "$WORK/nmcli_up.txt" >&2
     exit 1
 fi
+nm_seen_ms=0
+for _ in $(seq 1 100); do
+    nm_seen_ms=$(awk -v dev="$CLIENT" '$2 == dev ":" && $3 == "connected" {print $1; exit}' "$WORK/nm_monitor.log")
+    [ -n "$nm_seen_ms" ] && break
+    sleep 0.05
+done
 kill "$MONITOR_PID" 2>/dev/null || true
 wait "$MONITOR_PID" 2>/dev/null || true
+if [ -z "$nm_seen_ms" ]; then
+    echo "FAIL: NetworkManager monitor did not report Profile One connected" >&2
+    cat "$WORK/nm_monitor.log" >&2
+    cat "$WORK/nmcli_up.txt" >&2
+    exit 1
+fi
 cat "$WORK/detect_current.txt"
 echo "radios.nm_monitor_timeline_ms:"
 cat "$WORK/nm_monitor.log"
 expect_line "$WORK/detect_current.txt" "detect.current_ok=1"
 expect_line "$WORK/detect_current.txt" "detect.current_ssid=whyfy-test-a"
 radios_detect_ms=$(sed -n 's/^detect\.current_ms=//p' "$WORK/detect_current.txt")
-wf_seen_ms=$((wf_trigger_ms + radios_detect_ms))
+wf_seen_ms=$(sed -n 's/^detect\.match_ms=//p' "$WORK/detect_current.txt")
+if [ -z "$wf_seen_ms" ] || [ "$wf_seen_ms" -eq 0 ]; then
+    wf_seen_ms=$((wf_trigger_ms + radios_detect_ms))
+fi
 delay_ms=$((wf_seen_ms - nm_seen_ms))
 echo "radios.detect.nm_connected_ms=$nm_seen_ms"
 echo "radios.detect.wf_trigger_ms=$wf_trigger_ms"
@@ -545,8 +609,12 @@ fi
 echo "-- wrong-password join fails and restores previous network B"
 nmcli connection modify "Profile One" wifi-sec.psk "whyfy-test-wrong-pass"
 sleep 0.5
+start_signal_log wrong_password
+t0=$(date +%s%3N)
 "$PROBE_BIN" join whyfy-test-a > "$WORK/jroll.txt"
+join_ms=$(( $(date +%s%3N) - t0 ))
 cat "$WORK/jroll.txt"
+echo "wrong_password.join_ms=$join_ms"
 if grep -qxF 'join.ssid.result=1' "$WORK/jroll.txt"; then
     echo "FAIL: wrong-password join unexpectedly succeeded" >&2
     dump_net_state
@@ -557,8 +625,10 @@ expect_regex "$WORK/jroll.txt" '^join\.ssid\.result=-(12|14|23|24)$'
 cat "$WORK/current_rollback.txt"
 expect_line "$WORK/current_rollback.txt" "current.result=1"
 expect_line "$WORK/current_rollback.txt" "current.ssid=whyfy-test-b"
+stop_signal_log wrong_password
 
 echo "-- disconnect during activation stands instead of rollback"
+start_signal_log device_disconnect
 "$PROBE_BIN" join whyfy-test-a > "$WORK/jdisc.txt" &
 JPID=$!
 seen=0
@@ -593,12 +663,54 @@ sleep 1.5
 cat "$WORK/current_disc2.txt"
 expect_line "$WORK/current_disc2.txt" "current.result=0"
 echo "disconnect.activation.stayed=disconnected"
+stop_signal_log device_disconnect
 "$PROBE_BIN" join whyfy-test-b > "$WORK/jback_after_disc.txt"
 expect_line "$WORK/jback_after_disc.txt" "join.ssid.result=1"
+
+echo "-- nmcli connection down during activation stands instead of rollback"
+start_signal_log connection_down
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jdown.txt" &
+JPID=$!
+seen=0
+for _ in $(seq 1 200); do
+    state_out=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null || true)
+    if printf '%s\n' "$state_out" | grep -qxF 'GENERAL.CONNECTION:Profile One'; then
+        seen=1
+        break
+    fi
+    if ! kill -0 "$JPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if [ "$seen" -ne 1 ]; then
+    echo "FAIL: join to whyfy-test-a did not reach activating state" >&2
+    dump_net_state
+    exit 1
+fi
+echo "connection_down.activation.from=whyfy-test-b"
+echo "connection_down.activation.join=whyfy-test-a"
+nmcli connection down "Profile One" >/dev/null 2>&1 || true
+echo "connection_down.activation.nm_state=$(nmcli -t -f GENERAL.CONNECTION,GENERAL.STATE device show "$CLIENT" 2>/dev/null | tr '\n' ' ')"
+wait "$JPID"
+cat "$WORK/jdown.txt"
+expect_line "$WORK/jdown.txt" "join.ssid.result=-24"
+"$PROBE_BIN" current > "$WORK/current_down.txt"
+cat "$WORK/current_down.txt"
+expect_line "$WORK/current_down.txt" "current.result=0"
+sleep 1.5
+"$PROBE_BIN" current > "$WORK/current_down2.txt"
+cat "$WORK/current_down2.txt"
+expect_line "$WORK/current_down2.txt" "current.result=0"
+stop_signal_log connection_down
+echo "connection_down.activation.stayed=disconnected"
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_after_down.txt"
+expect_line "$WORK/jback_after_down.txt" "join.ssid.result=1"
 
 echo "-- join preempted by user picking whyfy-test-c stops at once and does not roll back"
 # Keep Profile One's wrong password so the join to whyfy-test-a stays pending
 # while the user selects Profile Three (whyfy-test-c).
+start_signal_log user_switch
 "$PROBE_BIN" join whyfy-test-a > "$WORK/jtakeover.txt" &
 JOIN_PID=$!
 seen=0
@@ -644,11 +756,90 @@ if [ "$current_c" -ne 1 ]; then
     exit 1
 fi
 echo "takeover.kept=whyfy-test-c"
+stop_signal_log user_switch
 nmcli connection modify "Profile One" wifi-sec.psk "whyfy-test-pass-a"
 sleep 0.5
 "$PROBE_BIN" join whyfy-test-b > "$WORK/jback.txt"
 cat "$WORK/jback.txt"
 expect_line "$WORK/jback.txt" "join.ssid.result=1"
+
+echo "-- target vanishes while joining restores the old network"
+start_signal_log target_vanished
+if [ -f "$WORK/hostapd-a.pid" ]; then
+    kill "$(cat "$WORK/hostapd-a.pid")" 2>/dev/null || true
+fi
+sleep 1
+t0=$(date +%s%3N)
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jvanish.txt"
+vanish_ms=$(( $(date +%s%3N) - t0 ))
+cat "$WORK/jvanish.txt"
+echo "target_vanished.join_ms=$vanish_ms"
+expect_regex "$WORK/jvanish.txt" '^join\.ssid\.result=-(12|14|23|24)$'
+"$PROBE_BIN" current > "$WORK/current_vanish.txt"
+cat "$WORK/current_vanish.txt"
+expect_line "$WORK/current_vanish.txt" "current.result=1"
+expect_line "$WORK/current_vanish.txt" "current.ssid=whyfy-test-b"
+stop_signal_log target_vanished
+rm -f "$WORK/hostapd-a.pid"
+: > "$WORK/hostapd-a.log"
+hostapd -B -P "$WORK/hostapd-a.pid" "$WORK/hostapd-a.conf" > "$WORK/hostapd-a.log" 2>&1
+sleep 3
+nmcli device wifi rescan >/dev/null 2>&1 || true
+scan_a=0
+for _ in $(seq 1 10); do
+    "$PROBE_BIN" scan > "$WORK/scan_after_a.txt" || true
+    if grep -q 'ssid=whyfy-test-a' "$WORK/scan_after_a.txt"; then
+        scan_a=1
+        break
+    fi
+    sleep 1
+done
+if [ "$scan_a" -ne 1 ]; then
+    echo "FAIL: hostapd A did not return after target-vanished test" >&2
+    cat "$WORK/scan_after_a.txt" >&2
+    cat "$WORK/hostapd-a.log" >&2 || true
+    exit 1
+fi
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_after_vanish.txt"
+expect_line "$WORK/jback_after_vanish.txt" "join.ssid.result=1"
+
+echo "-- DHCP failure while joining restores the old network"
+nmcli connection modify "Profile One" ipv4.method auto ipv4.addresses "" ipv4.dhcp-timeout 2
+sleep 0.5
+start_signal_log dhcp_failure
+t0=$(date +%s%3N)
+"$PROBE_BIN" join whyfy-test-a > "$WORK/jdhcp.txt"
+dhcp_ms=$(( $(date +%s%3N) - t0 ))
+cat "$WORK/jdhcp.txt"
+echo "dhcp_failure.join_ms=$dhcp_ms"
+expect_regex "$WORK/jdhcp.txt" '^join\.ssid\.result=-(14|24)$'
+"$PROBE_BIN" current > "$WORK/current_dhcp.txt"
+cat "$WORK/current_dhcp.txt"
+expect_line "$WORK/current_dhcp.txt" "current.result=1"
+expect_line "$WORK/current_dhcp.txt" "current.ssid=whyfy-test-b"
+stop_signal_log dhcp_failure
+nmcli connection modify "Profile One" ipv4.method manual ipv4.addresses 10.43.0.2/24 ipv4.dhcp-timeout 0
+sleep 0.5
+"$PROBE_BIN" join whyfy-test-b > "$WORK/jback_after_dhcp.txt"
+expect_line "$WORK/jback_after_dhcp.txt" "join.ssid.result=1"
+
+echo "-- activation refused by NetworkManager leaves the old network alone"
+start_signal_log activation_refused
+cp "$PROBE_BIN" /tmp/wf_probe_nobody
+chmod 755 /tmp/wf_probe_nobody
+if command -v runuser >/dev/null 2>&1; then
+    timeout 20 runuser -u nobody -- /tmp/wf_probe_nobody join whyfy-test-a > "$WORK/jrefused.txt" 2> "$WORK/jrefused.err" || true
+else
+    timeout 20 su -s /bin/sh nobody -c "/tmp/wf_probe_nobody join whyfy-test-a" > "$WORK/jrefused.txt" 2> "$WORK/jrefused.err" || true
+fi
+cat "$WORK/jrefused.txt"
+cat "$WORK/jrefused.err" >&2 || true
+expect_line "$WORK/jrefused.txt" "join.ssid.result=-23"
+"$PROBE_BIN" current > "$WORK/current_refused.txt"
+cat "$WORK/current_refused.txt"
+expect_line "$WORK/current_refused.txt" "current.result=1"
+expect_line "$WORK/current_refused.txt" "current.ssid=whyfy-test-b"
+stop_signal_log activation_refused
 
 echo "-- full Whyfy app auto-switches B -> A"
 bash "$HERE/app_checks.sh" "$WHYFY_BIN" "$PROBE_BIN" "$WORK" whyfy-test-b whyfy-test-a
