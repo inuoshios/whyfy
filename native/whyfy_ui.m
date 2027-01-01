@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "whyfy_mac_theme.h"
+#include "whyfy_panel_toggle.h"
 
 // Click bits returned by wf_ui_take_clicks(); keep in sync with platform.blood.
 enum {
@@ -933,6 +934,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
         button.imagePosition = NSImageLeft;
         button.imageHugsTitle = YES;
         button.target = self;
+        [button sendActionOn:NSEventMaskLeftMouseUp];
         button.action = @selector(onStatusItem:);
         [self setStatusTitle:@"∞ Whyfy"];
 
@@ -1002,8 +1004,10 @@ static NSImage *WFMakeStatusBarsImage(void) {
                                                                   handler:^NSEvent *(NSEvent *event) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf != nil && strongSelf.panel.isVisible && event.window != strongSelf.panel) {
-                // Clicking the status item window is handled by its own action (toggle).
-                if (event.window != strongSelf.statusItem.button.window) {
+                NSPoint point = event.window != nil
+                    ? [event.window convertPointToScreen:[event locationInWindow]]
+                    : [NSEvent mouseLocation];
+                if ([strongSelf monitorPressAtScreenPointShouldHide:point leftButton:event.type == NSEventTypeLeftMouseDown]) {
                     [strongSelf hidePanel];
                 }
             }
@@ -1011,10 +1015,14 @@ static NSImage *WFMakeStatusBarsImage(void) {
         }];
         self.globalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
                                                                      handler:^(NSEvent *event) {
-            (void)event;
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf != nil) {
-                [strongSelf hidePanel];
+                // The event may belong to another app's window; use the current
+                // pointer position in screen coordinates for the hit test.
+                NSPoint point = [NSEvent mouseLocation];
+                if ([strongSelf monitorPressAtScreenPointShouldHide:point leftButton:event.type == NSEventTypeLeftMouseDown]) {
+                    [strongSelf hidePanel];
+                }
             }
         }];
         [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
@@ -1074,13 +1082,30 @@ static NSImage *WFMakeStatusBarsImage(void) {
     CGPathRelease(path);
 }
 
+- (NSRect)statusButtonScreenRect {
+    NSStatusBarButton *button = self.statusItem.button;
+    if (button == nil || button.window == nil) {
+        return NSZeroRect;
+    }
+    NSRect inWindow = [button convertRect:button.bounds toView:nil];
+    return [button.window convertRectToScreen:inWindow];
+}
+
+- (BOOL)monitorPressAtScreenPointShouldHide:(NSPoint)screenPoint leftButton:(BOOL)leftButton {
+    NSRect rect = [self statusButtonScreenRect];
+    WFStatusRect statusRect = { rect.origin.x, rect.origin.y, rect.size.width, rect.size.height };
+    WFStatusPoint press = { screenPoint.x, screenPoint.y };
+    WFMonitorPress decision = wf_monitor_press_decision(leftButton ? 1 : 0, press, statusRect,
+                                                        self.panel.isVisible ? 1 : 0);
+    return decision == WF_MONITOR_PRESS_HIDE;
+}
+
 - (void)positionPanel {
     NSStatusBarButton *button = self.statusItem.button;
     if (button == nil || button.window == nil) {
         return;
     }
-    NSRect inWindow = [button convertRect:button.bounds toView:nil];
-    NSRect btnScreen = [button.window convertRectToScreen:inWindow];
+    NSRect btnScreen = [self statusButtonScreenRect];
     NSScreen *screen = button.window.screen ?: [NSScreen mainScreen];
     if (screen == nil) {
         return;
@@ -1098,7 +1123,8 @@ static NSImage *WFMakeStatusBarsImage(void) {
 
 - (void)onStatusItem:(id)sender {
     (void)sender;
-    if (self.panel.isVisible) {
+    WFStatusAction action = wf_status_action_decision(self.panel.isVisible ? 1 : 0);
+    if (action == WF_STATUS_ACTION_HIDE) {
         [self hidePanel];
         return;
     }
