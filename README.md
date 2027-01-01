@@ -177,8 +177,8 @@ Tray and desktop notes:
 
 Download `whyfy-<version>-windows-x64.zip` from
 [GitHub Releases](https://github.com/inuoshios/whyfy/releases) and check it
-against its `.sha256` file first. The zip contains `whyfy.exe`, `readme.txt` and
-`config.example.json`.
+against its `.sha256` file first. The zip contains `whyfy.exe`, `readme.txt`,
+`config.example.json` and `LICENSE`.
 
 Whyfy needs the free Microsoft Visual C++ Redistributable (x64). It is not
 included in the zip, though many Windows PCs already have it. If it is missing,
@@ -502,6 +502,7 @@ files for macOS APIs and C files for Linux and Windows APIs.
 ├── paths_tests.blood       # 20 per-OS path resolution tests
 ├── runtime_tests.blood     # 20 runtime loop and startup tests
 ├── version_tests.blood     # 1 VERSION consistency test
+├── LICENSE                 # MIT license
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi join, logs, login item
 ├── native/whyfy_ui.m       # custom AppKit popover: drawing, hit testing, status item
 ├── native/whyfy_mac_theme.h  # macOS popover palette shared with the contrast test
@@ -511,6 +512,8 @@ files for macOS APIs and C files for Linux and Windows APIs.
 ├── tests/
 │   ├── macos-contrast/contrast_test.c  # macOS popover contrast regression check
 │   └── macos-toggle/toggle_test.c      # macOS menu-bar panel toggle policy check
+├── .github/
+│   └── CODEOWNERS          # repository owner
 ├── packaging/
 │   ├── homebrew/whyfy.rb
 │   ├── linux/              # .deb and tarball metadata, readmes, install/uninstall
@@ -594,3 +597,13 @@ details before posting logs or screenshots.
   development Mac: Location permission across rebuilds, real SSID/RSSI scans,
   automatic reconnect after disconnection, automatic switching between two saved
   networks in both directions, and CLI status/scan against the running app.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## Contributing
+
+For larger changes, open an issue first. To send a change, fork the repository and
+open a pull request against `main`. Every check must pass, and the owner approves
+before merging. Do not put real network names in code, logs or screenshots.
