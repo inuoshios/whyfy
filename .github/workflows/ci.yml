@@ -202,6 +202,12 @@ jobs:
           mkdir -p build
           cc -std=c11 -Wall -Wextra -Werror -I native -o build/mac-contrast-test tests/macos-contrast/contrast_test.c -lm
           ./build/mac-contrast-test
+      - name: Check macOS panel toggle policy
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          cc -std=c11 -Wall -Wextra -Werror -I native -o build/mac-toggle-test tests/macos-toggle/toggle_test.c
+          ./build/mac-toggle-test
       - name: Release build (unsigned)
         run: blood build whyfy.main --release -o build/whyfy
 

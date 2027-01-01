@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "whyfy_mac_theme.h"
+#include "whyfy_panel_toggle.h"
 
 // Click bits returned by wf_ui_take_clicks(); keep in sync with platform.blood.
 enum {
@@ -917,6 +918,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
 @property(nonatomic, assign) uint32_t clicks;
 @property(nonatomic, assign) BOOL dark;
 @property(nonatomic, copy) NSString *lastTitle;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *menuBarHeights;
 @end
 
 @implementation WFUIController
@@ -925,6 +927,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     self = [super init];
     if (self) {
         self.clicks = 0;
+        self.menuBarHeights = [NSMutableDictionary dictionary];
 
         // Status bar item
         self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -933,6 +936,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
         button.imagePosition = NSImageLeft;
         button.imageHugsTitle = YES;
         button.target = self;
+        [button sendActionOn:NSEventMaskLeftMouseUp];
         button.action = @selector(onStatusItem:);
         [self setStatusTitle:@"∞ Whyfy"];
 
@@ -1002,8 +1006,10 @@ static NSImage *WFMakeStatusBarsImage(void) {
                                                                   handler:^NSEvent *(NSEvent *event) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf != nil && strongSelf.panel.isVisible && event.window != strongSelf.panel) {
-                // Clicking the status item window is handled by its own action (toggle).
-                if (event.window != strongSelf.statusItem.button.window) {
+                NSPoint point = event.window != nil
+                    ? [event.window convertPointToScreen:[event locationInWindow]]
+                    : [NSEvent mouseLocation];
+                if ([strongSelf monitorPressAtScreenPointShouldHide:point leftButton:event.type == NSEventTypeLeftMouseDown]) {
                     [strongSelf hidePanel];
                 }
             }
@@ -1011,10 +1017,14 @@ static NSImage *WFMakeStatusBarsImage(void) {
         }];
         self.globalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
                                                                      handler:^(NSEvent *event) {
-            (void)event;
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf != nil) {
-                [strongSelf hidePanel];
+                // The event may belong to another app's window; use the current
+                // pointer position in screen coordinates for the hit test.
+                NSPoint point = [NSEvent mouseLocation];
+                if ([strongSelf monitorPressAtScreenPointShouldHide:point leftButton:event.type == NSEventTypeLeftMouseDown]) {
+                    [strongSelf hidePanel];
+                }
             }
         }];
         [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
@@ -1074,13 +1084,99 @@ static NSImage *WFMakeStatusBarsImage(void) {
     CGPathRelease(path);
 }
 
+- (NSRect)statusButtonScreenRect {
+    NSStatusBarButton *button = self.statusItem.button;
+    if (button == nil || button.window == nil) {
+        return NSZeroRect;
+    }
+    NSRect inWindow = [button convertRect:button.bounds toView:nil];
+    return [button.window convertRectToScreen:inWindow];
+}
+
+- (NSScreen *)screenForStatusButtonRect:(NSRect)rect {
+    NSStatusBarButton *button = self.statusItem.button;
+    if (button.window.screen != nil) {
+        return button.window.screen;
+    }
+    NSPoint mid = NSMakePoint(NSMidX(rect), NSMidY(rect));
+    for (NSScreen *screen in [NSScreen screens]) {
+        if (NSPointInRect(mid, screen.frame)) {
+            return screen;
+        }
+    }
+    return [NSScreen mainScreen];
+}
+
+- (CGFloat)standardMenuBarHeight {
+    if (@available(macOS 27.0, *)) {
+        return 30.0;
+    }
+    return 24.0;
+}
+
+- (WFScreenMetrics)screenMetricsForScreen:(NSScreen *)screen {
+    WFScreenMetrics metrics;
+    memset(&metrics, 0, sizeof(metrics));
+    NSRect frame = screen.frame;
+    NSRect visible = screen.visibleFrame;
+    metrics.frameX = frame.origin.x;
+    metrics.frameY = frame.origin.y;
+    metrics.frameWidth = frame.size.width;
+    metrics.frameHeight = frame.size.height;
+    metrics.visibleX = visible.origin.x;
+    metrics.visibleY = visible.origin.y;
+    metrics.visibleWidth = visible.size.width;
+    metrics.visibleHeight = visible.size.height;
+    if (@available(macOS 12.0, *)) {
+        metrics.safeAreaTop = screen.safeAreaInsets.top;
+        NSRect left = screen.auxiliaryTopLeftArea;
+        NSRect right = screen.auxiliaryTopRightArea;
+        metrics.auxiliaryTopHeight = MAX(left.size.height, right.size.height);
+    }
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    if (number != nil) {
+        metrics.lastMenuBarHeight = [self.menuBarHeights[number] doubleValue];
+    }
+    metrics.standardMenuBarHeight = [self standardMenuBarHeight];
+    return metrics;
+}
+
+- (WFStatusRect)statusButtonHitRect {
+    WFStatusRect empty = { 0, 0, 0, 0 };
+    NSRect rect = [self statusButtonScreenRect];
+    if (NSIsEmptyRect(rect)) {
+        return empty;
+    }
+    NSScreen *screen = [self screenForStatusButtonRect:rect];
+    if (screen == nil) {
+        return empty;
+    }
+    WFScreenMetrics metrics = [self screenMetricsForScreen:screen];
+    double reserved = wf_reserved_menu_bar_height(metrics);
+    if (reserved > 1.5) {
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (number != nil) {
+            self.menuBarHeights[number] = @(reserved);
+        }
+    }
+    WFStatusRect button = { rect.origin.x, rect.origin.y, rect.size.width, rect.size.height };
+    return wf_status_hit_rect(button, metrics);
+}
+
+- (BOOL)monitorPressAtScreenPointShouldHide:(NSPoint)screenPoint leftButton:(BOOL)leftButton {
+    WFStatusRect hitRect = [self statusButtonHitRect];
+    WFStatusPoint press = { screenPoint.x, screenPoint.y };
+    WFMonitorPress decision = wf_monitor_press_decision(leftButton ? 1 : 0, press, hitRect,
+                                                        self.panel.isVisible ? 1 : 0);
+    return decision == WF_MONITOR_PRESS_HIDE;
+}
+
 - (void)positionPanel {
     NSStatusBarButton *button = self.statusItem.button;
     if (button == nil || button.window == nil) {
         return;
     }
-    NSRect inWindow = [button convertRect:button.bounds toView:nil];
-    NSRect btnScreen = [button.window convertRectToScreen:inWindow];
+    NSRect btnScreen = [self statusButtonScreenRect];
     NSScreen *screen = button.window.screen ?: [NSScreen mainScreen];
     if (screen == nil) {
         return;
@@ -1098,7 +1194,8 @@ static NSImage *WFMakeStatusBarsImage(void) {
 
 - (void)onStatusItem:(id)sender {
     (void)sender;
-    if (self.panel.isVisible) {
+    WFStatusAction action = wf_status_action_decision(self.panel.isVisible ? 1 : 0);
+    if (action == WF_STATUS_ACTION_HIDE) {
         [self hidePanel];
         return;
     }
