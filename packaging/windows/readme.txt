@@ -117,8 +117,8 @@ How to remove Whyfy completely
 1. Open the popover from the tray icon and turn Start at login OFF. This
    removes Whyfy from the Windows startup list.
 2. Click Quit in the popover.
-3. Delete the folder where you unzipped Whyfy (whyfy.exe, readme.txt and
-   config.example.json).
+3. Delete the folder where you unzipped Whyfy (whyfy.exe, readme.txt,
+   config.example.json and LICENSE).
 4. Optionally delete your settings folder %APPDATA%\Whyfy and your logs and
    state folder %LOCALAPPDATA%\Whyfy.
 There is no installer and no uninstall entry in Windows Settings. If you

@@ -274,6 +274,7 @@ expect_present /usr/bin/whyfy ".deb installs /usr/bin/whyfy"
 expect_present /usr/share/applications/whyfy.desktop ".deb installs desktop entry"
 expect_present /usr/share/icons/hicolor/scalable/apps/whyfy.svg ".deb installs scalable icon"
 expect_present /usr/share/icons/hicolor/256x256/apps/whyfy.png ".deb installs PNG icon"
+expect_present /usr/share/doc/whyfy/copyright ".deb installs copyright file"
 dpkg-deb -c "$DEB" | grep -q 'usr/share/man/man1/whyfy.1.gz' || fail ".deb archive contains man page"
 /usr/bin/whyfy --version | grep -qF "whyfy ${VERSION} (Blood)" || fail "installed --version mismatch"
 desktop-file-validate /usr/share/applications/whyfy.desktop
@@ -286,12 +287,18 @@ fi
 cat "$WORK/lintian.out"
 say "lintian: clean (no errors or warnings)"
 
-say "== .deb: deb-specific readme and man page paths =="
+say "== .deb: deb-specific readme, copyright and man page paths =="
 dpkg-deb -x "$DEB" "$WORK/deb-extracted"
 deb_readme="$WORK/deb-extracted/usr/share/doc/whyfy/README.txt"
+deb_copyright="$WORK/deb-extracted/usr/share/doc/whyfy/copyright"
 deb_man_gz="$WORK/deb-extracted/usr/share/man/man1/whyfy.1.gz"
 deb_man="$WORK/deb-man.txt"
 expect_present "$deb_readme" "deb archive contains README.txt"
+expect_present "$deb_copyright" "deb archive contains copyright file"
+expect_contains "$deb_copyright" "Copyright: 2026 inuoshios" "deb copyright has the MIT copyright line"
+expect_contains "$deb_copyright" "License: Expat" "deb copyright uses Expat"
+expect_contains "$deb_copyright" "Permission is hereby granted, free of charge" "deb copyright has the MIT permission text"
+expect_contains "$deb_copyright" 'THE SOFTWARE IS PROVIDED "AS IS"' "deb copyright has the MIT warranty disclaimer"
 expect_present "$deb_man_gz" "deb archive contains man page"
 gzip -dc "$deb_man_gz" > "$deb_man"
 grep -qF '/usr/bin/whyfy' "$deb_readme" || fail "deb readme does not name /usr/bin/whyfy"
@@ -360,12 +367,13 @@ expect_present "$TARBALL" "tarball"
 mkdir -p "$WORK/tar-extract"
 tar -xzf "$TARBALL" -C "$WORK/tar-extract"
 tar_dir="$WORK/tar-extract/whyfy-${VERSION}-linux-x64"
-for rel in bin/whyfy share/applications/whyfy.desktop \
+for rel in LICENSE bin/whyfy share/applications/whyfy.desktop \
            share/icons/hicolor/scalable/apps/whyfy.svg \
            share/icons/hicolor/256x256/apps/whyfy.png \
            share/doc/whyfy/config.example.json README.txt install.sh uninstall.sh share/man/man1/whyfy.1; do
     expect_present "$tar_dir/$rel" "tarball contains $rel"
 done
+cmp -s "$tar_dir/LICENSE" "$ROOT/LICENSE" || fail "tarball LICENSE differs from repository LICENSE"
 "$tar_dir/bin/whyfy" --version | grep -qF "whyfy ${VERSION} (Blood)" || fail "tarball --version mismatch"
 
 say "== tarball: install.sh checks the bundled binary before installing =="
