@@ -918,6 +918,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
 @property(nonatomic, assign) uint32_t clicks;
 @property(nonatomic, assign) BOOL dark;
 @property(nonatomic, copy) NSString *lastTitle;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *menuBarHeights;
 @end
 
 @implementation WFUIController
@@ -926,6 +927,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     self = [super init];
     if (self) {
         self.clicks = 0;
+        self.menuBarHeights = [NSMutableDictionary dictionary];
 
         // Status bar item
         self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -1091,11 +1093,80 @@ static NSImage *WFMakeStatusBarsImage(void) {
     return [button.window convertRectToScreen:inWindow];
 }
 
-- (BOOL)monitorPressAtScreenPointShouldHide:(NSPoint)screenPoint leftButton:(BOOL)leftButton {
+- (NSScreen *)screenForStatusButtonRect:(NSRect)rect {
+    NSStatusBarButton *button = self.statusItem.button;
+    if (button.window.screen != nil) {
+        return button.window.screen;
+    }
+    NSPoint mid = NSMakePoint(NSMidX(rect), NSMidY(rect));
+    for (NSScreen *screen in [NSScreen screens]) {
+        if (NSPointInRect(mid, screen.frame)) {
+            return screen;
+        }
+    }
+    return [NSScreen mainScreen];
+}
+
+- (CGFloat)standardMenuBarHeight {
+    if (@available(macOS 27.0, *)) {
+        return 30.0;
+    }
+    return 24.0;
+}
+
+- (WFScreenMetrics)screenMetricsForScreen:(NSScreen *)screen {
+    WFScreenMetrics metrics;
+    memset(&metrics, 0, sizeof(metrics));
+    NSRect frame = screen.frame;
+    NSRect visible = screen.visibleFrame;
+    metrics.frameX = frame.origin.x;
+    metrics.frameY = frame.origin.y;
+    metrics.frameWidth = frame.size.width;
+    metrics.frameHeight = frame.size.height;
+    metrics.visibleX = visible.origin.x;
+    metrics.visibleY = visible.origin.y;
+    metrics.visibleWidth = visible.size.width;
+    metrics.visibleHeight = visible.size.height;
+    if (@available(macOS 12.0, *)) {
+        metrics.safeAreaTop = screen.safeAreaInsets.top;
+        NSRect left = screen.auxiliaryTopLeftArea;
+        NSRect right = screen.auxiliaryTopRightArea;
+        metrics.auxiliaryTopHeight = MAX(left.size.height, right.size.height);
+    }
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    if (number != nil) {
+        metrics.lastMenuBarHeight = [self.menuBarHeights[number] doubleValue];
+    }
+    metrics.standardMenuBarHeight = [self standardMenuBarHeight];
+    return metrics;
+}
+
+- (WFStatusRect)statusButtonHitRect {
+    WFStatusRect empty = { 0, 0, 0, 0 };
     NSRect rect = [self statusButtonScreenRect];
-    WFStatusRect statusRect = { rect.origin.x, rect.origin.y, rect.size.width, rect.size.height };
+    if (NSIsEmptyRect(rect)) {
+        return empty;
+    }
+    NSScreen *screen = [self screenForStatusButtonRect:rect];
+    if (screen == nil) {
+        return empty;
+    }
+    WFScreenMetrics metrics = [self screenMetricsForScreen:screen];
+    double reserved = wf_reserved_menu_bar_height(metrics);
+    if (reserved > 1.5) {
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (number != nil) {
+            self.menuBarHeights[number] = @(reserved);
+        }
+    }
+    WFStatusRect button = { rect.origin.x, rect.origin.y, rect.size.width, rect.size.height };
+    return wf_status_hit_rect(button, metrics);
+}
+
+- (BOOL)monitorPressAtScreenPointShouldHide:(NSPoint)screenPoint leftButton:(BOOL)leftButton {
+    WFStatusRect hitRect = [self statusButtonHitRect];
     WFStatusPoint press = { screenPoint.x, screenPoint.y };
-    WFMonitorPress decision = wf_monitor_press_decision(leftButton ? 1 : 0, press, statusRect,
+    WFMonitorPress decision = wf_monitor_press_decision(leftButton ? 1 : 0, press, hitRect,
                                                         self.panel.isVisible ? 1 : 0);
     return decision == WF_MONITOR_PRESS_HIDE;
 }
