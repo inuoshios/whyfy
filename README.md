@@ -350,7 +350,8 @@ Click the `∞` status item (with a small signal-bars glyph) to open the Whyfy p
 The title shows `∞ −46` (current RSSI), `∞ ?` (not connected or blocked) or `∞ off`
 (Wi-Fi is off).
 
-The popover is a frosted glass panel that follows the system light or dark appearance:
+The popover follows the system light or dark appearance. It is almost solid, with a
+theme-coloured base over a slight glass hint so text stays readable over any window:
 
 - **Current network card**: Wi-Fi orb with a mood dot, network name, signal mood,
   security and PHY mode, large RSSI, and a 16-second signal sparkline. Colour shifts
@@ -503,8 +504,13 @@ files for macOS APIs and C files for Linux and Windows APIs.
 ├── version_tests.blood     # 1 VERSION consistency test
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi join, logs, login item
 ├── native/whyfy_ui.m       # custom AppKit popover: drawing, hit testing, status item
+├── native/whyfy_mac_theme.h  # macOS popover palette shared with the contrast test
+├── native/whyfy_panel_toggle.h  # menu-bar panel toggle and hit-testing policy
 ├── native/linux/           # NetworkManager backend, GTK popover, StatusNotifierItem tray
 ├── native/windows/         # Native WLAN backend, Win32 popover, tray icon
+├── tests/
+│   ├── macos-contrast/contrast_test.c  # macOS popover contrast regression check
+│   └── macos-toggle/toggle_test.c      # macOS menu-bar panel toggle policy check
 ├── packaging/
 │   ├── homebrew/whyfy.rb
 │   ├── linux/              # .deb and tarball metadata, readmes, install/uninstall
