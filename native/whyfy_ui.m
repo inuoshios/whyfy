@@ -3,13 +3,16 @@
 // Blood owns all state and sends a JSON model with `wf_ui_update`; this file only
 // draws that model and reports clicks through `wf_ui_take_clicks`. The drawing is
 // a single flipped NSView over an NSVisualEffectView so colors, spacing and
-// rounded cards match the approved design without a web view.
+// rounded cards match the approved design without a web view. A themed base
+// view sits over the material so text and icons stay readable on any backdrop.
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "whyfy_mac_theme.h"
 
 // Click bits returned by wf_ui_take_clicks(); keep in sync with platform.blood.
 enum {
@@ -32,30 +35,80 @@ static NSColor *WFColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:a];
 }
 
-static NSColor *WFInk(BOOL d) { return d ? WFColor(238, 247, 245, 1) : WFColor(17, 34, 32, 1); }
-static NSColor *WFMuted(BOOL d) { return d ? WFColor(151, 170, 166, 1) : WFColor(100, 119, 115, 1); }
-static NSColor *WFFaint(BOOL d) { return d ? WFColor(113, 132, 129, 1) : WFColor(143, 160, 157, 1); }
-static NSColor *WFAccent(BOOL d) { return d ? WFColor(100, 210, 192, 1) : WFColor(31, 147, 132, 1); }
-static NSColor *WFAccentInk(BOOL d) { return d ? WFColor(8, 33, 30, 1) : WFColor(255, 255, 255, 1); }
-static NSColor *WFAccentSoft(BOOL d) { return d ? WFColor(100, 210, 192, 0.14) : WFColor(31, 147, 132, 0.13); }
-static NSColor *WFWarm(BOOL d) { return d ? WFColor(232, 166, 94, 1) : WFColor(201, 123, 51, 1); }
-static NSColor *WFWarmSoft(BOOL d) { return d ? WFColor(232, 166, 94, 0.14) : WFColor(201, 123, 51, 0.14); }
-static NSColor *WFCard(BOOL d) { return d ? WFColor(255, 255, 255, 0.065) : WFColor(255, 255, 255, 0.52); }
-static NSColor *WFCardBorder(BOOL d) { return d ? WFColor(255, 255, 255, 0.11) : WFColor(255, 255, 255, 0.84); }
-static NSColor *WFCardStrong(BOOL d) { return d ? WFColor(255, 255, 255, 0.105) : WFColor(255, 255, 255, 0.70); }
-static NSColor *WFGlassStrong(BOOL d) { return d ? WFColor(36, 51, 53, 0.72) : WFColor(255, 255, 255, 0.80); }
-static NSColor *WFHairline(BOOL d) { return d ? WFColor(255, 255, 255, 0.08) : WFColor(18, 40, 38, 0.08); }
-static NSColor *WFOrbA(BOOL d) { return d ? WFColor(63, 137, 128, 1) : WFColor(42, 87, 83, 1); }
-static NSColor *WFOrbB(BOOL d) { return d ? WFColor(23, 54, 51, 1) : WFColor(16, 38, 35, 1); }
-static NSColor *WFOrbFg(BOOL d) { (void)d; return WFColor(244, 255, 252, 1); }
-static NSColor *WFDotRing(BOOL d) { return d ? WFColor(24, 38, 40, 1) : WFColor(243, 250, 248, 1); }
-static NSColor *WFTrack(BOOL d) { return d ? WFColor(127, 140, 137, 0.38) : WFColor(127, 140, 137, 0.32); }
+static NSColor *WFNS(WFColorSpec c) {
+    return WFColor(c.r, c.g, c.b, c.a);
+}
+
+#ifdef WF_UI_DEBUG_SNAPSHOT
+static int g_wfDebugReduceTransparency = -1;
+static int g_wfDebugIncreaseContrast = -1;
+#endif
+
+static BOOL WFReduceTransparency(void) {
+#ifdef WF_UI_DEBUG_SNAPSHOT
+    if (g_wfDebugReduceTransparency >= 0) {
+        return g_wfDebugReduceTransparency != 0;
+    }
+#endif
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceTransparency;
+}
+
+static BOOL WFIncreaseContrast(void) {
+#ifdef WF_UI_DEBUG_SNAPSHOT
+    if (g_wfDebugIncreaseContrast >= 0) {
+        return g_wfDebugIncreaseContrast != 0;
+    }
+#endif
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldIncreaseContrast;
+}
+
+static WFThemeOpts WFCurrentThemeOpts(BOOL dark) {
+    WFThemeOpts opts;
+    opts.dark = dark ? 1 : 0;
+    opts.reduce_transparency = WFReduceTransparency() ? 1 : 0;
+    opts.increase_contrast = WFIncreaseContrast() ? 1 : 0;
+    return opts;
+}
+
+static NSColor *WFInk(BOOL d) { return WFNS(wf_ink(d)); }
+static NSColor *WFMuted(BOOL d) { return WFNS(wf_muted(d)); }
+static NSColor *WFFaint(BOOL d) { return WFNS(wf_faint(d)); }
+static NSColor *WFAccent(BOOL d) { return WFNS(wf_accent(d)); }
+static NSColor *WFAccentInk(BOOL d) { return WFNS(wf_accent_ink(d)); }
+static NSColor *WFAccentSoft(BOOL d) { return WFNS(wf_accent_soft(d)); }
+static NSColor *WFWarm(BOOL d) { return WFNS(wf_warm(d)); }
+static NSColor *WFWarmSoft(BOOL d) { return WFNS(wf_warm_soft(d)); }
+static NSColor *WFCard(BOOL d) { return WFNS(wf_card(d)); }
+static NSColor *WFCardStrong(BOOL d) { return WFNS(wf_card_strong(d)); }
+static NSColor *WFGlassStrong(BOOL d) { return WFNS(wf_glass_strong(d)); }
+static NSColor *WFOrbA(BOOL d) { return WFNS(wf_orb_a(d)); }
+static NSColor *WFOrbB(BOOL d) { return WFNS(wf_orb_b(d)); }
+static NSColor *WFOrbFg(BOOL d) { return WFNS(wf_orb_fg(d)); }
+static NSColor *WFDotRing(BOOL d) { return WFNS(wf_dot_ring(d)); }
+static NSColor *WFTrack(BOOL d) { return WFNS(wf_track(d)); }
 static NSColor *WFSpark(BOOL d, NSString *mood) {
-    BOOL weak = [mood isEqualToString:@"weak"];
-    if (weak) {
-        return d ? WFColor(240, 171, 99, 1) : WFColor(208, 132, 55, 1);
+    if ([mood isEqualToString:@"weak"]) {
+        return WFNS(wf_spark_weak(d));
     }
     return WFAccent(d);
+}
+
+static NSColor *WFBaseColor(BOOL d) {
+    WFThemeOpts opts = WFCurrentThemeOpts(d);
+    return WFNS(wf_panel_base_for(&opts));
+}
+
+static NSColor *WFCardBorder(BOOL d) {
+    return WFNS(wf_card_border(d, WFIncreaseContrast() ? 1 : 0));
+}
+
+static NSColor *WFHairline(BOOL d) {
+    return WFNS(wf_hairline(d, WFIncreaseContrast() ? 1 : 0));
+}
+
+static BOOL WFIsDarkAppearance(NSAppearance *appearance) {
+    NSString *name = [appearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+    return [name isEqualToString:NSAppearanceNameDarkAqua];
 }
 
 // MARK: - Drawing helpers
@@ -190,7 +243,7 @@ static void WFDrawKnob(NSRect rect) {
     shadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.28];
     [NSGraphicsContext saveGraphicsState];
     [shadow set];
-    [[NSColor whiteColor] setFill];
+    [WFNS(wf_knob()) setFill];
     [[NSBezierPath bezierPathWithOvalInRect:rect] fill];
     [NSGraphicsContext restoreGraphicsState];
 }
@@ -228,6 +281,41 @@ static NSImage *WFMakeStatusBarsImage(void) {
     img.template = YES;
     return img;
 }
+
+// MARK: - Base view
+
+// The panel and notch both draw this same opaque-enough base over the material,
+// so the backdrop can no longer change the surfaces text sits on.
+@interface WFBaseView : NSView
+@end
+
+@implementation WFBaseView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.backgroundColor = [NSColor clearColor].CGColor;
+    }
+    return self;
+}
+
+- (BOOL)isFlipped { return YES; }
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    BOOL dark = WFIsDarkAppearance(self.effectiveAppearance);
+    NSColor *base = WFBaseColor(dark);
+    [base setFill];
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+}
+
+@end
 
 // MARK: - Content view
 
@@ -267,8 +355,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
 - (BOOL)acceptsFirstResponder { return YES; }
 
 - (BOOL)darkMode {
-    NSString *name = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
-    return [name isEqualToString:NSAppearanceNameDarkAqua];
+    return WFIsDarkAppearance(self.effectiveAppearance);
 }
 
 - (void)viewDidChangeEffectiveAppearance {
@@ -425,8 +512,6 @@ static NSImage *WFMakeStatusBarsImage(void) {
         return;
     }
     BOOL dark = [self darkMode];
-    [[NSColor colorWithWhite:1.0 alpha:(dark ? 0.04 : 0.16)] setFill];
-    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
     [self drawTopline:dark model:m];
     if ([WFStr(m[@"mode"]) isEqualToString:@"live"]) {
         [self drawLive:dark model:m];
@@ -525,8 +610,8 @@ static NSImage *WFMakeStatusBarsImage(void) {
 
     // Hero
     NSRect hero = [self rectFor:@"hero"];
-    NSColor *heroTop = dark ? WFColor(255, 255, 255, 0.105) : WFColor(255, 255, 255, 0.74);
-    NSColor *heroBot = dark ? WFColor(255, 255, 255, 0.035) : WFColor(255, 255, 255, 0.36);
+    NSColor *heroTop = WFNS(wf_hero_top(dark));
+    NSColor *heroBot = WFNS(wf_hero_bottom(dark));
     WFFillGradientRounded(hero, 24.0, heroTop, heroBot);
     WFStrokeRounded(hero, 24.0, WFCardBorder(dark), 1.0);
 
@@ -592,7 +677,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     if (alt) {
         fill = hover ? WFCardStrong(dark) : WFCard(dark);
     } else {
-        fill = hover ? (dark ? WFColor(255, 255, 255, 0.11) : WFColor(255, 255, 255, 0.92)) : WFGlassStrong(dark);
+        fill = hover ? WFNS(wf_scan_hover(dark)) : WFGlassStrong(dark);
     }
     if (hover) {
         CGRect shadowPath = tile;
@@ -716,7 +801,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
                 WFDrawText(badgeText, badgeFont, WFAccentInk(dark), NSMakeRect(br.origin.x + 6.0, br.origin.y + 2.0, bw - 12.0, 10.0), NSTextAlignmentCenter, NSLineBreakByClipping, 0.55);
             } else {
                 WFFillStrokeRounded(br, 6.5, WFCardStrong(dark), WFHairline(dark), 1.0);
-                WFDrawText(badgeText, badgeFont, WFMuted(dark), NSMakeRect(br.origin.x + 6.0, br.origin.y + 2.0, bw - 12.0, 10.0), NSTextAlignmentCenter, NSLineBreakByClipping, 0.55);
+                WFDrawText(badgeText, badgeFont, WFInk(dark), NSMakeRect(br.origin.x + 6.0, br.origin.y + 2.0, bw - 12.0, 10.0), NSTextAlignmentCenter, NSLineBreakByClipping, 0.55);
             }
         }
         WFDrawText(WFStr(row[@"sub"]), WFFont(10.5, NSFontWeightMedium), WFMuted(dark), NSMakeRect(mainX, r.origin.y + 24.0, mainW, 14.0), NSTextAlignmentLeft, NSLineBreakByTruncatingTail, 0);
@@ -728,8 +813,8 @@ static NSImage *WFMakeStatusBarsImage(void) {
     WFFillStrokeRounded(card, 24.0, WFCard(dark), WFCardBorder(dark), 1.0);
     CGFloat cx = NSMidX(card);
     NSRect orb = NSMakeRect(cx - 26.0, card.origin.y + 18.0, 52.0, 52.0);
-    WFFillGradientCircle(orb, WFColor(109, 87, 64, 1), WFColor(43, 34, 24, 1));
-    WFDrawSymbol(@"location", NSInsetRect(orb, 14.5, 14.5), 23.0, NSFontWeightSemibold, WFColor(255, 230, 196, 1));
+    WFFillGradientCircle(orb, WFNS(wf_permission_orb_a()), WFNS(wf_permission_orb_b()));
+    WFDrawSymbol(@"location", NSInsetRect(orb, 14.5, 14.5), 23.0, NSFontWeightSemibold, WFNS(wf_permission_orb_fg()));
     CGFloat y = NSMaxY(orb) + 5.0;
     WFDrawText(@"PERMISSION NEEDED", WFFont(9.5, NSFontWeightBold), WFWarm(dark), NSMakeRect(card.origin.x + 16.0, y, 292.0, 12.0), NSTextAlignmentCenter, NSLineBreakByClipping, 1.2);
     y += 12.0 + 2.0;
@@ -743,7 +828,7 @@ static NSImage *WFMakeStatusBarsImage(void) {
     if (button.length > 0) {
         NSRect br = [self rectFor:@"location"];
         BOOL hover = [self.hoverControl isEqualToString:@"location"];
-        WFFillGradientRounded(br, 20.0, hover ? WFColor(56, 115, 107, 1) : WFOrbA(dark), hover ? WFColor(22, 52, 48, 1) : WFOrbB(dark));
+        WFFillGradientRounded(br, 20.0, hover ? WFNS(wf_permission_button_hover_a()) : WFOrbA(dark), hover ? WFNS(wf_permission_button_hover_b()) : WFOrbB(dark));
         NSFont *bf = WFFont(12.5, NSFontWeightSemibold);
         CGFloat tw = WFMeasure(button, bf, -0.1);
         CGFloat totalW = tw + 6.0 + 12.0;
@@ -764,8 +849,8 @@ static NSImage *WFMakeStatusBarsImage(void) {
     if (NSIsEmptyRect(r)) {
         return;
     }
-    NSColor *bg = dark ? WFColor(240, 250, 248, 0.94) : WFColor(17, 34, 32, 0.88);
-    NSColor *fg = dark ? WFColor(13, 28, 26, 1) : WFColor(244, 255, 252, 1);
+    NSColor *bg = WFNS(wf_notice_bg(dark));
+    NSColor *fg = WFNS(wf_notice_fg(dark));
     WFFillRounded(r, 14.0, bg);
     WFDrawText(notice, WFFont(11.0, NSFontWeightSemibold), fg, NSMakeRect(r.origin.x + 13.0, r.origin.y + 7.0, r.size.width - 26.0, 14.0), NSTextAlignmentCenter, NSLineBreakByTruncatingTail, 0);
 }
@@ -822,7 +907,9 @@ static NSImage *WFMakeStatusBarsImage(void) {
 @property(nonatomic, strong) NSView *root;
 @property(nonatomic, strong) NSView *shadowWrap;
 @property(nonatomic, strong) NSVisualEffectView *glass;
+@property(nonatomic, strong) WFBaseView *panelBase;
 @property(nonatomic, strong) NSVisualEffectView *notch;
+@property(nonatomic, strong) WFBaseView *notchBase;
 @property(nonatomic, strong) WFContentView *content;
 @property(nonatomic, strong) NSDictionary *model;
 @property(nonatomic, strong) id localMonitor;
@@ -877,6 +964,9 @@ static NSImage *WFMakeStatusBarsImage(void) {
         self.notch.layer.cornerRadius = 4.0;
         self.notch.layer.masksToBounds = YES;
         self.notch.layer.borderWidth = 0.5;
+        self.notchBase = [[WFBaseView alloc] initWithFrame:NSMakeRect(0, 0, 14, 14)];
+        self.notchBase.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self.notch addSubview:self.notchBase];
         [self.root addSubview:self.notch];
 
         self.shadowWrap = [[NSView alloc] initWithFrame:NSMakeRect(WFMargin, WFMargin, WFWidth, 480)];
@@ -897,6 +987,9 @@ static NSImage *WFMakeStatusBarsImage(void) {
         self.glass.layer.masksToBounds = YES;
         self.glass.layer.borderWidth = 0.5;
         [self.shadowWrap addSubview:self.glass];
+
+        self.panelBase = [[WFBaseView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, 480)];
+        [self.glass addSubview:self.panelBase];
 
         self.content = [[WFContentView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, 480)];
         self.content.delegate = self;
@@ -924,10 +1017,24 @@ static NSImage *WFMakeStatusBarsImage(void) {
                 [strongSelf hidePanel];
             }
         }];
+        [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
+                                                               selector:@selector(onAccessibilityDisplayOptionsChanged:)
+                                                                   name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                                                                 object:nil];
         self.dark = [self.content darkMode];
         [self updateThemeChrome];
     }
     return self;
+}
+
+- (void)dealloc {
+    [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
+}
+
+- (void)onAccessibilityDisplayOptionsChanged:(NSNotification *)notification {
+    (void)notification;
+    [self updateThemeChrome];
+    [self.content setNeedsDisplay:YES];
 }
 
 - (void)setStatusTitle:(NSString *)title {
@@ -949,12 +1056,15 @@ static NSImage *WFMakeStatusBarsImage(void) {
     self.glass.layer.borderColor = [WFCardBorder(dark) CGColor];
     self.notch.layer.borderColor = [WFCardBorder(dark) CGColor];
     self.shadowWrap.layer.shadowOpacity = dark ? 0.32 : 0.14;
+    [self.panelBase setNeedsDisplay:YES];
+    [self.notchBase setNeedsDisplay:YES];
 }
 
 - (void)layoutContent {
     CGFloat h = self.content.computedHeight;
     self.shadowWrap.frame = NSMakeRect(WFMargin, WFMargin, WFWidth, h);
     self.glass.frame = NSMakeRect(0, 0, WFWidth, h);
+    self.panelBase.frame = NSMakeRect(0, 0, WFWidth, h);
     self.content.frame = NSMakeRect(0, 0, WFWidth, h);
     self.notch.frame = NSMakeRect(WFMargin + WFWidth - 36.0 - 7.0, WFMargin + h - 7.0, 14.0, 14.0);
     self.notch.frameCenterRotation = 45.0;
@@ -1167,12 +1277,16 @@ int wf_ui_debug_snapshot(const char *json, const char *path, int dark) {
             return 1;
         }
         WFContentView *content = [[WFContentView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, 10)];
-        content.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        NSAppearance *appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        content.appearance = appearance;
         [content setModelDictionary:(NSDictionary *)obj];
         CGFloat h = content.computedHeight;
         NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, h)];
         container.wantsLayer = YES;
         container.layer.backgroundColor = (dark ? WFColor(16, 28, 30, 1) : WFColor(235, 244, 242, 1)).CGColor;
+        WFBaseView *base = [[WFBaseView alloc] initWithFrame:NSMakeRect(0, 0, WFWidth, h)];
+        base.appearance = appearance;
+        [container addSubview:base];
         content.frame = NSMakeRect(0, 0, WFWidth, h);
         [container addSubview:content];
         [container layoutSubtreeIfNeeded];
