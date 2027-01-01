@@ -188,7 +188,7 @@ if ($ZipPath) {
     if ($dlls.Count -gt 0) {
         Fail "package zip contains DLL(s), which must not be shipped: $($dlls -join ', ')"
     }
-    $expected = @('config.example.json', 'readme.txt', 'whyfy.exe') | Sort-Object
+    $expected = @('LICENSE', 'config.example.json', 'readme.txt', 'whyfy.exe') | Sort-Object
     if (($entries -join ',') -ne ($expected -join ',')) {
         Fail "package zip entries are '$($entries -join ', ')', expected '$($expected -join ', ')'"
     }

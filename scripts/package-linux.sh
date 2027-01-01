@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Package a Linux x64 release build of Whyfy:
 #   whyfy-<version>-linux-x64.tar.gz  (binary, desktop entry, icon, config
-#                                      example, readme, install/uninstall)
+#                                      example, readme, license,
+#                                      install/uninstall)
 #   whyfy_<version>_amd64.deb         (same app files for apt)
 # plus a .sha256 file for each, versioned from VERSION.
 #
@@ -35,6 +36,7 @@ for tool in tar gzip sha256sum dpkg-deb install sed awk du find mktemp; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is required."
 done
 for file in \
+    "$ROOT/LICENSE" \
     "$ROOT/packaging/linux/whyfy.desktop" \
     "$ROOT/packaging/linux/whyfy.svg" \
     "$ROOT/packaging/linux/whyfy.png" \
@@ -81,6 +83,7 @@ install -m 0644 "$ROOT/packaging/linux/whyfy.png" \
 install -m 0644 "$ROOT/packaging/linux/whyfy.1" "$tarbase/share/man/man1/whyfy.1"
 install -m 0644 "$ROOT/install/config.example.json" \
     "$tarbase/share/doc/whyfy/config.example.json"
+install -m 0644 "$ROOT/LICENSE" "$tarbase/LICENSE"
 sed "s/@VERSION@/${version}/g" "$ROOT/packaging/linux/README.txt" > "$tarbase/README.txt"
 install -m 0755 "$ROOT/packaging/linux/install.sh" "$tarbase/install.sh"
 install -m 0755 "$ROOT/packaging/linux/uninstall.sh" "$tarbase/uninstall.sh"

@@ -44,6 +44,7 @@ try {
     $readme = $readme.Replace('@VERSION@', $version)
     [System.IO.File]::WriteAllText((Join-Path $stage 'readme.txt'), $readme, [System.Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath (Join-Path $repo 'install/config.example.json') -Destination (Join-Path $stage 'config.example.json')
+    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE')
 
     $zipName = "whyfy-$version-windows-x64.zip"
     $zipPath = Join-Path $outPath $zipName
@@ -58,7 +59,7 @@ try {
         if ($dlls.Count -gt 0) {
             throw "zip contains DLL(s) that must not be shipped: $($dlls -join ', ')"
         }
-        $expected = @('config.example.json', 'readme.txt', 'whyfy.exe') | Sort-Object
+        $expected = @('LICENSE', 'config.example.json', 'readme.txt', 'whyfy.exe') | Sort-Object
         if (($names -join ',') -ne ($expected -join ',')) {
             throw "zip entries are '$($names -join ', ')', expected '$($expected -join ', ')'"
         }
