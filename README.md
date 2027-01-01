@@ -68,7 +68,7 @@ the app:
 curl -fsSL https://raw.githubusercontent.com/inuoshios/whyfy/main/scripts/install.sh | sh
 ```
 
-The installer also accepts `WHYFY_VERSION=1.1.0` to pin a release and
+The installer also accepts `WHYFY_VERSION=1.1.1` to pin a release and
 `WHYFY_NO_OPEN=1` to skip opening the app.
 
 Or download the DMG or ZIP from
