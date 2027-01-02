@@ -1,0 +1,304 @@
+name: Proof INSTALL.md on Windows and macOS
+
+on:
+  push:
+    branches:
+      - proof/install-md-windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-install-md-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows PowerShell 5.1
+            shell: powershell
+            expected_major: "5"
+          - label: PowerShell 7
+            shell: pwsh
+            expected_major: "7"
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run INSTALL.md PowerShell blocks
+        shell: ${{ matrix.shell }}
+        env:
+          EXPECTED_MAJOR: ${{ matrix.expected_major }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          $major = [int]$PSVersionTable.PSVersion.Major
+          Write-Host "SHELL_VERSION=$($PSVersionTable.PSVersion) MAJOR=$major EXPECTED=$env:EXPECTED_MAJOR"
+          if ("$major" -ne "$env:EXPECTED_MAJOR") {
+              throw "Expected PowerShell major $env:EXPECTED_MAJOR, got $major"
+          }
+
+          $installMd = Join-Path (Get-Location).Path 'INSTALL.md'
+          $lines = Get-Content -LiteralPath $installMd
+          $fence = ([string][char]96) * 3
+          $blocks = New-Object System.Collections.Generic.List[object]
+          $inBlock = $false
+          $lang = ''
+          $buf = New-Object System.Collections.Generic.List[string]
+          foreach ($line in $lines) {
+              if (-not $inBlock) {
+                  $trim = $line.TrimStart()
+                  if ($trim.StartsWith($fence)) {
+                      $lang = $trim.Substring(3).Trim()
+                      $inBlock = $true
+                      $buf.Clear()
+                  }
+              } else {
+                  if ($line.Trim() -eq $fence) {
+                      $text = (($buf.ToArray()) -join "`n") + "`n"
+                      $blocks.Add([pscustomobject]@{ Lang = $lang; Text = $text })
+                      $inBlock = $false
+                  } else {
+                      $buf.Add($line)
+                  }
+              }
+          }
+          $psBlocks = @($blocks | Where-Object { $_.Lang -eq 'powershell' })
+          if ($psBlocks.Count -ne 6) {
+              throw "Expected 6 powershell blocks in INSTALL.md, found $($psBlocks.Count)"
+          }
+
+          $tmp = Join-Path $env:RUNNER_TEMP ("install-md-proof-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $paths = @{}
+          for ($i = 0; $i -lt $psBlocks.Count; $i++) {
+              $n = $i + 1
+              $p = Join-Path $tmp ("ps-block-{0}.ps1" -f $n)
+              $enc = New-Object System.Text.UTF8Encoding -ArgumentList $false
+              [System.IO.File]::WriteAllText($p, $psBlocks[$i].Text, $enc)
+              $paths[$n] = $p
+              $hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+              Write-Host "EXTRACTED_BLOCK=$n SHA256=$hash"
+          }
+
+          function Invoke-InstallMdBlock([int]$Number, [string]$Label) {
+              Write-Host "=== BLOCK $Number: $Label ==="
+              . ($paths[$Number])
+              Write-Host "=== BLOCK_OK $Number: $Label ==="
+          }
+
+          Write-Host "=== STEP detection (block 3) ==="
+          Invoke-InstallMdBlock 3 'Windows detection'
+
+          Write-Host "=== STEP existing-install-before (block 6) ==="
+          $before = & { . ($paths[6]) } 2>&1 | Out-String
+          $beforeText = $before.Trim()
+          Write-Host "EXISTING_BEFORE=[$beforeText]"
+          if ($beforeText) {
+              throw "Expected no existing Whyfy before install, got: $beforeText"
+          }
+
+          Write-Host "=== STEP install (block 10) ==="
+          Invoke-InstallMdBlock 10 'Windows install'
+          $dest = Join-Path $env:LOCALAPPDATA 'Programs\Whyfy'
+          $exe = Join-Path $dest 'whyfy.exe'
+          if (-not (Test-Path -LiteralPath $exe)) {
+              throw "whyfy.exe was not installed at $exe"
+          }
+          Write-Host "INSTALLED_EXE=$exe"
+
+          Write-Host "=== STEP existing-install-after (block 6) ==="
+          $after = & { . ($paths[6]) } 2>&1 | Out-String
+          $afterText = $after.Trim()
+          Write-Host "EXISTING_AFTER=[$afterText]"
+          if ($afterText -notmatch 'found: ' -or $afterText -notmatch 'whyfy\.exe') {
+              throw "Existing-install check did not find the installed Whyfy: $afterText"
+          }
+          if ($afterText -notmatch '1\.1\.1') {
+              throw "Existing-install check did not report version 1.1.1: $afterText"
+          }
+
+          Write-Host "=== STEP version-helper (block 11) ==="
+          Invoke-InstallMdBlock 11 'Version via Invoke-WhyfyCli'
+          if ($r.ExitCode -ne 0) { throw "Version helper exit $($r.ExitCode): $($r.Err)" }
+          if ($r.Out -ne 'whyfy 1.1.1 (Blood)') { throw "Unexpected version output: [$($r.Out)]" }
+          if ($r.Err) { throw "Unexpected version stderr: [$($r.Err)]" }
+          Write-Host "VERSION_HELPER_OK OUT=[$($r.Out)] EXIT=$($r.ExitCode) ERR=[$($r.Err -eq '')]"
+
+          Write-Host "=== STEP direct-amp-version ==="
+          Push-Location -LiteralPath $dest
+          try {
+              $global:LASTEXITCODE = 4242
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              & .\whyfy.exe --version
+              $plainElapsed = $sw.ElapsedMilliseconds
+              $plainCode = $LASTEXITCODE
+              Write-Host "DIRECT_AMP_PLAIN_LASTEXITCODE=[$plainCode] ELAPSED_MS=$plainElapsed"
+              Start-Sleep -Seconds 1
+              Write-Host "DIRECT_AMP_PLAIN_AFTER_SLEEP_LASTEXITCODE=[$LASTEXITCODE]"
+              $global:LASTEXITCODE = 4242
+              $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
+              $captured = & .\whyfy.exe --version 2>&1
+              $capElapsed = $sw2.ElapsedMilliseconds
+              $capCode = $LASTEXITCODE
+              $capturedText = (@($captured) | ForEach-Object { "$_" }) -join '|'
+              Write-Host "DIRECT_AMP_CAPTURED_OUTPUT=[$capturedText] LASTEXITCODE=[$capCode] ELAPSED_MS=$capElapsed"
+          } finally {
+              Pop-Location
+          }
+          $lingering = @(Get-Process -Name whyfy -ErrorAction SilentlyContinue)
+          Write-Host "DIRECT_AMP_LINGERING_PROCESSES=$($lingering.Count)"
+
+          Write-Host "=== STEP status-not-running (block 12) ==="
+          Invoke-InstallMdBlock 12 'Status while not running'
+          if ($r.ExitCode -ne 1) { throw "Expected status exit 1, got $($r.ExitCode)" }
+          if ($r.Out -ne 'Whyfy is not running (no status file). Start Whyfy first.') {
+              throw "Unexpected not-running status output: [$($r.Out)]"
+          }
+          Write-Host "STATUS_NOT_RUNNING_OK OUT=[$($r.Out)] EXIT=$($r.ExitCode)"
+
+          Write-Host "=== STEP start-and-process (block 16) ==="
+          Invoke-InstallMdBlock 16 'Start and process check'
+          $procs = @(Get-Process -Name whyfy -ErrorAction SilentlyContinue)
+          if ($procs.Count -ne 1) { throw "Expected 1 whyfy process after start, got $($procs.Count)" }
+          Write-Host "PROCESS_CHECK_OK ID=$($procs[0].Id) START=$($procs[0].StartTime.ToString('o')) PATH=$($procs[0].Path)"
+
+          $statusFile = Join-Path $env:LOCALAPPDATA 'Whyfy\status.txt'
+          $deadline = (Get-Date).AddSeconds(15)
+          while (-not (Test-Path -LiteralPath $statusFile) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 250
+          }
+          if (-not (Test-Path -LiteralPath $statusFile)) { throw "status.txt was not written" }
+          Write-Host "STATUS_FILE_EXISTS=$statusFile"
+
+          Write-Host "=== STEP status-running (block 12) ==="
+          Invoke-InstallMdBlock 12 'Status while running'
+          Write-Host "STATUS_RUNNING_RAW_OUT=[$($r.Out)] EXIT=[$($r.ExitCode)] ERR=[$($r.Err)]"
+          if ($r.ExitCode -ne 0) { throw "Expected status exit 0 while running, got $($r.ExitCode)" }
+          if ($r.Out -notmatch 'permission: ') { throw "Status while running has no permission line: [$($r.Out)]" }
+          if ($r.Out -notmatch 'power: ') { throw "Status while running has no power line: [$($r.Out)]" }
+          Write-Host "STATUS_RUNNING_OK"
+
+          Write-Host "=== STEP quit-before-upgrade ==="
+          Stop-Process -Name whyfy -ErrorAction SilentlyContinue
+          $deadline = (Get-Date).AddSeconds(10)
+          while ((Get-Process -Name whyfy -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 200
+          }
+          if (Get-Process -Name whyfy -ErrorAction SilentlyContinue) { throw "whyfy did not stop" }
+          Write-Host "QUIT_OK"
+
+          Write-Host "=== STEP install-existing-1.1.0 ==="
+          $v110 = Join-Path $tmp 'whyfy-1.1.0-windows-x64.zip'
+          $base = 'https://github.com/inuoshios/whyfy/releases/download/v1.1.0'
+          Invoke-WebRequest -UseBasicParsing -Uri "$base/whyfy-1.1.0-windows-x64.zip" -OutFile $v110
+          Invoke-WebRequest -UseBasicParsing -Uri "$base/whyfy-1.1.0-windows-x64.zip.sha256" -OutFile "$v110.sha256"
+          $expected = ((Get-Content -Raw -LiteralPath "$v110.sha256").Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash -LiteralPath $v110 -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "1.1.0 SHA-256 mismatch" }
+          Expand-Archive -LiteralPath $v110 -DestinationPath $dest -Force
+          Invoke-InstallMdBlock 11 'Version after installing existing 1.1.0'
+          if ($r.ExitCode -ne 0 -or $r.Out -ne 'whyfy 1.1.0 (Blood)') {
+              throw "Expected 1.1.0 after downgrade, got exit=$($r.ExitCode) out=[$($r.Out)]"
+          }
+          Write-Host "DOWNGRADE_OK OUT=[$($r.Out)] EXIT=$($r.ExitCode)"
+
+          Write-Host "=== STEP start-1.1.0-and-quit ==="
+          Invoke-InstallMdBlock 16 'Start 1.1.0 and process check'
+          $oldProcs = @(Get-Process -Name whyfy -ErrorAction SilentlyContinue)
+          if ($oldProcs.Count -ne 1) { throw "Expected 1 old whyfy process, got $($oldProcs.Count)" }
+          Stop-Process -Name whyfy -ErrorAction SilentlyContinue
+          $deadline = (Get-Date).AddSeconds(10)
+          while ((Get-Process -Name whyfy -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 200
+          }
+          if (Get-Process -Name whyfy -ErrorAction SilentlyContinue) { throw "old whyfy did not stop" }
+          Write-Host "OLD_1_1_0_STOPPED_OK"
+
+          Write-Host "=== STEP upgrade-over-1.1.0 (block 10) ==="
+          Invoke-InstallMdBlock 10 'Windows install upgrade over 1.1.0'
+
+          Write-Host "=== STEP start-upgraded-and-process (block 16) ==="
+          Invoke-InstallMdBlock 16 'Start upgraded copy and process check'
+          $newProcs = @(Get-Process -Name whyfy -ErrorAction SilentlyContinue)
+          if ($newProcs.Count -ne 1) { throw "Expected 1 upgraded whyfy process, got $($newProcs.Count)" }
+          Write-Host "UPGRADE_PROCESS_OK ID=$($newProcs[0].Id) START=$($newProcs[0].StartTime.ToString('o')) PATH=$($newProcs[0].Path)"
+
+          $deadline = (Get-Date).AddSeconds(15)
+          while (-not (Test-Path -LiteralPath $statusFile) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 250
+          }
+          Write-Host "=== STEP version-after-upgrade (block 11) ==="
+          Invoke-InstallMdBlock 11 'Version after upgrade'
+          if ($r.ExitCode -ne 0 -or $r.Out -ne 'whyfy 1.1.1 (Blood)') {
+              throw "Expected 1.1.1 after upgrade, got exit=$($r.ExitCode) out=[$($r.Out)]"
+          }
+          Write-Host "UPGRADE_VERSION_OK OUT=[$($r.Out)] EXIT=$($r.ExitCode)"
+
+          Write-Host "=== STEP uninstall ==="
+          Stop-Process -Name whyfy -ErrorAction SilentlyContinue
+          $deadline = (Get-Date).AddSeconds(10)
+          while ((Get-Process -Name whyfy -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 200
+          }
+          if (Get-Process -Name whyfy -ErrorAction SilentlyContinue) { throw "whyfy did not stop before uninstall" }
+          $stateDir = Join-Path $env:LOCALAPPDATA 'Whyfy'
+          if (-not (Test-Path -LiteralPath $stateDir)) { throw "expected state/log directory before uninstall" }
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          if (Test-Path -LiteralPath $dest) { throw "install folder still exists after uninstall" }
+          if (-not (Test-Path -LiteralPath $stateDir)) { throw "state/log directory was removed unexpectedly" }
+          $runValue = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Whyfy -ErrorAction SilentlyContinue
+          Write-Host "UNINSTALL_OK INSTALL_FOLDER_EXISTS=$(Test-Path -LiteralPath $dest) STATE_DIR_EXISTS=$(Test-Path -LiteralPath $stateDir) RUN_VALUE_PRESENT=$([bool]$runValue)"
+          Write-Host "=== ALL WINDOWS STEPS PASSED SHELL=PowerShell $($PSVersionTable.PSVersion) ==="
+
+  macos:
+    name: macOS detection and existing-install
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run macOS detection and existing-install blocks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re
+          text = pathlib.Path('INSTALL.md').read_text()
+          blocks = []
+          lines = text.splitlines()
+          i = 0
+          while i < len(lines):
+              m = re.match(r'^\s*```(\S*)\s*$', lines[i])
+              if m:
+                  lang = m.group(1)
+                  body = []
+                  i += 1
+                  while i < len(lines) and not re.match(r'^\s*```\s*$', lines[i]):
+                      body.append(lines[i])
+                      i += 1
+                  blocks.append((lang, '\n'.join(body) + '\n'))
+              i += 1
+          assert len(blocks) == 16, len(blocks)
+          assert blocks[0][0] == 'sh' and 'sw_vers' in blocks[0][1]
+          assert blocks[3][0] == 'sh' and 'Whyfy.app' in blocks[3][1]
+          pathlib.Path('macos-detect.sh').write_text(blocks[0][1])
+          pathlib.Path('macos-existing.sh').write_text(blocks[3][1])
+          PY
+          echo "=== macOS detection (block 1) ==="
+          sh macos-detect.sh
+          echo "=== macOS existing-install (block 4) ==="
+          out="$(sh macos-existing.sh)"
+          echo "MACOS_EXISTING_OUTPUT=[$out]"
+          test -z "$out"
+          echo "=== ALL MACOS STEPS PASSED ==="
