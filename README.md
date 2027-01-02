@@ -52,6 +52,14 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## Install
 
+### Install with an AI agent
+
+To have an AI coding agent install or upgrade Whyfy, copy this prompt:
+
+> Install Whyfy for me on this computer. Follow the instructions at
+> https://raw.githubusercontent.com/inuoshios/whyfy/main/INSTALL.md
+> and report the installed version, what you verified and what I still need to do.
+
 ### macOS (Apple Silicon)
 
 With Homebrew. Recent Homebrew versions ask you to trust a third-party tap once:
