@@ -1,10 +1,21 @@
 #!/usr/bin/env python3
-"""Fail if any job in ci.yml is missing from the CI result job's needs."""
+"""Validate that CI result covers every job and always reports a result."""
 
 from __future__ import annotations
 
 import re
 import sys
+
+JOB_LINE = re.compile(
+    r"""^  (?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+)):\s*(?:#.*)?$"""
+)
+NEEDS_ITEM = re.compile(
+    r"""\s+-\s+(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*(?:#.*)?$"""
+)
+
+
+def _matched_id(match) -> str:
+    return next(group for group in match.groups() if group is not None)
 
 
 def parse_jobs(text: str):
@@ -18,9 +29,16 @@ def parse_jobs(text: str):
             continue
         if line and not line.startswith((" ", "\t")):
             break
-        match = re.fullmatch(r"  ([A-Za-z0-9_.-]+):\s*(?:#.*)?", line)
-        if match:
-            current = match.group(1)
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith("  ") and not line.startswith("   "):
+            match = JOB_LINE.fullmatch(line)
+            if not match:
+                raise ValueError(f"line {lineno}: cannot parse job line")
+            job = _matched_id(match)
+            if job in jobs:
+                raise ValueError(f"line {lineno}: duplicate job id {job}")
+            current = job
             jobs[current] = []
             continue
         if current is not None:
@@ -55,10 +73,10 @@ def parse_needs(block):
             continue
         index += 1
         while index < len(block):
-            sub_lineno, sub = block[index]
-            item = re.fullmatch(r"\s+-\s+([A-Za-z0-9_.-]+)\s*(?:#.*)?", sub)
+            _, sub = block[index]
+            item = NEEDS_ITEM.fullmatch(sub)
             if item:
-                needs.append(item.group(1))
+                needs.append(_matched_id(item))
                 index += 1
             elif not sub.strip() or sub.lstrip().startswith("#"):
                 index += 1
@@ -69,22 +87,48 @@ def parse_needs(block):
     return needs
 
 
+def _is_always(value: str) -> bool:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    if value.startswith("${{") and value.endswith("}}"):
+        value = value[3:-2].strip()
+    return value == "always()"
+
+
+def has_always_if(block) -> bool:
+    conditions = []
+    for _, line in block:
+        match = re.fullmatch(r"    if:\s*(.*?)\s*(?:#.*)?", line)
+        if match:
+            conditions.append(match.group(1))
+    return len(conditions) == 1 and _is_always(conditions[0])
+
+
 def check_workflow(text: str) -> list[str]:
-    jobs = parse_jobs(text)
+    try:
+        jobs = parse_jobs(text)
+    except ValueError as exc:
+        return [str(exc)]
     errors = []
     if "ci-result" not in jobs:
         return ["missing ci-result job"]
+    result_block = jobs["ci-result"]
+    if not has_always_if(result_block):
+        errors.append("CI result job lacks if: always()")
     try:
-        needs = parse_needs(jobs["ci-result"])
+        needs = parse_needs(result_block)
     except ValueError as exc:
-        return [str(exc)]
+        return errors + [str(exc)]
     others = [job for job in jobs if job != "ci-result"]
     missing = [job for job in others if job not in needs]
     if missing:
         errors.append("jobs missing from CI result needs: " + ", ".join(missing))
     unknown = [job for job in needs if job not in jobs]
     if unknown:
-        errors.append("CI result needs unknown jobs: " + ", ".join(sorted(set(unknown))))
+        errors.append(
+            "CI result needs unknown jobs: " + ", ".join(sorted(set(unknown)))
+        )
     if len(needs) != len(set(needs)):
         errors.append("CI result needs contains duplicate jobs")
     return errors
@@ -98,7 +142,7 @@ def main() -> int:
         for error in errors:
             print(f"workflow check: {error}", file=sys.stderr)
         return 1
-    print("workflow check: CI result needs every job")
+    print("workflow check: CI result needs every job and has if: always()")
     return 0
 
 
