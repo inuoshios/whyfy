@@ -48,6 +48,14 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## インストール
 
+### AI エージェントでインストール
+
+AI コーディングエージェントに Whyfy をインストールまたはアップグレードさせるには、次のプロンプトをコピーしてください:
+
+> このパソコンに Whyfy をインストールしてください。次の手順に従ってください:
+> https://raw.githubusercontent.com/inuoshios/whyfy/main/INSTALL.md
+> 完了したら、インストールしたバージョン、確認した内容、私がまだ行う必要があることを報告してください。
+
 ### macOS (Apple Silicon)
 
 Homebrew を使う場合。最近の Homebrew では、サードパーティの tap を一度信頼するよう求められます:

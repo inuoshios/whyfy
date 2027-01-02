@@ -56,6 +56,14 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## Installation
 
+### Mit einem KI-Agenten installieren
+
+Damit ein KI-Programmieragent Whyfy installiert oder aktualisiert, kopieren Sie diesen Prompt:
+
+> Installieren Sie Whyfy für mich auf diesem Computer. Folgen Sie den Anweisungen unter
+> https://raw.githubusercontent.com/inuoshios/whyfy/main/INSTALL.md
+> und melden Sie die installierte Version, was Sie überprüft haben und was ich noch tun muss.
+
 ### macOS (Apple Silicon)
 
 Mit Homebrew. Neuere Homebrew-Versionen verlangen einmalig, dass Sie einem
