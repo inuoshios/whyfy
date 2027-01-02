@@ -1,3 +1,5 @@
+English | [简体中文](docs/readme/README.zh-CN.md) | [Español](docs/readme/README.es.md) | [Français](docs/readme/README.fr.md) | [Português (Brasil)](docs/readme/README.pt-BR.md) | [Deutsch](docs/readme/README.de.md) | [日本語](docs/readme/README.ja.md)
+
 # Whyfy
 
 A Wi-Fi switcher written in [Blood](https://github.com/anomalyco/blood) for
@@ -607,3 +609,5 @@ MIT. See [LICENSE](LICENSE).
 For larger changes, open an issue first. To send a change, fork the repository and
 open a pull request against `main`. Every check must pass, and the owner approves
 before merging. Do not put real network names in code, logs or screenshots.
+Translations live in `docs/readme`; a change to the English README need not update
+them all in the same pull request.
