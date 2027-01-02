@@ -90,8 +90,8 @@ Descarga la última versión de
 [GitHub Releases](https://github.com/inuoshios/whyfy/releases) y compruébala
 primero con su archivo `.sha256`. Usa `whyfy_<version>_amd64.deb` en Ubuntu y
 Debian, o `whyfy-<version>-linux-x64.tar.gz` en cualquier distribución
-compatible, incluida Fedora. Whyfy usa NetworkManager para leer y unirse a redes,
-y solo se une a conexiones ya guardadas en NetworkManager.
+compatible, incluida Fedora. Whyfy usa NetworkManager para leer y conectarse a redes,
+y solo se conecta a conexiones ya guardadas en NetworkManager.
 
 Desde el `.deb`:
 
@@ -260,8 +260,8 @@ que hay una radio presente pero está apagada.
 
 ## Verificar las descargas
 
-Los archivos descargados tienen un archivo `.sha256` con el hash SHA-256 y el
-nombre del archivo. Comprueba la descarga antes de ejecutarla o instalarla. Si el
+Cada descarga tiene un archivo `.sha256` con el hash SHA-256 y el nombre del
+archivo. Comprueba la descarga antes de ejecutarla o instalarla. Si el
 hash no coincide, borra la descarga y vuelve a obtenerla.
 
 En Linux, pon la descarga y su archivo `.sha256` en la misma carpeta y ejecuta:
@@ -382,7 +382,7 @@ siga siendo legible sobre cualquier ventana:
   y una minigráfica de la señal de 16 segundos. El color pasa del verde azulado al
   ámbar cálido cuando la señal es débil.
 - **Scan now / Reconnect tiles** (azulejos Escanear ahora / Reconectar): actualiza
-  las redes cercanas o se une inmediatamente a la red permitida más fuerte
+  las redes cercanas o se conecta inmediatamente a la red permitida más fuerte
   (funciona incluso con Auto switch desactivado).
 - **Auto switch card** (tarjeta de cambio automático): activa o desactiva el
   cambio automático; su texto muestra qué está haciendo Whyfy (`watching saved
@@ -393,7 +393,7 @@ siga siendo legible sobre cualquier ventana:
   permitidas más fuertes de la última exploración, con barras de señal, RSSI y
   etiquetas de estado (`Connected` (Conectado), `Best` (Mejor)). Durante una
   mejora, la fila objetivo muestra cuánto más fuerte es y si está confirmando o
-  uniéndose.
+  conectándose.
 - **Start at login pill** (botón tipo píldora Start at login): activa o desactiva
   el elemento de inicio.
 - **Logs button and Quit pill** (botón de registros y botón tipo píldora Quit).
@@ -401,25 +401,25 @@ siga siendo legible sobre cualquier ventana:
   cuando falta el acceso a la ubicación o se ha denegado, con un botón
   **Open Location Settings…** (Abrir ajustes de ubicación…).
 
-Los avisos breves (resultados de unión, resultados de exploración, errores de
-configuración) aparecen como una pequeña píldora sobre el pie. Explorar y unirse
-nunca bloquean el panel emergente: una unión lo sigue actualizando y no puede
-iniciarse una segunda unión hasta que termine la primera.
+Los avisos breves (resultados de conexión, resultados de exploración, errores de
+configuración) aparecen como una pequeña píldora sobre el pie. Explorar y
+conectarse nunca bloquean el panel emergente: una conexión lo sigue actualizando
+y no puede iniciarse una segunda conexión hasta que termine la primera.
 
 ## Cómo funciona el cambio de red
 
 Las reglas viven en `core.blood` y son independientes del sistema operativo. Cada
 exploración produce una observación; el monitor devuelve "no hacer nada" o
-"unirse a este SSID".
+"conectarse a este SSID".
 
 1. **Wi-Fi is off** (Wi-Fi desactivado): Whyfy nunca activa el Wi-Fi, ni cambia de
    red, ni explora. El menú indica que el Wi-Fi está desactivado hasta que lo
    vuelvas a activar.
-2. **Failed join backoff** (espera tras un fallo de unión): tras una unión fallida
+2. **Failed join backoff** (espera tras un fallo de conexión): tras una conexión fallida
    espera 30 s, duplicándose con cada fallo hasta 5 minutos. Las exploraciones se
    pausan durante la espera; las acciones manuales siguen funcionando.
-3. **Disconnected** (sin conexión): únete inmediatamente a la red permitida más
-   fuerte de la exploración. El tiempo de enfriamiento no retrasa la reconexión.
+3. **Disconnected** (sin conexión): conéctate inmediatamente a la red permitida
+   más fuerte de la exploración. El tiempo de enfriamiento no retrasa la reconexión.
 4. **Connected** (conectado): solo mejora cuando se cumple todo esto:
    - la red permitida más fuerte es un SSID distinto;
    - es al menos `switch_threshold_dbm` mejor que la red actual **en la misma
@@ -428,7 +428,7 @@ exploración produce una observación; el monitor devuelve "no hacer nada" o
      escala y nunca se compara con los valores de exploración. Si el SSID actual
      falta en la exploración (o solo tiene RSSI 0), esa exploración ni cambia de
      red ni cuenta como confirmación, y se reinicia cualquier candidato pendiente;
-   - ha pasado el tiempo de enfriamiento tras la última unión correcta;
+   - ha pasado el tiempo de enfriamiento tras la última conexión correcta;
    - fue la red permitida más fuerte en `confirm_scans` exploraciones consecutivas.
 
 Las redes permitidas son la **lista blanca** cuando no está vacía; si no, tus
@@ -480,8 +480,8 @@ valores predeterminados.
 |---|---|---|---|
 | `scan_interval` | `"5s"` | `250ms` a `1h`, o segundos como número | Tiempo entre exploraciones |
 | `switch_threshold_dbm` | `10` | entero `1`–`60` | Ganancia mínima de RSSI para justificar una mejora |
-| `cooldown_period` | `"5m"` | `1s` a `24h`, o segundos como número | Espera tras una unión correcta antes de otra mejora |
-| `whitelist` | `[]` | hasta 64 SSID, cada uno de 1–32 bytes | Solo se pueden unir estos SSID; vacío significa usar las redes guardadas |
+| `cooldown_period` | `"5m"` | `1s` a `24h`, o segundos como número | Espera tras una conexión correcta antes de otra mejora |
+| `whitelist` | `[]` | hasta 64 SSID, cada uno de 1–32 bytes | Solo se permite conectarse a estos SSID; vacío significa usar las redes guardadas |
 | `confirm_scans` | `3` | entero `1`–`20` | Exploraciones consecutivas más fuertes antes de una mejora |
 | `apple_provider` | `false` | booleano | Aceptado e ignorado para configuraciones antiguas |
 
@@ -489,7 +489,7 @@ Las duraciones aceptan cadenas como `"300ms"`, `"1m30s"`, `"1.5s"` y `"1h"`.
 Los números son segundos.
 
 Una entrada de la lista blanca también debe ser una red guardada en el sistema
-para poder unirse sin contraseña: una red guardada de macOS, una conexión
+para poder conectarse sin contraseña: una red guardada de macOS, una conexión
 guardada de NetworkManager en Linux o un perfil Wi-Fi guardado en Windows. La
 lista blanca solo limita lo que Whyfy puede elegir.
 
@@ -543,7 +543,7 @@ Objective-C para las API de macOS y archivos C para las API de Linux y Windows.
 ├── runtime_tests.blood     # 20 pruebas del bucle de ejecución y arranque
 ├── version_tests.blood     # 1 prueba de consistencia de VERSION
 ├── LICENSE                 # licencia MIT
-├── native/whyfy.m          # CoreLocation, CoreWLAN, unión con CoreWiFi, registros, elemento de inicio
+├── native/whyfy.m          # CoreLocation, CoreWLAN, conexión con CoreWiFi, registros, elemento de inicio
 ├── native/whyfy_ui.m       # panel AppKit personalizado: dibujo, hit testing, elemento de estado
 ├── native/whyfy_mac_theme.h  # paleta del panel de macOS compartida con la prueba de contraste
 ├── native/whyfy_panel_toggle.h  # política de alternancia y hit testing del panel de la barra de menús
@@ -556,7 +556,7 @@ Objective-C para las API de macOS y archivos C para las API de Linux y Windows.
 │   └── CODEOWNERS          # propietario del repositorio
 ├── packaging/
 │   ├── homebrew/whyfy.rb
-│   ├── linux/              # metadatos .deb y tarball, readmes, instalación/desinstalación
+│   ├── linux/              # metadatos .deb y tarball, archivos readme, instalación/desinstalación
 │   └── windows/readme.txt
 ├── install/
 │   ├── app/Info.plist      # metadatos del paquete LSUIElement + texto de uso de ubicación
@@ -584,7 +584,7 @@ directamente con la ABI de C, así que el proyecto no depende del paquete `objc`
 de Blood (que es solo para el espacio de trabajo y se rechaza para paquetes
 externos en el momento de escribir esto).
 
-Las exploraciones y uniones usan manejadores opacos creados por la capa nativa y
+Las exploraciones y conexiones usan manejadores opacos creados por la capa nativa y
 consultados desde Blood mientras `ui_pump` mantiene vivo el bucle de ejecución
 entre medias. `monitor.decide` permanece puro, y por eso las reglas de cambio se
 prueban sin Wi-Fi real.
@@ -616,7 +616,7 @@ cualquier dato personal antes de publicar registros o capturas de pantalla.
 - **CoreWiFi es un framework privado.** Se verificó en macOS 27.2. Puede cambiar o
   desaparecer en cualquier actualización de macOS. Whyfy comprueba cada clase y
   selector antes de usarlos y recurre a `networksetup`; si ninguno de los dos
-  puede unirse, el fallo se registra con espera. Solo las redes personales (PSK)
+  puede conectarse, el fallo se registra con espera. Solo las redes personales (PSK)
   guardadas en modo sistema son elegibles para la ruta privada.
 - **El permiso de ubicación está ligado a la firma.** La firma ad-hoc pierde el
   permiso en cada recompilación, por eso la aplicación se firma con el
@@ -636,10 +636,10 @@ cualquier dato personal antes de publicar registros o capturas de pantalla.
 - **El archivo de estado puede quedar obsoleto** si la aplicación se mata en
   lugar de cerrarse; `--status` imprime lo que haya hasta que la aplicación vuelva
   a ejecutarse.
-- **Una unión fallida en Linux puede bloquear lo suficiente para que `--scan`
-  agote el tiempo de espera.** Volver a la red anterior tras una unión fallida
+- **Una conexión fallida en Linux puede bloquear lo suficiente para que `--scan`
+  agote el tiempo de espera.** Volver a la red anterior tras una conexión fallida
   puede tardar hasta unos 15 s. Si `whyfy --scan` agota el tiempo durante una
-  unión así, ejecútalo de nuevo.
+  conexión así, ejecútalo de nuevo.
 - **El hardware Wi-Fi real de Linux y Windows no está probado.** Linux se probó
   con radios simuladas y Windows solo con Wi-Fi simulado.
 - **Las pruebas cubren las reglas y la configuración, no el Wi-Fi en vivo.**

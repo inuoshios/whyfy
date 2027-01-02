@@ -154,7 +154,7 @@ whyfy --disable-login
 ```
 
 Für das `.deb` verwenden Sie `/usr/bin/whyfy --enable-login` und
-`/usr/bin/whyfy --disable-login`; für das Tarball verwenden Sie
+`/usr/bin/whyfy --disable-login`; für den Tarball verwenden Sie
 `~/.local/bin/whyfy`, falls dieses Verzeichnis nicht in Ihrem `PATH` ist. Der
 Autostart-Eintrag ist `~/.config/autostart/whyfy.desktop`.
 
@@ -246,7 +246,7 @@ So entfernen Sie Whyfy:
 
 Es gibt kein Installationsprogramm und keinen Eintrag zum Deinstallieren in den
 Windows-Einstellungen. Wenn Sie Start at login eingeschaltet und die App gelöscht
-haben, ohne es vorher auszuschalten, entfernen Sie den Wert `Whyfy` unter
+haben, ohne diese Option vorher auszuschalten, entfernen Sie den Wert `Whyfy` unter
 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 ## Wi-Fi nicht verfügbar
@@ -265,7 +265,7 @@ dass ein Funkmodul vorhanden, aber ausgeschaltet ist.
 
 ## Downloads überprüfen
 
-Die Download-Dateien haben eine `.sha256`-Datei mit dem SHA-256-Hash und dem
+Zu jeder Download-Datei gehört eine `.sha256`-Datei mit dem SHA-256-Hash und dem
 Dateinamen. Überprüfen Sie den Download, bevor Sie ihn ausführen oder
 installieren. Wenn der Hash nicht übereinstimmt, löschen Sie den Download und
 laden Sie ihn erneut herunter.
@@ -356,7 +356,7 @@ Auf Linux x86_64 baut `scripts/package-linux.sh build/whyfy` das `.tar.gz`, das
 ### Windows x64
 
 Die CI baut auf einem Windows-Runner mit Clang/LLVM, den Visual-Studio-C++-Tools
-und dem Windows SDK und verwendet das festgelegte Blood 0.0.27. Installieren Sie
+und dem Windows SDK und verwendet die festgelegte Blood-Version 0.0.27. Installieren Sie
 Blood 0.0.27 oder neuer und diese Tools und führen Sie dann im
 Repository-Wurzelverzeichnis aus:
 
@@ -448,7 +448,7 @@ Windows). Einträge mit RSSI 0, leere Namen und `<redacted>`-Namen sind nie
 Kandidaten. Doppelte SSIDs werden auf ihre stärkste BSSID zusammengefasst.
 
 Der RSSI des verbundenen Netzwerks wird überall als ein Wert angezeigt:
-Menüleisten-Titel, Hero-Karte, seine Zeile in Saved nearby, die
+Menüleistentitel, Hauptkarte, seine Zeile in Saved nearby, die
 Sparkline-Historie und `whyfy --status`. Er verwendet den stärksten Wert des
 aktuellen Netzwerks aus dem letzten Scan, wenn dieser Scan es enthält, und fällt
 sonst auf den Live-Wert der Schnittstelle zurück. Die Sparkline-Historie startet
@@ -493,7 +493,7 @@ Standardwerte werden verwendet) im Menü an und läuft mit den Standardwerten.
 | `cooldown_period` | `"5m"` | `1s` bis `24h` oder Sekunden als Zahl | Wartezeit nach einem erfolgreichen Beitritt vor einem weiteren Upgrade |
 | `whitelist` | `[]` | bis zu 64 SSIDs mit jeweils 1–32 Bytes | Nur diesen SSIDs darf beigetreten werden; leer bedeutet, gespeicherte Netzwerke zu verwenden |
 | `confirm_scans` | `3` | Ganzzahl `1`–`20` | Aufeinanderfolgende stärkere Scans vor einem Upgrade |
-| `apple_provider` | `false` | Boolean | Für alte Konfigurationen akzeptiert und ignoriert |
+| `apple_provider` | `false` | boolescher Wert | Für alte Konfigurationen akzeptiert und ignoriert |
 
 Zeitangaben akzeptieren Zeichenketten wie `"300ms"`, `"1m30s"`, `"1.5s"` und
 `"1h"`. Zahlen sind Sekunden.
@@ -567,7 +567,7 @@ Objective-C-Dateien für macOS-APIs und C-Dateien für Linux- und Windows-APIs.
 │   └── CODEOWNERS          # Repository-Eigentümer
 ├── packaging/
 │   ├── homebrew/whyfy.rb
-│   ├── linux/              # .deb- und Tarball-Metadaten, Readmes, Installation/Deinstallation
+│   ├── linux/              # .deb- und Tarball-Metadaten, Readme-Dateien, Installation/Deinstallation
 │   └── windows/readme.txt
 ├── install/
 │   ├── app/Info.plist      # LSUIElement-App-Bundle-Metadaten + Standort-Nutzungstext
@@ -584,13 +584,13 @@ Objective-C-Dateien für macOS-APIs und C-Dateien für Linux- und Windows-APIs.
 ```
 
 Blood übernimmt jede Entscheidung, die Schleife, den UI-Zustand und das CLI. In
-jedem Frame kodiert Blood ein `UiModel` (Hero-Text, Signalverlauf, automatische
+jedem Frame kodiert Blood ein `UiModel` (Haupttext, Signalverlauf, automatische
 Beschriftung, sortierte Zeilen, Hinweis) als JSON und übergibt es an
 `wf_ui_update`; das native Popover zeichnet nur dieses Modell und meldet Klicks
 als Bitmaske zurück. Es enthält keine Wechsel-Logik. Die Linux-UI ist GTK 3 mit
 Cairo/Pango-Zeichnung und einem StatusNotifierItem-Tray über GIO D-Bus; die
 Windows-UI ist Win32 mit Direct2D/DirectWrite-Zeichnung und einem
-Benachrichtigungsbereich-Symbol. Unsere eigenen `extern service`-Deklarationen
+Symbol im Benachrichtigungsbereich. Unsere eigenen `extern service`-Deklarationen
 passen direkt zur C-ABI, daher hängt das Projekt nicht vom `objc`-Paket von Blood
 ab (das nur für den Workspace gilt und zum Zeitpunkt des Schreibens für externe
 Pakete abgelehnt wird).
@@ -648,7 +648,7 @@ Screenshots veröffentlichen.
   (Genehmigung erforderlich) meldet, genehmigen Sie Whyfy unter
   **System Settings → General → Login Items** (Systemeinstellungen → Allgemein →
   Anmeldeobjekte).
-- **Die Statusdatei kann veraltet sein**, wenn die App beendet (getötet) statt
+- **Die Statusdatei kann veraltet sein**, wenn die App gewaltsam beendet statt
   ordnungsgemäß geschlossen wird; `--status` gibt aus, was darin steht, bis die App
   wieder läuft.
 - **Ein fehlgeschlagener Linux-Beitritt kann so lange blockieren, dass `--scan`
@@ -673,5 +673,5 @@ MIT. Siehe [LICENSE](../../LICENSE).
 forken Sie das Repository und öffnen Sie einen Pull Request gegen `main`. Alle
 Prüfungen müssen bestehen, und der Eigentümer genehmigt vor dem Merge. Tragen Sie
 keine echten Netzwerknamen in Code, Protokolle oder Screenshots ein. Übersetzungen
-liegen in `docs/readme`; eine Änderung an der englischen README muss nicht alle
-davon im selben Pull Request aktualisieren.
+liegen in `docs/readme`; eine Änderung an der englischen README erfordert nicht, dass alle
+davon im selben Pull Request aktualisiert werden.

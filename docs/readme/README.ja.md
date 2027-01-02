@@ -4,10 +4,7 @@
 
 # Whyfy
 
-[Blood](https://github.com/anomalyco/blood) で書かれた macOS、Linux、Windows 向けの
-Wi-Fi スイッチャーです。macOS ではメニューバーに、Linux と Windows ではシステムト
-レイに常駐し、現在の Wi-Fi 接続を監視して、受信状態が弱くなるとより強い保存済み
-ネットワークに切り替えます。接続が切れると自動的に再接続します。
+[Blood](https://github.com/anomalyco/blood) で書かれた macOS、Linux、Windows 向けの Wi-Fi スイッチャーです。macOS ではメニューバーに、Linux と Windows ではシステムトレイに常駐し、現在の Wi-Fi 接続を監視して、受信状態が弱くなるとより強い保存済みネットワークに切り替えます。接続が切れると自動的に再接続します。
 
 | システム | インストール方法 | 状態 |
 |---|---|---|
@@ -15,8 +12,7 @@ Wi-Fi スイッチャーです。macOS ではメニューバーに、Linux と W
 | Linux x64 | [GitHub Releases](https://github.com/inuoshios/whyfy/releases) から `.deb` または `.tar.gz` | 新規 |
 | Windows 10 および 11 (x64) | [GitHub Releases](https://github.com/inuoshios/whyfy/releases) から `.zip` | 実験的 |
 
-Whyfy はログイン時に起動できる単一のアプリです。別途実行したり邪魔にならないように
-したりするデーモンはありません。
+Whyfy はログイン時に起動できる単一のアプリです。別途実行したり邪魔にならないようにしたりするデーモンはありません。
 
 <p align="center">
   <picture>
@@ -48,47 +44,32 @@ export PATH="$HOME/.blood/bin:$PATH"
 ### Windows 10 および 11 (x64)
 
 - x64 上の Windows 10 または 11
-- 無料の Microsoft Visual C++ Redistributable (x64)。下の
-  [インストール](#windows-10-および-11-x64)にリンクがあります
+- 無料の Microsoft Visual C++ Redistributable (x64)。下の[インストール](#windows-10-および-11-x64)にリンクがあります
 
 ## インストール
 
 ### macOS (Apple Silicon)
 
-Homebrew を使う場合。最近の Homebrew では、サードパーティの tap を一度信頼するよう
-求められます:
+Homebrew を使う場合。最近の Homebrew では、サードパーティの tap を一度信頼するよう求められます:
 
 ```sh
 brew trust inuoshios/tap
 brew install --cask inuoshios/tap/whyfy
 ```
 
-または curl でインストールします。最新の GitHub リリースをダウンロードし、SHA-256
-チェックサムを検証し、`Whyfy.app` を `/Applications`（書き込み不可なら
-`~/Applications`）にインストールし、隔離フラグを解除し、`whyfy` CLI をリンクしてアプ
-リを開きます:
+または curl でインストールします。最新の GitHub リリースをダウンロードし、SHA-256 チェックサムを検証し、`Whyfy.app` を `/Applications`（書き込み不可なら`~/Applications`）にインストールし、隔離フラグを解除し、`whyfy` CLI をリンクしてアプリを開きます:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/inuoshios/whyfy/main/scripts/install.sh | sh
 ```
 
-インストーラーは `WHYFY_VERSION=1.1.1` でリリースを固定でき、`WHYFY_NO_OPEN=1` でア
-プリを開く処理をスキップできます。
+インストーラーは `WHYFY_VERSION=1.1.1` でリリースを固定でき、`WHYFY_NO_OPEN=1` でアプリを開く処理をスキップできます。
 
-または [GitHub Releases](https://github.com/inuoshios/whyfy/releases) から DMG また
-は ZIP をダウンロードし、`Whyfy.app` を Applications にドラッグします。現在のビルド
-は公証済みではなくローカル証明書で署名されています。Homebrew cask と curl インス
-トーラーが隔離フラグを解除します。手動でダウンロードした場合は、初回のみ
-`Whyfy.app` を右クリックして **Open**（開く）を選択してください。
+または [GitHub Releases](https://github.com/inuoshios/whyfy/releases) から DMG または ZIP をダウンロードし、`Whyfy.app` を Applications にドラッグします。現在のビルドは公証済みではなくローカル証明書で署名されています。Homebrew cask と curl インストーラーが隔離フラグを解除します。手動でダウンロードした場合は、初回のみ`Whyfy.app` を右クリックして **Open**（開く）を選択してください。
 
 ### Linux x64
 
-[GitHub Releases](https://github.com/inuoshios/whyfy/releases) から最新リリースをダ
-ウンロードし、まず `.sha256` ファイルで照合してください。Ubuntu と Debian では
-`whyfy_<version>_amd64.deb` を、Fedora を含む対応ディストリビューションでは
-`whyfy-<version>-linux-x64.tar.gz` を使用します。Whyfy は NetworkManager を使って
-ネットワークを読み取り、接続し、NetworkManager にすでに保存されている接続にのみ接続
-します。
+[GitHub Releases](https://github.com/inuoshios/whyfy/releases) から最新リリースをダウンロードし、まず `.sha256` ファイルで照合してください。Ubuntu と Debian では`whyfy_<version>_amd64.deb` を、Fedora を含む対応ディストリビューションでは`whyfy-<version>-linux-x64.tar.gz` を使用します。Whyfy は NetworkManager を使ってネットワークを読み取り、接続し、NetworkManager にすでに保存されている接続にのみ接続します。
 
 `.deb` から:
 
@@ -96,24 +77,19 @@ curl -fsSL https://raw.githubusercontent.com/inuoshios/whyfy/main/scripts/instal
 sudo apt install ./whyfy_<version>_amd64.deb
 ```
 
-これは `/usr/bin/whyfy`、デスクトップエントリ、ドキュメントをインストールします。
-アプリケーションメニューから Whyfy を起動するか、次を実行します:
+これは `/usr/bin/whyfy`、デスクトップエントリ、ドキュメントをインストールします。アプリケーションメニューから Whyfy を起動するか、次を実行します:
 
 ```sh
 /usr/bin/whyfy
 ```
 
-新しいリリースへのアップグレード: Whyfy を終了し、新しい `.deb` をダウンロードして
-`sudo apt install ./whyfy_<new-version>_amd64.deb` を実行します。削除する場合:
+新しいリリースへのアップグレード: Whyfy を終了し、新しい `.deb` をダウンロードして`sudo apt install ./whyfy_<new-version>_amd64.deb` を実行します。削除する場合:
 
 ```sh
 sudo apt remove whyfy
 ```
 
-パッケージを削除しても設定とログは保持されます。ログイン時に起動がオンになっていた
-場合は、削除する前にオフにするか、`~/.config/autostart/whyfy.desktop` を削除してくだ
-さい。`/usr/bin/whyfy` が存在しない間はこのエントリはスキップされ、再インストールす
-ると再び機能します。
+パッケージを削除しても設定とログは保持されます。ログイン時に起動がオンになっていた場合は、削除する前にオフにするか、`~/.config/autostart/whyfy.desktop` を削除してください。`/usr/bin/whyfy` が存在しない間はこのエントリはスキップされ、再インストールすると再び機能します。
 
 `.tar.gz` から:
 
@@ -123,18 +99,13 @@ cd whyfy-<version>-linux-x64
 ./install.sh
 ```
 
-`install.sh` は現在のユーザーの `~/.local` 以下にインストールし、root は不要です。
-アプリケーションメニューから Whyfy を起動するか、次を実行します:
+`install.sh` は現在のユーザーの `~/.local` 以下にインストールし、root は不要です。アプリケーションメニューから Whyfy を起動するか、次を実行します:
 
 ```sh
 ~/.local/bin/whyfy
 ```
 
-アップグレードするには Whyfy を終了し、新しいアーカイブを展開して `./install.sh` を
-再実行します。削除するには Whyfy を終了し、展開したアーカイブで `./uninstall.sh` を
-実行します。`uninstall.sh` はインストールしたファイルと自動起動エントリを削除し、
-`~/.config/whyfy` と `~/.local/state/whyfy` は保持します。両スクリプトとも root での
-実行を拒否します。
+アップグレードするには Whyfy を終了し、新しいアーカイブを展開して `./install.sh` を再実行します。削除するには Whyfy を終了し、展開したアーカイブで `./uninstall.sh` を実行します。`uninstall.sh` はインストールしたファイルと自動起動エントリを削除し、`~/.config/whyfy` と `~/.local/state/whyfy` は保持します。両スクリプトとも root での実行を拒否します。
 
 ログイン時に起動はポップオーバーで切り替えるか、次のコマンドで切り替えます:
 
@@ -143,85 +114,47 @@ whyfy --enable-login
 whyfy --disable-login
 ```
 
-`.deb` では `/usr/bin/whyfy --enable-login` と `/usr/bin/whyfy --disable-login` を使
-います。tarball では、そのディレクトリが `PATH` にない場合 `~/.local/bin/whyfy` を
-使います。自動起動エントリは `~/.config/autostart/whyfy.desktop` です。
+`.deb` では `/usr/bin/whyfy --enable-login` と `/usr/bin/whyfy --disable-login` を使います。tarball では、そのディレクトリが `PATH` にない場合 `~/.local/bin/whyfy` を使います。自動起動エントリは `~/.config/autostart/whyfy.desktop` です。
 
-設定は `~/.config/whyfy/config.json`（`XDG_CONFIG_HOME` が絶対パスの場合は
-`$XDG_CONFIG_HOME/whyfy/config.json`）から読み込まれます。ログは
-`~/.local/state/whyfy/logs/whyfy.log`（`XDG_STATE_HOME` が絶対パスの場合は
-`$XDG_STATE_HOME/whyfy/logs/whyfy.log`）に書き込まれます。サンプル設定は tarball では
-`~/.local/share/whyfy/config.example.json`、`.deb` では
-`/usr/share/doc/whyfy/config.example.json` にあります:
+設定は `~/.config/whyfy/config.json`（`XDG_CONFIG_HOME` が絶対パスの場合は`$XDG_CONFIG_HOME/whyfy/config.json`）から読み込まれます。ログは`~/.local/state/whyfy/logs/whyfy.log`（`XDG_STATE_HOME` が絶対パスの場合は`$XDG_STATE_HOME/whyfy/logs/whyfy.log`）に書き込まれます。サンプル設定は tarball では`~/.local/share/whyfy/config.example.json`、`.deb` では`/usr/share/doc/whyfy/config.example.json` にあります:
 
 ```sh
 mkdir -p ~/.config/whyfy
 cp ~/.local/share/whyfy/config.example.json ~/.config/whyfy/config.json
 ```
 
-`.deb` では代わりに
-`cp /usr/share/doc/whyfy/config.example.json ~/.config/whyfy/config.json` を実行して
-ください。
+`.deb` では代わりに`cp /usr/share/doc/whyfy/config.example.json ~/.config/whyfy/config.json` を実行してください。
 
 トレイとデスクトップに関する注意:
 
-- GNOME ではトレイに AppIndicator 拡張が必要です（Ubuntu には入っています）。これら
-  のデスクトップの公開されている動作によると、GNOME ではシングルクリックでトレイメ
-  ニューが開き、ダブルクリックでポップオーバーが開きます。KDE および同様のデスクト
-  ップではシングルクリックでポップオーバーが開きます。これらのクリック動作は想定で
-  あり、実際のデスクトップセッションではテストされていません。
+- GNOME ではトレイに AppIndicator 拡張が必要です（Ubuntu には入っています）。これらのデスクトップの公開されている動作によると、GNOME ではシングルクリックでトレイメニューが開き、ダブルクリックでポップオーバーが開きます。KDE および同様のデスクトップではシングルクリックでポップオーバーが開きます。これらのクリック動作は想定であり、実際のデスクトップセッションではテストされていません。
 - Wayland ではポップオーバーの表示位置をデスクトップが決めます。
-- 保存されたパスワードが間違っているか存在しない場合、デスクトップがパスワードを尋ね
-  ることがあります。
-- NetworkManager は信号強度を 0～100 の品質値として報告します。Whyfy はそれを
-  -100～-40 dBm にマッピングするため、約 -40 dBm より強い信号はすべて -40 と表示さ
-  れます。
-- 利用可能なトレイホストがない場合、ポップオーバーは代わりに通常のウィンドウとして
-  開きます。
+- 保存されたパスワードが間違っているか存在しない場合、デスクトップがパスワードを尋ねることがあります。
+- NetworkManager は信号強度を 0～100 の品質値として報告します。Whyfy はそれを-100～-40 dBm にマッピングするため、約 -40 dBm より強い信号はすべて -40 と表示されます。
+- 利用可能なトレイホストがない場合、ポップオーバーは代わりに通常のウィンドウとして開きます。
 
 ### Windows 10 および 11 (x64)
 
-[GitHub Releases](https://github.com/inuoshios/whyfy/releases) から
-`whyfy-<version>-windows-x64.zip` をダウンロードし、まず `.sha256` ファイルで照合し
-てください。zip には `whyfy.exe`、`readme.txt`、`config.example.json`、`LICENSE` が
-含まれています。
+[GitHub Releases](https://github.com/inuoshios/whyfy/releases) から`whyfy-<version>-windows-x64.zip` をダウンロードし、まず `.sha256` ファイルで照合してください。zip には `whyfy.exe`、`readme.txt`、`config.example.json`、`LICENSE` が含まれています。
 
-Whyfy には無料の Microsoft Visual C++ Redistributable (x64) が必要です。zip には含
-まれていませんが、多くの Windows PC にはすでにインストールされています。見つからな
-い場合、Windows は `VCRUNTIME140.dll was not found` というエラーを表示し、
-`whyfy.exe` は起動しません。Microsoft の公式リンクからインストールしてください:
+Whyfy には無料の Microsoft Visual C++ Redistributable (x64) が必要です。zip には含まれていませんが、多くの Windows PC にはすでにインストールされています。見つからない場合、Windows は `VCRUNTIME140.dll was not found` というエラーを表示し、`whyfy.exe` は起動しません。Microsoft の公式リンクからインストールしてください:
 
 <https://aka.ms/vc14/vc_redist.x64.exe>
 
-Windows ビルドはコード署名されていません。`whyfy.exe` を起動すると、Microsoft
-Defender SmartScreen が「Windows protected your PC」と表示したり、認識されていない
-アプリの起動を阻止したと通知したりすることがあります。**More info**（詳細情報）をク
-リックし、次に **Run anyway**（実行する）をクリックしてください。ブラウザーがこの
-ファイルは一般にダウンロードされていないと警告することもあります。このプロジェクト
-の GitHub Releases からダウンロードした場合にのみ保持してください。
+Windows ビルドはコード署名されていません。`whyfy.exe` を起動すると、Microsoft Defender SmartScreen が「Windows protected your PC」と表示したり、認識されていないアプリの起動を阻止したと通知したりすることがあります。**More info**（詳細情報）をクリックし、次に **Run anyway**（実行する）をクリックしてください。ブラウザーがこのファイルは一般にダウンロードされていないと警告することもあります。このプロジェクトの GitHub Releases からダウンロードした場合にのみ保持してください。
 
-フォルダー全体を展開して `whyfy.exe` を実行します。通知領域にトレイアイコンが表示さ
-れます（時計の近くの小さな矢印をクリックする必要がある場合があります）。アイコンを
-クリックしてポップオーバーを開くと、Auto switch のオン/オフ、今すぐスキャン、再接
-続、Start at login のオン/オフ、ログファイルを開く、終了ができます。Whyfy は Wi-Fi
-をオンまたはオフにすることはありません。
+フォルダー全体を展開して `whyfy.exe` を実行します。通知領域にトレイアイコンが表示されます（時計の近くの小さな矢印をクリックする必要がある場合があります）。アイコンをクリックしてポップオーバーを開くと、Auto switch のオン/オフ、今すぐスキャン、再接続、Start at login のオン/オフ、ログファイルを開く、終了ができます。Whyfy は Wi-Fi をオンまたはオフにすることはありません。
 
-Windows 11 24H2 以降では、Whyfy が Wi-Fi ネットワーク名を読み取る前に、Windows が
-位置情報へのアクセスを許可するよう求めることがあります。ポップオーバーに Location
-ボタンが表示された場合は、それをクリックして Whyfy に位置情報へのアクセスを許可し
-てください。
+Windows 11 24H2 以降では、Whyfy が Wi-Fi ネットワーク名を読み取る前に、Windows が位置情報へのアクセスを許可するよう求めることがあります。ポップオーバーに Location ボタンが表示された場合は、それをクリックして Whyfy に位置情報へのアクセスを許可してください。
 
-設定は `%APPDATA%\Whyfy\config.json` に置くことができますが必須ではありません。
-Whyfy は `%APPDATA%\Whyfy` フォルダーを作成しないので、サンプルをコピーする前に作成
-してください:
+設定は `%APPDATA%\Whyfy\config.json` に置くことができますが必須ではありません。Whyfy は `%APPDATA%\Whyfy` フォルダーを作成しないので、サンプルをコピーする前に作成してください:
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:APPDATA\Whyfy"
 Copy-Item .\config.example.json "$env:APPDATA\Whyfy\config.json"
 ```
 
-ログと実行状態は `%LOCALAPPDATA%\Whyfy` に保存されます。ログファイルは
-`%LOCALAPPDATA%\Whyfy\Logs\whyfy.log` です。ポップオーバーの Logs ボタンで開けます。
+ログと実行状態は `%LOCALAPPDATA%\Whyfy` に保存されます。ログファイルは`%LOCALAPPDATA%\Whyfy\Logs\whyfy.log` です。ポップオーバーの Logs ボタンで開けます。
 
 Whyfy を削除するには:
 
@@ -230,33 +163,17 @@ Whyfy を削除するには:
 3. Whyfy を展開したフォルダーを削除します。
 4. 必要に応じて `%APPDATA%\Whyfy` と `%LOCALAPPDATA%\Whyfy` も削除します。
 
-Windows の設定にはインストーラーもアンインストール項目もありません。Start at login
-をオンにしたままアプリを削除した場合は、
-`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` の `Whyfy` 値を
-削除してください。
+Windows の設定にはインストーラーもアンインストール項目もありません。Start at login をオンにしたままアプリを削除した場合は、`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` の `Whyfy` 値を削除してください。
 
 ## Wi-Fi を利用できない場合
 
-Linux と Windows では、Whyfy が使用可能な Wi-Fi アダプターを見つけられない場合、ま
-たは Wi-Fi サービスが実行されていない場合（Linux では NetworkManager、Windows では
-WLAN AutoConfig）に、**Wi-Fi unavailable**（Wi-Fi を利用できません）と、その下に
-**No adapter or service**（アダプターまたはサービスがありません）を表示します。
-Whyfy はどちらが原因か推測しません。この状態が続く間、Whyfy はスキャンも再接続もせ
-ず、Auto switch は一時停止し、`whyfy --scan` は
-`Scan failed: Wi-Fi unavailable: no adapter found or the Wi-Fi service is not running`
-で失敗します。Wi-Fi アダプターが有効になっているか、NetworkManager または WLAN
-AutoConfig サービスが実行されているかを確認してください。Whyfy は自動的に無線を再
-検出します。これは、無線は存在するがオフになっていることを意味する
-**Wi-Fi is off**（Wi-Fi がオフ）とは異なります。
+Linux と Windows では、Whyfy が使用可能な Wi-Fi アダプターを見つけられない場合、または Wi-Fi サービスが実行されていない場合（Linux では NetworkManager、Windows では WLAN AutoConfig）に、**Wi-Fi unavailable**（Wi-Fi を利用できません）と、その下に**No adapter or service**（アダプターまたはサービスがありません）を表示します。Whyfy はどちらが原因か推測しません。この状態が続く間、Whyfy はスキャンも再接続もせず、Auto switch は一時停止し、`whyfy --scan` は`Scan failed: Wi-Fi unavailable: no adapter found or the Wi-Fi service is not running`で失敗します。Wi-Fi アダプターが有効になっているか、NetworkManager または WLAN AutoConfig サービスが実行されているかを確認してください。Whyfy は自動的に無線を再検出します。これは、無線は存在するがオフになっていることを意味する**Wi-Fi is off**（Wi-Fi がオフ）とは異なります。
 
 ## ダウンロードの検証
 
-ダウンロードファイルには SHA-256 ハッシュとファイル名を記した `.sha256` ファイルがあ
-ります。実行またはインストールする前にダウンロードを検証してください。ハッシュが一
-致しない場合は、ダウンロードを削除して再取得してください。
+ダウンロードファイルには SHA-256 ハッシュとファイル名を記した `.sha256` ファイルがあります。実行またはインストールする前にダウンロードを検証してください。ハッシュが一致しない場合は、ダウンロードを削除して再取得してください。
 
-Linux では、ダウンロードファイルとその `.sha256` ファイルを同じフォルダーに置いて次
-を実行します:
+Linux では、ダウンロードファイルとその `.sha256` ファイルを同じフォルダーに置いて次を実行します:
 
 ```sh
 sha256sum -c whyfy_<version>_amd64.deb.sha256
@@ -284,8 +201,7 @@ Get-FileHash .\whyfy-<version>-windows-x64.zip -Algorithm SHA256
 certutil -hashfile whyfy-<version>-windows-x64.zip SHA256
 ```
 
-ハッシュは `whyfy-<version>-windows-x64.zip.sha256` の先頭部分と一致している必要があ
-ります。大文字と小文字や空白は無視します。
+ハッシュは `whyfy-<version>-windows-x64.zip.sha256` の先頭部分と一致している必要があります。大文字と小文字や空白は無視します。
 
 ## ソースからビルド
 
@@ -298,12 +214,7 @@ make install    # ビルドして ~/Applications にインストールし、ロ�
 make package    # dist/ に DMG、ZIP、チェックサム、生成した Homebrew cask をビルド
 ```
 
-`make install` はアプリを `~/Applications/Whyfy.app` に、CLI を
-`~/.local/bin/whyfy` に配置し、Whyfy をログイン項目として登録して開きます。初回起動時
-に macOS が位置情報へのアクセスを求めた場合は **Allow**（許可）をクリックします。
-macOS がログイン項目の承認が必要と表示した場合は、
-**System Settings → General → Login Items**（システム設定 → 一般 → ログイン項目）で
-承認します。
+`make install` はアプリを `~/Applications/Whyfy.app` に、CLI を`~/.local/bin/whyfy` に配置し、Whyfy をログイン項目として登録して開きます。初回起動時に macOS が位置情報へのアクセスを求めた場合は **Allow**（許可）をクリックします。macOS がログイン項目の承認が必要と表示した場合は、**System Settings → General → Login Items**（システム設定 → 一般 → ログイン項目）で承認します。
 
 その他のターゲット:
 
@@ -318,8 +229,7 @@ macOS がログイン項目の承認が必要と表示した場合は、
 
 ### Linux x64
 
-Blood 0.0.27 以降、Clang 16 以降、GTK 3 と libsystemd の開発用ヘッダーをインストー
-ルしてください。Ubuntu と Debian では:
+Blood 0.0.27 以降、Clang 16 以降、GTK 3 と libsystemd の開発用ヘッダーをインストールしてください。Ubuntu と Debian では:
 
 ```sh
 sudo apt-get update
@@ -329,19 +239,11 @@ blood build whyfy.main --release --target linux-x64 -o build/whyfy
 ./build/whyfy --version
 ```
 
-`package.blood` のインクルードパスは Debian と Ubuntu 向けのみです。Fedora でのビル
-ドは `glibconfig.h` で失敗します。他のディストリビューションではリリース版 `.tar.gz`
-を使うか、`scripts/build-linux-release.sh` でビルドしてください。このスクリプトは
-Clang 18 を入れた Ubuntu 22.04 コンテナーでビルドするため（Docker が必要）、1 つのバ
-イナリが Ubuntu 22.04 と Debian 12 だけでなく新しいディストリビューションでも動作し
-ます。Linux x86_64 では `scripts/package-linux.sh build/whyfy` が `dist/linux/` に
-`.tar.gz`、`.deb`、それぞれの `.sha256` ファイルをビルドします。
+`package.blood` のインクルードパスは Debian と Ubuntu 向けのみです。Fedora でのビルドは `glibconfig.h` で失敗します。他のディストリビューションではリリース版 `.tar.gz`を使うか、`scripts/build-linux-release.sh` でビルドしてください。このスクリプトは Clang 18 を入れた Ubuntu 22.04 コンテナーでビルドするため（Docker が必要）、1 つのバイナリが Ubuntu 22.04 と Debian 12 だけでなく新しいディストリビューションでも動作します。Linux x86_64 では `scripts/package-linux.sh build/whyfy` が `dist/linux/` に`.tar.gz`、`.deb`、それぞれの `.sha256` ファイルをビルドします。
 
 ### Windows x64
 
-CI は固定された Blood 0.0.27 を使い、Clang/LLVM、Visual Studio C++ ツール、Windows
-SDK を備えた Windows ランナー上でビルドします。Blood 0.0.27 以降とそれらのツールをイ
-ンストールし、リポジトリのルートで次を実行します:
+CI は指定された Blood 0.0.27 を使い、Clang/LLVM、Visual Studio C++ ツール、Windows SDK を備えた Windows ランナー上でビルドします。Blood 0.0.27 以降とそれらのツールをインストールし、リポジトリのルートで次を実行します:
 
 ```powershell
 blood test
@@ -355,81 +257,40 @@ Windows 用ネイティブ C テストは次で実行します:
 pwsh -File native/windows/tests/run_tests.ps1
 ```
 
-`./scripts/package-windows.ps1 -Exe build/whyfy.exe -OutDir dist` はダウンロードを
-`dist/whyfy-<version>-windows-x64.zip` として `.sha256` ファイルとともにパッケージ化
-します。
+`./scripts/package-windows.ps1 -Exe build/whyfy.exe -OutDir dist` はダウンロードを`dist/whyfy-<version>-windows-x64.zip` として `.sha256` ファイルとともにパッケージ化します。
 
 ## メニューバー
 
-`∞` ステータス項目（小さな信号バーのグリフ付き）をクリックすると Whyfy のポップオー
-バーが開きます。タイトルには `∞ −46`（現在の RSSI）、`∞ ?`（未接続またはブロック
-中）、または `∞ off`（Wi-Fi がオフ）と表示されます。
+`∞` ステータス項目（小さな信号バーのグリフ付き）をクリックすると Whyfy のポップオーバーが開きます。タイトルには `∞ −46`（現在の RSSI）、`∞ ?`（未接続またはブロック中）、または `∞ off`（Wi-Fi がオフ）と表示されます。
 
-ポップオーバーはシステムのライト/ダーク外観に従います。ほぼ不透明で、テーマ色の
-ベースをわずかなガラス調の上に重ねており、どのウィンドウ上でもテキストが読みやすく
-なっています:
+ポップオーバーはシステムのライト/ダーク外観に従います。ほぼ不透明で、テーマ色のベースをわずかなガラス調の上に重ねており、どのウィンドウ上でもテキストが読みやすくなっています:
 
-- **Current network card**（現在のネットワークカード）: 状態ドット付きの Wi-Fi
-  オーブ、ネットワーク名、信号状態、セキュリティと PHY モード、大きな RSSI、16 秒
-  の信号スパークライン。信号が弱いと色が青緑から温かいアンバーに変わります。
-- **Scan now / Reconnect tiles**（今すぐスキャン / 再接続タイル）: 近くのネットワー
-  クを更新するか、許可された最も強いネットワークにすぐ接続します（Auto switch がオ
-  フでも動作します）。
-- **Auto switch card**（自動切り替えカード）: 自動切り替えを切り替えます。キャプショ
-  ンには Whyfy が現在していることが表示されます（`watching saved networks`（保存済み
-  ネットワークを監視中）、`switching to Home 5G`（Home 5G に切り替え中）、`stronger
-  network found`（より強いネットワークを発見）、`monitoring only`（監視のみ））。
-- **Saved nearby list**（近くの保存済みネットワーク一覧）: 最新スキャンで許可された
-  上位 3 つのネットワークを、信号バー、RSSI、ステータスピル（`Connected`（接続済
-  み）、`Best`（最適））付きで表示します。アップグレード中は、対象行にどれだけ強い
-  か、確認中か接続中かを表示します。
+- **Current network card**（現在のネットワークカード）: 状態ドット付きの Wi-Fi オーブ、ネットワーク名、信号状態、セキュリティと PHY モード、大きな RSSI、16 秒の信号スパークライン。信号が弱いと色が青緑から温かいアンバーに変わります。
+- **Scan now / Reconnect tiles**（今すぐスキャン / 再接続タイル）: 近くのネットワークを更新するか、許可された最も強いネットワークにすぐ接続します（Auto switch がオフでも動作します）。
+- **Auto switch card**（自動切り替えカード）: 自動切り替えを切り替えます。キャプションには Whyfy が現在していることが表示されます（`watching saved networks`（保存済みネットワークを監視中）、`switching to Home 5G`（Home 5G に切り替え中）、`stronger network found`（より強いネットワークを発見）、`monitoring only`（監視のみ））。
+- **Saved nearby list**（近くの保存済みネットワーク一覧）: 最新スキャンで許可された上位 3 つのネットワークを、信号バー、RSSI、ステータスピル（`Connected`（接続済み）、`Best`（最適））付きで表示します。アップグレード中は、対象行にどれだけ強いか、確認中か接続中かを表示します。
 - **Start at login pill**（ログイン時に起動ピル）: ログイン項目を切り替えます。
 - **Logs button and Quit pill**（ログボタンと終了ピル）。
-- **Permission card**（権限カード）: 位置情報へのアクセスがないか拒否されている場合、
-  ライブ内容の代わりに表示され、**Open Location Settings…**（位置情報の設定を開
-  く…）ボタンがあります。
+- **Permission card**（権限カード）: 位置情報へのアクセスがないか拒否されている場合、ライブ内容の代わりに表示され、**Open Location Settings…**（位置情報の設定を開く…）ボタンがあります。
 
-短時間表示される通知（接続結果、スキャン結果、設定エラー）はフッターの上に小さなピ
-ルとして表示されます。スキャンと接続はポップオーバーをブロックしません。接続中も
-ポップオーバーは更新され続け、最初の接続が終わるまで 2 回目の接続は開始できません。
+短時間表示される通知（接続結果、スキャン結果、設定エラー）はフッターの上に小さなピルとして表示されます。スキャンと接続はポップオーバーをブロックしません。接続中もポップオーバーは更新され続け、最初の接続が終わるまで 2 回目の接続は開始できません。
 
 ## 切り替えの仕組み
 
-ルールは `core.blood` にあり、オペレーティングシステムから独立しています。各スキャン
-は 1 つの観測を返し、モニターは「何もしない」か「この SSID に接続する」のどちらかを
-返します。
+ルールは `core.blood` にあり、オペレーティングシステムから独立しています。各スキャンは 1 つの観測を返し、モニターは「何もしない」か「この SSID に接続する」のどちらかを返します。
 
-1. **Wi-Fi is off**（Wi-Fi がオフ）: Whyfy は Wi-Fi をオンにせず、切り替えもスキャン
-   もしません。Wi-Fi を再びオンにするまで、メニューは Wi-Fi がオフであることを示し
-   ます。
-2. **Failed join backoff**（接続失敗時のバックオフ）: 接続に失敗すると 30 秒待ち、
-   失敗するたびに倍になり最大 5 分です。バックオフ中はスキャンを一時停止しますが、
-   手動操作は引き続き機能します。
-3. **Disconnected**（切断）: スキャン内で許可された最も強いネットワークにすぐ接続し
-   ます。クールダウンは再接続を遅らせません。
+1. **Wi-Fi is off**（Wi-Fi がオフ）: Whyfy は Wi-Fi をオンにせず、切り替えもスキャンもしません。Wi-Fi を再びオンにするまで、メニューは Wi-Fi がオフであることを示します。
+2. **Failed join backoff**（接続失敗時のバックオフ）: 接続に失敗すると 30 秒待ち、失敗するたびに倍になり最大 5 分です。バックオフ中はスキャンを一時停止しますが、手動操作は引き続き機能します。
+3. **Disconnected**（切断）: スキャン内で許可された最も強いネットワークにすぐ接続します。クールダウンは再接続を遅らせません。
 4. **Connected**（接続済み）: 次のすべてを満たした場合にのみアップグレードします:
    - 許可された最も強いネットワークが別の SSID である。
-   - 現在のネットワークより **同じスキャンスケール上で** 少なくとも
-     `switch_threshold_dbm` 強い。どちらの値もスキャンから得て、各ネットワークの最
-     も強い BSSID を使用します。インターフェースのライブ読み取りは別のスケールであ
-     り、スキャン値と比較されることはありません。現在の SSID がスキャンにない場合
-     （または RSSI が 0 のみの場合）、そのスキャンは切り替えも確認にも数えず、保留中
-     の候補はすべてリセットされます。
+   - 現在のネットワークより **同じスキャンスケール上で** 少なくとも`switch_threshold_dbm` 強い。どちらの値もスキャンから得て、各ネットワークの最も強い BSSID を使用します。インターフェースのライブ読み取りは別のスケールであり、スキャン値と比較されることはありません。現在の SSID がスキャンにない場合（または RSSI が 0 のみの場合）、そのスキャンは切り替えも確認にも数えず、保留中の候補はすべてリセットされます。
    - 最後に成功した接続からのクールダウンが経過している。
    - `confirm_scans` 回連続のスキャンで許可された最も強いネットワークだった。
 
-許可されたネットワークは、**ホワイトリスト**が空でない場合はそれ、そうでなければ
-**保存済みシステムネットワーク**（macOS の保存済みネットワーク、Linux の
-NetworkManager 接続、Windows の保存済み Wi-Fi プロファイル）です。RSSI 0 の項目、空
-の名前、`<redacted>` 名は候補になりません。重複する SSID は最も強い BSSID にまとめ
-られます。
+許可されたネットワークは、**ホワイトリスト**が空でない場合はそれ、そうでなければ**保存済みシステムネットワーク**（macOS の保存済みネットワーク、Linux の NetworkManager 接続、Windows の保存済み Wi-Fi プロファイル）です。RSSI 0 の項目、空の名前、`<redacted>` 名は候補になりません。重複する SSID は最も強い BSSID にまとめられます。
 
-接続中のネットワークの RSSI はどこでも同じ 1 つの値として表示されます: メニュー
-バーのタイトル、ヒーローカード、Saved nearby のその行、スパークラインの履歴、
-`whyfy --status`。最新スキャンにそのネットワークが含まれる場合はスキャン内の現在の
-ネットワークの最も強い値を、そうでなければインターフェースのライブ読み取りを使い
-ます。接続中の SSID またはこの情報源が変わるとスパークラインの履歴は再開始されるた
-め、異なるスケールが混ざって描画されることはありません。
+接続中のネットワークの RSSI はどこでも同じ 1 つの値として表示されます: メニューバーのタイトル、メインカード、Saved nearby のその行、スパークラインの履歴、`whyfy --status`。最新スキャンにそのネットワークが含まれる場合はスキャン内の現在のネットワークの最も強い値を、そうでなければインターフェースのライブ読み取りを使います。接続中の SSID またはこの情報源が変わるとスパークラインの履歴は再開始されるため、異なるスケールが混ざって描画されることはありません。
 
 ## 設定
 
@@ -441,14 +302,9 @@ NetworkManager 接続、Windows の保存済み Wi-Fi プロファイル）で�
 | Linux | `~/.config/whyfy/config.json`（`XDG_CONFIG_HOME` が絶対パスの場合は `$XDG_CONFIG_HOME/whyfy/config.json`） |
 | Windows | `%APPDATA%\Whyfy\config.json` |
 
-Windows では Whyfy は `%APPDATA%\Whyfy` フォルダーを作成しません。
-`config.example.json` をコピーする前に作成してください。Linux の tarball はサンプルを
-`~/.local/share/whyfy/config.example.json` に、`.deb` は
-`/usr/share/doc/whyfy/config.example.json` にインストールします。
+Windows では Whyfy は `%APPDATA%\Whyfy` フォルダーを作成しません。`config.example.json` をコピーする前に作成してください。Linux の tarball はサンプルを`~/.local/share/whyfy/config.example.json` に、`.deb` は`/usr/share/doc/whyfy/config.example.json` にインストールします。
 
-ないキーは下のデフォルト値を使います。不明なキーは無視されます。無効な値は拒否されま
-す: Whyfy は理由をログに記録し、メニューに "Config error: using defaults"（設定エ
-ラー: デフォルトを使用）を 30 秒間表示し、デフォルト値で動作します。
+ないキーは下のデフォルト値を使います。不明なキーは無視されます。無効な値は拒否されます: Whyfy は理由をログに記録し、メニューに "Config error: using defaults"（設定エラー: デフォルトを使用）を 30 秒間表示し、デフォルト値で動作します。
 
 ```json
 {
@@ -470,13 +326,9 @@ Windows では Whyfy は `%APPDATA%\Whyfy` フォルダーを作成しません�
 | `confirm_scans` | `3` | 整数 `1`–`20` | アップグレード前の連続したより強いスキャン回数 |
 | `apple_provider` | `false` | 真偽値 | 古い設定との互換性のために受け付け、無視 |
 
-時間は `"300ms"`、`"1m30s"`、`"1.5s"`、`"1h"` などの文字列を受け付けます。数値は
-秒です。
+時間は `"300ms"`、`"1m30s"`、`"1.5s"`、`"1h"` などの文字列を受け付けます。数値は秒です。
 
-ホワイトリストのエントリは、パスワードなしで接続するためにシステムの保存済みネット
-ワークでもある必要があります: macOS の保存済みネットワーク、Linux の保存済み
-NetworkManager 接続、Windows の保存済み Wi-Fi プロファイルです。ホワイトリストは
-Whyfy が選べる範囲を狭めるだけです。
+ホワイトリストのエントリは、パスワードなしで接続するためにシステムの保存済みネットワークでもある必要があります: macOS の保存済みネットワーク、Linux の保存済み NetworkManager 接続、Windows の保存済み Wi-Fi プロファイルです。ホワイトリストは Whyfy が選べる範囲を狭めるだけです。
 
 ## CLI
 
@@ -489,27 +341,15 @@ whyfy --help
 whyfy --version
 ```
 
-`--scan` は `~/Library/Application Support/Whyfy/scan.request` に要求を書き込み、ア
-プリの結果を最大 20 秒待ちます。アプリが実行中でない場合はその旨を表示します。
-`--status` は `~/Library/Application Support/Whyfy/status.txt` を出力します。この
-ファイルはアプリが Quit 時に削除します。
+`--scan` は `~/Library/Application Support/Whyfy/scan.request` に要求を書き込み、アプリの結果を最大 20 秒待ちます。アプリが実行中でない場合はその旨を表示します。`--status` は `~/Library/Application Support/Whyfy/status.txt` を出力します。このファイルはアプリが Quit 時に削除します。
 
-Linux ではこれらのファイルは `~/.local/state/whyfy/scan.request` と
-`~/.local/state/whyfy/status.txt`（絶対パスの場合は `$XDG_STATE_HOME/whyfy`）です。
-Windows では `%LOCALAPPDATA%\Whyfy\scan.request` と
-`%LOCALAPPDATA%\Whyfy\status.txt` です。PowerShell では `whyfy.exe` のあるフォル
-ダーから `.\whyfy.exe` を実行し、コマンドプロンプトでは `whyfy` を実行します。
+Linux ではこれらのファイルは `~/.local/state/whyfy/scan.request` と`~/.local/state/whyfy/status.txt`（絶対パスの場合は `$XDG_STATE_HOME/whyfy`）です。Windows では `%LOCALAPPDATA%\Whyfy\scan.request` と`%LOCALAPPDATA%\Whyfy\status.txt` です。PowerShell では `whyfy.exe` のあるフォルダーから `.\whyfy.exe` を実行し、コマンドプロンプトでは `whyfy` を実行します。
 
-`--enable-login` と `--disable-login` は `make install`/`uninstall` が使用します。
-`~/Applications/Whyfy.app/Contents/MacOS/whyfy` 経由で実行してください。Linux では
-XDG 自動起動エントリを有効または無効にします。Windows ではポップオーバーで Start at
-login をオンまたはオフにします。
+`--enable-login` と `--disable-login` は `make install`/`uninstall` が使用します。`~/Applications/Whyfy.app/Contents/MacOS/whyfy` 経由で実行してください。Linux では XDG 自動起動エントリを有効または無効にします。Windows ではポップオーバーで Start at login をオンまたはオフにします。
 
 ## アーキテクチャ
 
-Blood（`.blood` ファイル）で書かれており、小さなネイティブブリッジを持ちます:
-macOS API 用の Objective-C ファイル 2 つと、Linux および Windows API 用の C ファイル
-です。
+Blood（`.blood` ファイル）で書かれており、小さなネイティブブリッジを持ちます: macOS API 用の Objective-C ファイル 2 つと、Linux および Windows API 用の C ファイルです。
 
 ```text
 .
@@ -541,7 +381,7 @@ macOS API 用の Objective-C ファイル 2 つと、Linux および Windows API
 │   └── CODEOWNERS          # リポジトリの所有者
 ├── packaging/
 │   ├── homebrew/whyfy.rb
-│   ├── linux/              # .deb と tarball のメタデータ、readme、インストール/アンインストール
+│   ├── linux/              # .deb と tarball のメタデータ、readme ファイル、インストール/アンインストール
 │   └── windows/readme.txt
 ├── install/
 │   ├── app/Info.plist      # LSUIElement アプリバンドルのメタデータ + 位置情報使用目的のテキスト
@@ -557,71 +397,28 @@ macOS API 用の Objective-C ファイル 2 つと、Linux および Windows API
 └── package.blood           # Blood マニフェスト、FFI シンボル、フレームワーク、ネイティブソース
 ```
 
-Blood がすべての判断、ループ、UI 状態、CLI を処理します。Blood は毎フレーム、
-`UiModel`（ヒーローテキスト、信号履歴、自動キャプション、並べ替えた行、通知）を
-JSON にエンコードして `wf_ui_update` に渡します。ネイティブのポップオーバーはそのモ
-デルを描画し、クリックをビットマスクとして返すだけです。切り替えロジックは持ちませ
-ん。Linux の UI は GTK 3 で、Cairo/Pango 描画と GIO D-Bus 上の StatusNotifierItem
-トレイを使用します。Windows の UI は Win32 で、Direct2D/DirectWrite 描画と通知領域の
-アイコンを使用します。独自の `extern service` 宣言は C ABI と直接一致するため、プロ
-ジェクトは Blood の `objc` パッケージ（ワークスペース専用で、執筆時点では外部パッ
-ケージに対して拒否されます）に依存しません。
+Blood がすべての判断、ループ、UI 状態、CLI を処理します。Blood は毎フレーム、`UiModel`（メインテキスト、信号履歴、自動キャプション、並べ替えた行、通知）を JSON にエンコードして `wf_ui_update` に渡します。ネイティブのポップオーバーはそのモデルを描画し、クリックをビットマスクとして返すだけです。切り替えロジックは持ちません。Linux の UI は GTK 3 で、Cairo/Pango 描画と GIO D-Bus 上の StatusNotifierItem トレイを使用します。Windows の UI は Win32 で、Direct2D/DirectWrite 描画と通知領域のアイコンを使用します。独自の `extern service` 宣言は C ABI と直接一致するため、プロジェクトは Blood の `objc` パッケージ（ワークスペース専用で、執筆時点では外部パッケージに対して拒否されます）に依存しません。
 
-スキャンと接続はブリッジが作成した不透明ハンドルを使い、間で `ui_pump` が実行ループ
-を生かしたまま Blood からポーリングされます。`monitor.decide` は純粋なままなので、切
-り替えルールは実際の Wi-Fi なしでテストできます。
+スキャンと接続はブリッジが作成した不透明ハンドルを使い、間で `ui_pump` が実行ループを生かしたまま Blood からポーリングされます。`monitor.decide` は純粋なままなので、切り替えルールは実際の Wi-Fi なしでテストできます。
 
 ## テストした内容
 
-- **macOS:** 実機でテスト。開発用 Mac でライブ動作を確認: 再ビルドをまたぐ位置情報
-  の許可、実際の SSID/RSSI スキャン、切断後の自動再接続、2 つの保存済みネットワーク
-  間の双方向の自動切り替え、実行中のアプリに対する CLI のステータス/スキャン。
-- **Linux:** シミュレートされた Wi-Fi（`mac80211_hwsim` 無線と hostapd）と仮想画面
-  （Xvfb）上の実際の NetworkManager でテスト。Linux は実際の Wi-Fi ハードウェアや実
-  際のデスクトップセッションではテストされていません。リリースバイナリは Ubuntu
-  22.04 と 24.04、Debian 12 と 13、Fedora 45 で確認され、パッケージは Ubuntu 24.04
-  でインストール、アップグレード、削除されました。
-- **Windows:** シミュレートされた Wi-Fi のみで、Wi-Fi アダプターのないビルドマシン
-  上でテスト。Windows は実際の Wi-Fi PC ではテストされていません。
+- **macOS:** 実機でテスト。開発用 Mac でライブ動作を確認: 再ビルドをまたぐ位置情報の許可、実際の SSID/RSSI スキャン、切断後の自動再接続、2 つの保存済みネットワーク間の双方向の自動切り替え、実行中のアプリに対する CLI のステータス/スキャン。
+- **Linux:** シミュレートされた Wi-Fi（`mac80211_hwsim` 無線と hostapd）と仮想画面（Xvfb）上の実際の NetworkManager でテスト。Linux は実際の Wi-Fi ハードウェアや実際のデスクトップセッションではテストされていません。リリースバイナリは Ubuntu 22.04 と 24.04、Debian 12 と 13、Fedora 45 で確認され、パッケージは Ubuntu 24.04 でインストール、アップグレード、削除されました。
+- **Windows:** シミュレートされた Wi-Fi のみで、Wi-Fi アダプターのないビルドマシン上でテスト。Windows は実際の Wi-Fi PC ではテストされていません。
 
-バグ報告は
-[github.com/inuoshios/whyfy/issues](https://github.com/inuoshios/whyfy/issues)
-で歓迎します。Whyfy のバージョン（`whyfy --version`）、オペレーティングシステムとデ
-スクトップまたは Windows のバージョン、行った操作、起きたこと、関連するログ行を含め
-てください。ログやスクリーンショットを投稿する前に、Wi-Fi ネットワーク名（SSID）、
-BSSID、個人情報を削除または置き換えてください。
+バグ報告は[github.com/inuoshios/whyfy/issues](https://github.com/inuoshios/whyfy/issues)で受け付けています。Whyfy のバージョン（`whyfy --version`）、オペレーティングシステムとデスクトップまたは Windows のバージョン、行った操作、起きたこと、関連するログ行を含めてください。ログやスクリーンショットを投稿する前に、Wi-Fi ネットワーク名（SSID）、BSSID、個人情報を削除または置き換えてください。
 
 ## 既知の制限
 
-- **CoreWiFi はプライベートフレームワークです。** macOS 27.2 で検証されています。
-  macOS のアップデートで変更または削除される可能性があります。Whyfy は使用前にすべ
-  てのクラスとセレクターを確認し、`networksetup` にフォールバックします。どちらも接
-  続できない場合、失敗はバックオフ付きでログに記録されます。プライベートパスの対象
-  は、保存済みのシステムモードの個人（PSK）ネットワークのみです。
-- **位置情報の許可は署名に結び付いています。** Ad-hoc 署名は再ビルドのたびに許可
-  を失うため、アプリは `make cert` のローカル証明書で署名されます。証明書を削除する
-  かバンドル ID を変更すると、位置情報へのアクセスを再承認する必要があります。
-- **リリースビルドはまだ公証されていません。** この Mac には Apple Developer ID 証
-  明書がないため、DMG/ZIP はローカル証明書を使用し、Homebrew cask がインストール後
-  に隔離を解除します。Gatekeeper を通るダウンロードを入手するには、Developer ID
-  Application の ID（`SIGN_ID`、`SIGN_FLAGS="--timestamp --options runtime"`）でビ
-  ルドし、`NOTARIZE=1 NOTARY_PROFILE=... make package` で公証し、生成された DMG を
-  同じリリースに公開してください。
-- **Start at login** は `SMAppService` を使用します。macOS が "requires approval"
-  （承認が必要）と表示した場合は、**System Settings → General → Login Items**（シス
-  テム設定 → 一般 → ログイン項目）で Whyfy を承認してください。
-- **ステータスファイルは古くなる可能性があります。** アプリが正常終了ではなく強制
-  終了された場合、`--status` はアプリが再び実行されるまでその内容を出力します。
-- **Linux での接続失敗は、`--scan` がタイムアウトするほど長くブロックすることがあ**
-  **ります。** 接続失敗後に古いネットワークへ戻るには最大約 15 秒かかることがありま
-  す。そのような接続中に `whyfy --scan` がタイムアウトした場合は、もう一度実行して
-  ください。
-- **実際の Linux と Windows の Wi-Fi ハードウェアは未テストです。** Linux はシミュ
-  レートされた無線で、Windows はシミュレートされた Wi-Fi のみでテストされました。
-- **テストはルールと設定を対象とし、実際の Wi-Fi は対象外です。** 開発用 Mac で確認
-  したライブ動作: 再ビルドをまたぐ位置情報の許可、実際の SSID/RSSI スキャン、切断後
-  の自動再接続、2 つの保存済みネットワーク間の双方向の自動切り替え、実行中のアプリ
-  に対する CLI のステータス/スキャン。
+- **CoreWiFi はプライベートフレームワークです。** macOS 27.2 で検証されています。macOS のアップデートで変更または削除される可能性があります。Whyfy は使用前にすべてのクラスとセレクターを確認し、`networksetup` にフォールバックします。どちらも接続できない場合、失敗はバックオフ付きでログに記録されます。プライベートパスの対象は、保存済みのシステムモードの個人（PSK）ネットワークのみです。
+- **位置情報の許可は署名に結び付いています。** Ad-hoc 署名は再ビルドのたびに許可を失うため、アプリは `make cert` のローカル証明書で署名されます。証明書を削除するかバンドル ID を変更すると、位置情報へのアクセスを再承認する必要があります。
+- **リリースビルドはまだ公証されていません。** この Mac には Apple Developer ID 証明書がないため、DMG/ZIP はローカル証明書を使用し、Homebrew cask がインストール後に隔離を解除します。Gatekeeper を通るダウンロードを入手するには、Developer ID Application の ID（`SIGN_ID`、`SIGN_FLAGS="--timestamp --options runtime"`）でビルドし、`NOTARIZE=1 NOTARY_PROFILE=... make package` で公証し、生成された DMG を同じリリースに公開してください。
+- **Start at login** は `SMAppService` を使用します。macOS が "requires approval"（承認が必要）と表示した場合は、**System Settings → General → Login Items**（システム設定 → 一般 → ログイン項目）で Whyfy を承認してください。
+- **ステータスファイルは古くなる可能性があります。** アプリが正常終了ではなく強制終了された場合、`--status` はアプリが再び実行されるまでその内容を出力します。
+- **Linux での接続失敗は、`--scan` がタイムアウトするほど長くブロックすることがあります。** 接続失敗後に古いネットワークへ戻るには最大約 15 秒かかることがあります。そのような接続中に `whyfy --scan` がタイムアウトした場合は、もう一度実行してください。
+- **実際の Linux と Windows の Wi-Fi ハードウェアは未テストです。** Linux はシミュレートされた無線で、Windows はシミュレートされた Wi-Fi のみでテストされました。
+- **テストはルールと設定を対象とし、実際の Wi-Fi は対象外です。** 開発用 Mac で確認したライブ動作: 再ビルドをまたぐ位置情報の許可、実際の SSID/RSSI スキャン、切断後の自動再接続、2 つの保存済みネットワーク間の双方向の自動切り替え、実行中のアプリに対する CLI のステータス/スキャン。
 
 ## ライセンス
 
@@ -629,8 +426,4 @@ MIT。詳しくは [LICENSE](../../LICENSE) を参照してください。
 
 ## コントリビューション
 
-大きな変更はまず issue を立ててください。変更を送るにはリポジトリを fork し、`main`
-に対して pull request を作成します。すべてのチェックに合格し、オーナーが承認してから
-マージされます。コード、ログ、スクリーンショットに実際のネットワーク名を入れないで
-ください。翻訳は `docs/readme` にあり、英語版 README の変更に合わせて同じ pull
-request ですべての翻訳を更新する必要はありません。
+大きな変更はまず issue を立ててください。変更を送るにはリポジトリを fork し、`main`に対して pull request を作成します。すべてのチェックに合格し、オーナーが承認してからマージされます。コード、ログ、スクリーンショットに実際のネットワーク名を入れないでください。翻訳は `docs/readme` にあり、英語版 README の変更に合わせて同じ pull request ですべての翻訳を更新する必要はありません。

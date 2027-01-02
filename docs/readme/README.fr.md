@@ -270,8 +270,8 @@ présente mais éteinte.
 
 ## Vérifier les téléchargements
 
-Les fichiers téléchargés sont accompagnés d'un fichier `.sha256` contenant le
-hachage SHA-256 et le nom du fichier. Vérifiez le téléchargement avant de
+Chaque téléchargement est accompagné d'un fichier `.sha256` contenant le hachage
+SHA-256 et le nom du fichier. Vérifiez le téléchargement avant de
 l'exécuter ou de l'installer. Si le hachage ne correspond pas, supprimez le
 téléchargement et récupérez-le à nouveau.
 
@@ -363,7 +363,7 @@ fichiers `.sha256` sous `dist/linux/`.
 ### Windows x64
 
 La CI compile sur un runner Windows avec Clang/LLVM, les outils Visual Studio
-C++ et le Windows SDK, en utilisant Blood 0.0.27 épinglé. Installez Blood 0.0.27
+C++ et le Windows SDK, en utilisant la version épinglée de Blood 0.0.27. Installez Blood 0.0.27
 ou version ultérieure et ces outils, puis exécutez depuis la racine du dépôt :
 
 ```powershell
@@ -580,7 +580,7 @@ Objective-C pour les API macOS et des fichiers C pour les API Linux et Windows.
 │   └── CODEOWNERS          # propriétaire du dépôt
 ├── packaging/
 │   ├── homebrew/whyfy.rb
-│   ├── linux/              # métadonnées .deb et archive tar, readmes, installation/désinstallation
+│   ├── linux/              # métadonnées .deb et archive tar, fichiers readme, installation/désinstallation
 │   └── windows/readme.txt
 ├── install/
 │   ├── app/Info.plist      # métadonnées du paquet d'application LSUIElement + texte d'utilisation de la localisation
@@ -687,5 +687,5 @@ modification, forkez le dépôt et ouvrez une pull request contre `main`. Toutes
 vérifications doivent passer et le propriétaire approuve avant la fusion. Ne
 mettez pas de vrais noms de réseau dans le code, les journaux ou les captures
 d'écran. Les traductions se trouvent dans `docs/readme` ; une modification du
-README en anglais n'a pas besoin de toutes les mettre à jour dans la même pull
-request.
+README en anglais ne nécessite pas de mettre à jour toutes les traductions dans
+la même pull request.

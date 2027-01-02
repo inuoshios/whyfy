@@ -4,7 +4,7 @@
 
 # Whyfy
 
-Um alternador de Wi-Fi escrito em [Blood](https://github.com/anomalyco/blood) para
+Um aplicativo que alterna entre redes Wi-Fi, escrito em [Blood](https://github.com/anomalyco/blood) para
 macOS, Linux e Windows. Ele fica na barra de menus no macOS e na bandeja do
 sistema no Linux e no Windows, monitora sua conexão Wi-Fi atual e muda para uma
 rede salva mais forte quando o sinal fica fraco. Ele se reconecta automaticamente
@@ -206,7 +206,7 @@ que impediu um aplicativo não reconhecido de iniciar. Clique em **More info**
 navegador também pode avisar que o arquivo não é baixado com frequência;
 mantenha-o apenas se o tiver baixado do GitHub Releases deste projeto.
 
-Descompacte a pasta inteira e execute `whyfy.exe`. Um ícone de bandeja aparece na
+Descompacte a pasta inteira e execute `whyfy.exe`. Um ícone aparece na
 área de notificação (pode ser preciso clicar na pequena seta perto do relógio).
 Clique no ícone para abrir o popover, onde você pode ligar ou desligar o Auto
 switch, escanear agora, reconectar, ligar ou desligar o Start at login, abrir o
@@ -256,8 +256,7 @@ rádio presente, mas desligado.
 
 ## Verificar downloads
 
-Os arquivos baixados têm um arquivo `.sha256` com o hash SHA-256 e o nome do
-arquivo. Verifique o download antes de executá-lo ou instalá-lo. Se o hash não
+Cada download tem um arquivo `.sha256` com o hash SHA-256 e o nome do arquivo. Verifique o download antes de executá-lo ou instalá-lo. Se o hash não
 corresponder, exclua o download e baixe novamente.
 
 No Linux, coloque o download e seu arquivo `.sha256` na mesma pasta e execute:
@@ -299,7 +298,7 @@ espaços.
 ```sh
 make cert       # uma vez: cria a identidade de assinatura "Whyfy Local Dev"
 make test       # 94 testes; um Mac executa 88 e pula 6 de Linux e Windows
-make install    # compila, instala em ~/Applications, ativa o início ao fazer login e abre o app
+make install    # compila, instala em ~/Applications, ativa o início ao fazer login e abre o aplicativo
 make package    # compila dist/: DMG, ZIP, checksums e o cask do Homebrew gerado
 ```
 
@@ -317,7 +316,7 @@ Outros alvos:
 | `make run` | Compila `build/Whyfy.app` e o inicia (para desenvolvimento) |
 | `make check` | `blood check` e `blood lint` |
 | `make logs` | Acompanha `~/Library/Logs/Whyfy/whyfy.log` |
-| `make uninstall` | Desativa o início ao fazer login, fecha, remove o app e o CLI; mantém configuração e logs |
+| `make uninstall` | Desativa o início ao fazer login, fecha, remove o aplicativo e o CLI; mantém configuração e logs |
 | `make package` | Compila os artefatos de release DMG/ZIP e o cask do Homebrew em `dist/` |
 | `make clean` | Remove `build/` e o binário solto na raiz |
 
@@ -345,7 +344,7 @@ No Linux x86_64, `scripts/package-linux.sh build/whyfy` compila o `.tar.gz`, o
 ### Windows x64
 
 A CI compila em um runner Windows com Clang/LLVM, as ferramentas Visual Studio
-C++ e o Windows SDK, usando o Blood 0.0.27 fixado. Instale o Blood 0.0.27 ou mais
+C++ e o Windows SDK, usando a versão fixada do Blood 0.0.27. Instale o Blood 0.0.27 ou mais
 recente e essas ferramentas e depois execute na raiz do repositório:
 
 ```powershell
@@ -525,7 +524,7 @@ Windows.
 
 ```text
 .
-├── main.blood              # entrada: roda o app ou despacha modos do CLI
+├── main.blood              # entrada: roda o aplicativo ou despacha modos do CLI
 ├── app.blood               # loop de eventos da thread principal, estado das tarefas, modelo de UI do popover
 ├── core.blood              # política de troca pura (sem chamadas ao SO)
 ├── config.blood            # leitura de configuração JSON, leitura de durações, validação
@@ -533,7 +532,7 @@ Windows.
 ├── paths.blood             # localizações de arquivos em $HOME (por SO)
 ├── protocol.blood          # resultado de varredura JSON (CLI) e modelo de UI do popover
 ├── cli.blood               # --status, --scan, auxiliares do item de login
-├── app_tests.blood         # 9 testes de inicialização do app, atualização e requisições do CLI
+├── app_tests.blood         # 9 testes de inicialização do aplicativo, atualização e requisições do CLI
 ├── core_tests.blood        # 28 testes de troca, escala de RSSI e regras de classificação
 ├── config_tests.blood      # 16 testes de configuração e duração
 ├── paths_tests.blood       # 20 testes de resolução de caminhos por SO
@@ -553,10 +552,10 @@ Windows.
 │   └── CODEOWNERS          # proprietário do repositório
 ├── packaging/
 │   ├── homebrew/whyfy.rb
-│   ├── linux/              # metadados do .deb e do tarball, readmes, instalação/desinstalação
+│   ├── linux/              # metadados do .deb e do tarball, arquivos readme, instalação/desinstalação
 │   └── windows/readme.txt
 ├── install/
-│   ├── app/Info.plist      # metadados do pacote de app LSUIElement + texto de uso de Localização
+│   ├── app/Info.plist      # metadados do pacote do aplicativo LSUIElement + texto de uso de Localização
 │   └── config.example.json
 ├── scripts/
 │   ├── make-signing-cert.sh
@@ -652,7 +651,7 @@ MIT. Veja [LICENSE](../../LICENSE).
 
 Para mudanças maiores, abra uma issue primeiro. Para enviar uma mudança, faça um
 fork do repositório e abra um pull request contra `main`. Todas as verificações
-devem passar, e o dono aprova antes de fazer o merge. Não coloque nomes reais de
+devem passar, e o proprietário aprova antes de fazer o merge. Não coloque nomes reais de
 rede no código, nos logs ou em capturas de tela. As traduções ficam em
-`docs/readme`; uma mudança no README em inglês não precisa atualizar todas elas
+`docs/readme`; uma mudança no README em inglês não exige atualizar todas as traduções
 no mesmo pull request.
