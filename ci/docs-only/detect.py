@@ -102,9 +102,29 @@ def _commit_exists(sha: bytes, cwd=None) -> bool:
 
 def _diff_name_status(base: str, head: str, cwd=None) -> bytes:
     return _git(
-        ["diff", "--name-status", "-z", "-M", "--no-ext-diff", base, head],
+        [
+            "diff",
+            "--name-status",
+            "-z",
+            "-M",
+            "-C",
+            "--find-copies-harder",
+            "--no-ext-diff",
+            base,
+            head,
+        ],
         cwd,
     )
+
+
+def _merge_base(base: bytes, head: bytes, cwd=None) -> bytes:
+    output = _git(
+        ["merge-base", "--all", base.decode("ascii"), head.decode("ascii")], cwd
+    )
+    bases = output.split()
+    if len(bases) != 1 or not SHA_RE.fullmatch(bases[0]):
+        return b""
+    return bases[0]
 
 
 def detect_docs_only(
@@ -114,24 +134,38 @@ def detect_docs_only(
     push_before_sha: str,
     push_after_sha: str,
     cwd=None,
+    merge_sha: str = "",
 ) -> bool:
     try:
         if event_name == "pull_request":
             base = _valid_sha(pr_base_sha)
             head = _valid_sha(pr_head_sha)
-            if not base or not head:
+            landing = _valid_sha(merge_sha)
+            if not base or not head or not landing:
                 return False
-            if not _commit_exists(base, cwd) or not _commit_exists(head, cwd):
+            if (
+                not _commit_exists(base, cwd)
+                or not _commit_exists(head, cwd)
+                or not _commit_exists(landing, cwd)
+            ):
                 return False
-            merge_base = _git(
-                ["merge-base", base.decode("ascii"), head.decode("ascii")], cwd
+            merge_base = _merge_base(base, head, cwd)
+            if not merge_base:
+                return False
+            if not docs_only_from_diff(
+                _diff_name_status(
+                    merge_base.decode("ascii"), head.decode("ascii"), cwd
+                )
+            ):
+                return False
+            first_parent = _git(
+                ["rev-parse", "--verify", landing.decode("ascii") + "^1"], cwd
             ).strip()
-            if not SHA_RE.fullmatch(merge_base):
+            if first_parent != base:
                 return False
-            output = _diff_name_status(
-                merge_base.decode("ascii"), head.decode("ascii"), cwd
+            return docs_only_from_diff(
+                _diff_name_status(base.decode("ascii"), landing.decode("ascii"), cwd)
             )
-            return docs_only_from_diff(output)
         if event_name == "push":
             before = _valid_sha(push_before_sha)
             after = _valid_sha(push_after_sha)
@@ -157,6 +191,7 @@ def main() -> int:
         os.environ.get("PR_HEAD_SHA", ""),
         os.environ.get("PUSH_BEFORE_SHA", ""),
         os.environ.get("PUSH_AFTER_SHA", ""),
+        merge_sha=os.environ.get("MERGE_SHA", ""),
     )
     print("docs_only=true" if docs_only else "docs_only=false")
     return 0
