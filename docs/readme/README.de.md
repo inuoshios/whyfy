@@ -423,9 +423,9 @@ Scan liefert eine Beobachtung; der Monitor gibt entweder „nichts tun“ oder
    und scannt nicht. Das Menü meldet, dass Wi-Fi aus ist, bis Sie es wieder
    einschalten.
 2. **Failed join backoff** (Backoff nach fehlgeschlagenem Verbindungsaufbau): Nach
-einem fehlgeschlagenen Verbindungsaufbau wartet Whyfy 30 s und verdoppelt die Wartezeit mit
-   jedem Fehlschlag bis auf 5 Minuten. Während des Backoffs pausieren Scans;
-   manuelle Aktionen funktionieren weiterhin.
+   einem fehlgeschlagenen Verbindungsaufbau wartet Whyfy 30 s und verdoppelt die
+   Wartezeit mit jedem Fehlschlag bis auf 5 Minuten. Während des Backoffs pausieren
+   Scans; manuelle Aktionen funktionieren weiterhin.
 3. **Disconnected** (getrennt): Sofort mit dem stärksten erlaubten Netzwerk im Scan
    verbinden. Die Abkühlzeit verzögert keine Wiederverbindung.
 4. **Connected** (verbunden): Nur wechseln, wenn all dies zutrifft:
