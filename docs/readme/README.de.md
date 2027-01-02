@@ -17,7 +17,7 @@ wird. Er verbindet sich automatisch neu, wenn die Verbindung abbricht.
 | Windows 10 und 11 (x64) | `.zip` von [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Experimentell |
 
 Whyfy ist eine einzige App, die beim Anmelden starten kann; es gibt keinen
-separaten Daemon, der laufen oder aus dem Weg gehalten werden muss.
+separaten Daemon, der gestartet oder im Auge behalten werden muss.
 
 <p align="center">
   <picture>
@@ -94,9 +94,9 @@ Laden Sie die neueste Version von
 Sie sie zuerst anhand ihrer `.sha256`-Datei. Verwenden Sie
 `whyfy_<version>_amd64.deb` unter Ubuntu und Debian oder
 `whyfy-<version>-linux-x64.tar.gz` auf jeder unterstützten Distribution,
-einschließlich Fedora. Whyfy verwendet NetworkManager, um Netzwerke zu lesen und
-sich mit ihnen zu verbinden, und verbindet sich nur mit Verbindungen, die bereits
-in NetworkManager gespeichert sind.
+einschließlich Fedora. Whyfy verwendet NetworkManager, um Netzwerke zu lesen und sich mit ihnen zu
+verbinden, und stellt nur Verbindungen her, die bereits in NetworkManager
+gespeichert sind.
 
 Aus dem `.deb`:
 
@@ -255,8 +255,8 @@ Unter Linux und Windows zeigt Whyfy **Wi-Fi unavailable** (Wi-Fi nicht verfügba
 (mit **No adapter or service** (Kein Adapter oder Dienst) darunter) an, wenn es
 keinen nutzbaren Wi-Fi-Adapter findet oder der Wi-Fi-Dienst nicht läuft:
 NetworkManager unter Linux, WLAN AutoConfig unter Windows. Whyfy rät nicht,
-welcher der Fall ist. Solange dies andauert, scannt oder verbindet Whyfy nicht
-neu, Auto switch pausiert und `whyfy --scan` schlägt mit
+welcher der Fall ist. Solange dies andauert, scannt Whyfy nicht und baut keine neue Verbindung auf,
+Auto switch pausiert und `whyfy --scan` schlägt mit
 `Scan failed: Wi-Fi unavailable: no adapter found or the Wi-Fi service is not running`
 fehl. Prüfen Sie, ob ein Wi-Fi-Adapter aktiviert ist und ob der Dienst
 NetworkManager oder WLAN AutoConfig läuft; Whyfy erkennt das Funkmodul von selbst
@@ -399,36 +399,36 @@ Glashinweis, damit Text über jedem Fenster lesbar bleibt:
   gefunden), `monitoring only` (nur Überwachung)).
 - **Saved nearby list** (Liste „Gespeicherte Netzwerke in der Nähe“): die drei
   stärksten erlaubten Netzwerke des letzten Scans, mit Signalbalken, RSSI und
-  Status-Pills (`Connected` (Verbunden), `Best` (Bestes)). Während eines Upgrades
-  zeigt die Zielzeile, wie viel stärker es ist und ob es bestätigt oder verbunden
-  wird.
-- **Start at login pill** (Start at login-Pill): schaltet das Anmeldeobjekt um.
-- **Logs button and Quit pill** (Logs-Schaltfläche und Quit-Pill).
+  Status-Plaketten (`Connected` (Verbunden), `Best` (Bestes)). Während eines Upgrades
+  zeigt die Zielzeile, wie viel stärker es ist und ob es bestätigt wird oder der
+  Verbindungsaufbau läuft.
+- **Start at login pill** (Plakette „Start at login“): schaltet das Anmeldeobjekt um.
+- **Logs button and Quit pill** (Logs-Schaltfläche und Quit-Plakette).
 - **Permission card** (Berechtigungskarte): erscheint anstelle des Live-Inhalts,
   wenn der Standortzugriff fehlt oder verweigert wurde, mit einer Schaltfläche
   **Open Location Settings…** (Standorteinstellungen öffnen…).
 
 Kurzlebige Hinweise (Verbindungsergebnisse, Scan-Ergebnisse, Konfigurationsfehler)
-erscheinen als kleine Pill über der Fußzeile. Scannen und Verbinden blockieren das
-Popover nie: Eine Verbindung aktualisiert es weiter, und eine zweite Verbindung
-kann erst starten, wenn die erste abgeschlossen ist.
+erscheinen als kleine Plakette über der Fußzeile. Scannen und Verbinden blockieren
+das Popover nie: Ein laufender Verbindungsaufbau aktualisiert es weiter, und ein
+zweiter Verbindungsaufbau kann erst starten, wenn der erste abgeschlossen ist.
 
 ## So funktioniert der Wechsel
 
 Die Regeln liegen in `core.blood` und sind unabhängig vom Betriebssystem. Jeder
 Scan liefert eine Beobachtung; der Monitor gibt entweder „nichts tun“ oder
-„diesem SSID beitreten“ zurück.
+„mit dieser SSID verbinden“ zurück.
 
 1. **Wi-Fi is off** (Wi-Fi ist aus): Whyfy schaltet Wi-Fi nie ein, wechselt nicht
    und scannt nicht. Das Menü meldet, dass Wi-Fi aus ist, bis Sie es wieder
    einschalten.
-2. **Failed join backoff** (Backoff nach fehlgeschlagenem Beitritt): Nach einem
-   fehlgeschlagenen Beitritt wartet Whyfy 30 s und verdoppelt die Wartezeit mit
+2. **Failed join backoff** (Backoff nach fehlgeschlagenem Verbindungsaufbau): Nach
+einem fehlgeschlagenen Verbindungsaufbau wartet Whyfy 30 s und verdoppelt die Wartezeit mit
    jedem Fehlschlag bis auf 5 Minuten. Während des Backoffs pausieren Scans;
    manuelle Aktionen funktionieren weiterhin.
-3. **Disconnected** (getrennt): Sofort dem stärksten erlaubten Netzwerk im Scan
-   beitreten. Die Abkühlzeit verzögert keine Wiederverbindung.
-4. **Connected** (verbunden): Nur hochstufen, wenn all dies zutrifft:
+3. **Disconnected** (getrennt): Sofort mit dem stärksten erlaubten Netzwerk im Scan
+   verbinden. Die Abkühlzeit verzögert keine Wiederverbindung.
+4. **Connected** (verbunden): Nur wechseln, wenn all dies zutrifft:
    - das stärkste erlaubte Netzwerk ist eine andere SSID;
    - es ist mindestens `switch_threshold_dbm` besser als das aktuelle Netzwerk
      **auf derselben Scan-Skala**: Beide Werte stammen aus dem Scan und verwenden
@@ -437,7 +437,7 @@ Scan liefert eine Beobachtung; der Monitor gibt entweder „nichts tun“ oder
      aktuelle SSID im Scan fehlt (oder nur RSSI 0 hat), wechselt dieser Scan weder
      noch zählt er als Bestätigung, und jeder ausstehende Kandidat wird
      zurückgesetzt;
-   - die Abkühlzeit nach dem letzten erfolgreichen Beitritt ist abgelaufen;
+   - die Abkühlzeit nach der letzten erfolgreichen Verbindung ist abgelaufen;
    - es war in `confirm_scans` aufeinanderfolgenden Scans das stärkste erlaubte
      Netzwerk.
 
@@ -448,7 +448,8 @@ Windows). Einträge mit RSSI 0, leere Namen und `<redacted>`-Namen sind nie
 Kandidaten. Doppelte SSIDs werden auf ihre stärkste BSSID zusammengefasst.
 
 Der RSSI des verbundenen Netzwerks wird überall als ein Wert angezeigt:
-Menüleistentitel, Hauptkarte, seine Zeile in Saved nearby, die
+Menüleistentitel, Hauptkarte, seine Zeile in der Liste „Gespeicherte Netzwerke in
+der Nähe“, die
 Sparkline-Historie und `whyfy --status`. Er verwendet den stärksten Wert des
 aktuellen Netzwerks aus dem letzten Scan, wenn dieser Scan es enthält, und fällt
 sonst auf den Live-Wert der Schnittstelle zurück. Die Sparkline-Historie startet
@@ -490,8 +491,8 @@ Standardwerte werden verwendet) im Menü an und läuft mit den Standardwerten.
 |---|---|---|---|
 | `scan_interval` | `"5s"` | `250ms` bis `1h` oder Sekunden als Zahl | Zeit zwischen Scans |
 | `switch_threshold_dbm` | `10` | Ganzzahl `1`–`60` | Minimale RSSI-Zunahme, die ein Upgrade rechtfertigt |
-| `cooldown_period` | `"5m"` | `1s` bis `24h` oder Sekunden als Zahl | Wartezeit nach einem erfolgreichen Beitritt vor einem weiteren Upgrade |
-| `whitelist` | `[]` | bis zu 64 SSIDs mit jeweils 1–32 Bytes | Nur diesen SSIDs darf beigetreten werden; leer bedeutet, gespeicherte Netzwerke zu verwenden |
+| `cooldown_period` | `"5m"` | `1s` bis `24h` oder Sekunden als Zahl | Wartezeit nach einer erfolgreichen Verbindung vor einem weiteren Upgrade |
+| `whitelist` | `[]` | bis zu 64 SSIDs mit jeweils 1–32 Bytes | Nur mit diesen SSIDs darf eine Verbindung hergestellt werden; leer bedeutet, gespeicherte Netzwerke zu verwenden |
 | `confirm_scans` | `3` | Ganzzahl `1`–`20` | Aufeinanderfolgende stärkere Scans vor einem Upgrade |
 | `apple_provider` | `false` | boolescher Wert | Für alte Konfigurationen akzeptiert und ignoriert |
 
@@ -499,7 +500,7 @@ Zeitangaben akzeptieren Zeichenketten wie `"300ms"`, `"1m30s"`, `"1.5s"` und
 `"1h"`. Zahlen sind Sekunden.
 
 Ein Whitelist-Eintrag muss außerdem ein gespeichertes Netzwerk im System sein, um
-ohne Passwort beigetreten werden zu können: ein gespeichertes macOS-Netzwerk,
+sich ohne Passwort damit verbinden zu können: ein gespeichertes macOS-Netzwerk,
 eine gespeicherte NetworkManager-Verbindung unter Linux oder ein gespeichertes
 Wi-Fi-Profil unter Windows. Die Whitelist schränkt nur ein, was Whyfy auswählen
 darf.
@@ -554,7 +555,7 @@ Objective-C-Dateien für macOS-APIs und C-Dateien für Linux- und Windows-APIs.
 ├── runtime_tests.blood     # 20 Tests für Laufzeitschleife und Start
 ├── version_tests.blood     # 1 Test auf VERSION-Konsistenz
 ├── LICENSE                 # MIT-Lizenz
-├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi-Beitritt, Protokolle, Anmeldeobjekt
+├── native/whyfy.m          # CoreLocation, CoreWLAN, CoreWiFi-Verbindung, Protokolle, Anmeldeobjekt
 ├── native/whyfy_ui.m       # benutzerdefiniertes AppKit-Popover: Zeichnen, Hit-Testing, Statusobjekt
 ├── native/whyfy_mac_theme.h  # macOS-Popover-Palette, geteilt mit dem Kontrasttest
 ├── native/whyfy_panel_toggle.h  # Richtlinie für Menüleisten-Panel-Umschaltung und Hit-Testing
@@ -595,7 +596,7 @@ passen direkt zur C-ABI, daher hängt das Projekt nicht vom `objc`-Paket von Blo
 ab (das nur für den Workspace gilt und zum Zeitpunkt des Schreibens für externe
 Pakete abgelehnt wird).
 
-Scans und Beitritte verwenden undurchsichtige Handles, die von der Brücke erstellt
+Scans und Verbindungsaufbauten verwenden undurchsichtige Handles, die von der Brücke erstellt
 und von Blood abgefragt werden, während `ui_pump` dazwischen die Ereignisschleife
 am Leben hält. `monitor.decide` bleibt rein, weshalb die Wechselregeln ohne
 echtes Wi-Fi getestet werden.
@@ -629,7 +630,7 @@ Screenshots veröffentlichen.
 - **CoreWiFi ist ein privates Framework.** Es wurde unter macOS 27.2 verifiziert.
   Es kann sich in jedem macOS-Update ändern oder verschwinden. Whyfy prüft jede
   Klasse und jeden Selektor vor der Verwendung und fällt auf `networksetup`
-  zurück; wenn keines von beiden beitreten kann, wird der Fehler mit Backoff
+  zurück; wenn keines von beiden eine Verbindung herstellen kann, wird der Fehler mit Backoff
   protokolliert. Nur gespeicherte persönliche Netzwerke (PSK) im Systemmodus sind
   für den privaten Pfad zulässig.
 - **Die Standortberechtigung ist an die Signatur gebunden.** Ad-hoc-Signierung
@@ -639,11 +640,11 @@ Screenshots veröffentlichen.
   genehmigen müssen.
 - **Release-Builds sind noch nicht notariell beglaubigt.** Dieser Mac hat kein
   Apple-Developer-ID-Zertifikat, daher verwenden DMG/ZIP das lokale Zertifikat und
-  der Homebrew-Cask entfernt die Quarantäne nach der Installation. Für
-  Gatekeeper-saubere Downloads bauen Sie mit einer Developer-ID-Application-Identität
+  der Homebrew-Cask entfernt die Quarantäne nach der Installation. Für Downloads, die Gatekeeper ohne Warnung akzeptiert, bauen Sie mit einer
+  Developer-ID-Application-Identität
   (`SIGN_ID`, `SIGN_FLAGS="--timestamp --options runtime"`), notarisieren Sie mit
   `NOTARIZE=1 NOTARY_PROFILE=... make package` und veröffentlichen Sie das
-  resultierende DMG in derselben Version.
+  resultierende DMG im selben Release.
 - **Start at login** verwendet `SMAppService`. Wenn macOS "requires approval"
   (Genehmigung erforderlich) meldet, genehmigen Sie Whyfy unter
   **System Settings → General → Login Items** (Systemeinstellungen → Allgemein →
@@ -651,10 +652,11 @@ Screenshots veröffentlichen.
 - **Die Statusdatei kann veraltet sein**, wenn die App gewaltsam beendet statt
   ordnungsgemäß geschlossen wird; `--status` gibt aus, was darin steht, bis die App
   wieder läuft.
-- **Ein fehlgeschlagener Linux-Beitritt kann so lange blockieren, dass `--scan`
-  in ein Timeout läuft.** Die Rückkehr zum alten Netzwerk nach einem
-  fehlgeschlagenen Beitritt kann bis zu etwa 15 s dauern. Wenn `whyfy --scan`
-  während eines solchen Beitritts in ein Timeout läuft, führen Sie es erneut aus.
+- **Ein fehlgeschlagener Linux-Verbindungsaufbau kann so lange blockieren, dass
+  `--scan` in ein Timeout läuft.** Die Rückkehr zum alten Netzwerk nach einem
+  fehlgeschlagenen Verbindungsaufbau kann bis zu etwa 15 s dauern. Wenn
+  `whyfy --scan` während eines solchen Verbindungsaufbaus in ein Timeout läuft,
+  führen Sie es erneut aus.
 - **Echte Linux- und Windows-Wi-Fi-Hardware ist ungetestet.** Linux wurde mit
   simulierten Funkgeräten und Windows nur mit simuliertem Wi-Fi getestet.
 - **Tests decken die Regeln und die Konfiguration ab, nicht Live-Wi-Fi.**
