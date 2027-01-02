@@ -13,8 +13,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  detect:
+    name: Detect changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test docs-only detection and workflow coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s ci/docs-only -p 'test_*.py'
+          python3 ci/docs-only/check_workflow.py .github/workflows/ci.yml
+      - name: Detect changed files
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          python3 ci/docs-only/detect.py >> "$GITHUB_OUTPUT"
+
   tests:
     name: Tests (${{ matrix.name }})
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +93,8 @@ jobs:
 
   linux-wifi-unit:
     name: Linux Wi-Fi C tests (ASan)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -93,6 +127,8 @@ jobs:
 
   linux-wifi-e2e:
     name: Linux Wi-Fi end-to-end proof (simulated radios and mock)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -185,6 +221,8 @@ jobs:
 
   macos-app:
     name: macOS app check, lint and release build
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -213,6 +251,8 @@ jobs:
 
   desktop-build:
     name: Desktop release build and CLI check (${{ matrix.name }})
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -466,6 +506,8 @@ jobs:
 
   linux-ui:
     name: Linux UI (Xvfb, D-Bus, screenshots)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -518,6 +560,8 @@ jobs:
 
   windows-native-tests:
     name: Windows native Wi-Fi and system tests (simulated + real)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -531,6 +575,8 @@ jobs:
 
   linux-packages:
     name: Linux packages (tar.gz, deb, install proof)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -571,7 +617,8 @@ jobs:
 
   linux-distros:
     name: Linux distribution binary check (Ubuntu 22.04/24.04, Debian 12/13, Fedora containers)
-    needs: linux-packages
+    needs: [detect, linux-packages]
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -614,7 +661,8 @@ jobs:
 
   linux-live-ui:
     name: Linux live UI on simulated radios (installed deb, tray, screenshots, idle)
-    needs: linux-packages
+    needs: [detect, linux-packages]
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -677,6 +725,8 @@ jobs:
 
   windows-ui:
     name: Windows UI proof (tray, popover, console, leaks)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -758,6 +808,8 @@ jobs:
 
   windows-app-integration:
     name: Windows release app integration (release exe, no adapter)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -781,6 +833,8 @@ jobs:
 
   windows-sim-app:
     name: Windows simulated WLAN app loop (test build)
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -871,3 +925,35 @@ jobs:
           name: windows-sim-app-artifacts
           path: build/win-sim-run/
           if-no-files-found: warn
+
+  ci-result:
+    name: CI result
+    if: always()
+    needs:
+      - detect
+      - tests
+      - linux-wifi-unit
+      - linux-wifi-e2e
+      - macos-app
+      - desktop-build
+      - linux-ui
+      - windows-native-tests
+      - linux-packages
+      - linux-distros
+      - linux-live-ui
+      - windows-ui
+      - windows-app-integration
+      - windows-sim-app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check CI result
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 ci/docs-only/ci_result.py
