@@ -48,6 +48,14 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## 安装
 
+### 使用 AI 编程代理安装
+
+如需让 AI 编程代理安装或升级 Whyfy，请复制以下提示词：
+
+> 请为我在这台电脑上安装 Whyfy。请按照以下说明操作：
+> https://raw.githubusercontent.com/inuoshios/whyfy/main/INSTALL.md
+> 完成后请报告安装的版本、你验证过的内容以及我还需要完成的操作。
+
 ### macOS (Apple Silicon)
 
 使用 Homebrew。较新的 Homebrew 版本会要求你信任一次第三方 tap：

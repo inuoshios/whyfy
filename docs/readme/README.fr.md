@@ -58,6 +58,14 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## Installer
 
+### Installer avec un agent d'IA
+
+Pour qu'un agent de programmation IA installe ou mette à jour Whyfy, copiez ce prompt :
+
+> Installez Whyfy pour moi sur cet ordinateur. Suivez les instructions à l'adresse
+> https://raw.githubusercontent.com/inuoshios/whyfy/main/INSTALL.md
+> et indiquez la version installée, ce que vous avez vérifié et ce que je dois encore faire.
+
 ### macOS (Apple Silicon)
 
 Avec Homebrew. Les versions récentes de Homebrew vous demandent de faire
