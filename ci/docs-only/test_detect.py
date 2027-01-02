@@ -263,13 +263,25 @@ class DetectTests(unittest.TestCase):
                 detect.detect_docs_only("push", "", "", before, ZERO, repo.root)
             )
 
+    def test_workflow_dispatch_runs_full_ci(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(tmp)
+            base = repo.git("rev-parse", "HEAD")
+            repo.write("docs/guide.md", "updated\n")
+            head = repo.commit("docs")
+            self.assertFalse(
+                detect.detect_docs_only(
+                    "workflow_dispatch", base, head, base, head, repo.root
+                )
+            )
+
     def test_other_event_or_failed_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_repo(tmp)
             base = repo.git("rev-parse", "HEAD")
             repo.write("docs/guide.md", "updated\n")
             head = repo.commit("docs")
-            for event in ("workflow_dispatch", "schedule", "", "pull_request_target"):
+            for event in ("schedule", "", "pull_request_target"):
                 with self.subTest(event=event):
                     self.assertFalse(
                         detect.detect_docs_only(
