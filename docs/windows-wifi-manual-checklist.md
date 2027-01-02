@@ -15,3 +15,4 @@ The automated CI tests run simulated WLAN sequences and exercise the real WLAN, 
 11. **Settings button failure path.** Temporarily block the Settings URI/launcher (for example in a restricted test account) and confirm the app shows "Couldn't open location settings" rather than crashing.
 
 **Limitations documented, not implemented here:** `<SSIDPrefix>` profiles are ignored; paths over `MAX_PATH` are not given the `\\?\` prefix by this Windows backend (the app manifest relies on long-path awareness).
+**CI proof:** this documentation-only change skips the heavy CI jobs.
