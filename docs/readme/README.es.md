@@ -16,8 +16,8 @@ automáticamente cuando la conexión se cae.
 | Linux x64 | `.deb` o `.tar.gz` desde [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Nuevo |
 | Windows 10 y 11 (x64) | `.zip` desde [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Experimental |
 
-Whyfy es una sola aplicación que puede iniciarse al iniciar sesión; no hay un
-daemon separado que ejecutar ni mantener apartado.
+Whyfy es una sola aplicación que puede iniciarse al iniciar sesión; no hay ningún
+daemon aparte que ejecutar ni del que estar pendiente.
 
 <p align="center">
   <picture>
@@ -182,7 +182,7 @@ Notas sobre la bandeja y el escritorio:
 - NetworkManager informa de la intensidad de la señal como un valor de calidad
   de 0 a 100. Whyfy lo asigna de -100 a -40 dBm, así que las señales más fuertes
   que unos -40 dBm se muestran todas como -40.
-- Si no hay ningún anfitrión de bandeja disponible, el panel emergente se abre
+- Si no hay ningún host de bandeja disponible, el panel emergente se abre
   como una ventana normal.
 
 ### Windows 10 y 11 (x64)
@@ -381,7 +381,7 @@ siga siendo legible sobre cualquier ventana:
   estado, nombre de la red, estado de la señal, seguridad y modo PHY, RSSI grande
   y una minigráfica de la señal de 16 segundos. El color pasa del verde azulado al
   ámbar cálido cuando la señal es débil.
-- **Scan now / Reconnect tiles** (azulejos Escanear ahora / Reconectar): actualiza
+- **Scan now / Reconnect tiles** (botones Escanear ahora / Reconectar): actualiza
   las redes cercanas o se conecta inmediatamente a la red permitida más fuerte
   (funciona incluso con Auto switch desactivado).
 - **Auto switch card** (tarjeta de cambio automático): activa o desactiva el
@@ -390,7 +390,7 @@ siga siendo legible sobre cualquier ventana:
   Home 5G), `stronger network found` (se encontró una red más fuerte),
   `monitoring only` (solo supervisión)).
 - **Saved nearby list** (lista de redes guardadas cercanas): las tres redes
-  permitidas más fuertes de la última exploración, con barras de señal, RSSI y
+  permitidas más fuertes del último escaneo, con barras de señal, RSSI y
   etiquetas de estado (`Connected` (Conectado), `Best` (Mejor)). Durante una
   mejora, la fila objetivo muestra cuánto más fuerte es y si está confirmando o
   conectándose.
@@ -401,35 +401,35 @@ siga siendo legible sobre cualquier ventana:
   cuando falta el acceso a la ubicación o se ha denegado, con un botón
   **Open Location Settings…** (Abrir ajustes de ubicación…).
 
-Los avisos breves (resultados de conexión, resultados de exploración, errores de
-configuración) aparecen como una pequeña píldora sobre el pie. Explorar y
-conectarse nunca bloquean el panel emergente: una conexión lo sigue actualizando
-y no puede iniciarse una segunda conexión hasta que termine la primera.
+Los avisos breves (resultados de conexión, resultados de escaneo, errores de
+configuración) aparecen como un pequeño aviso en forma de píldora sobre el pie.
+Escanear y conectarse nunca bloquean el panel emergente: una conexión lo sigue
+actualizando y no puede iniciarse una segunda conexión hasta que termine la primera.
 
 ## Cómo funciona el cambio de red
 
 Las reglas viven en `core.blood` y son independientes del sistema operativo. Cada
-exploración produce una observación; el monitor devuelve "no hacer nada" o
+escaneo produce una observación; el monitor devuelve "no hacer nada" o
 "conectarse a este SSID".
 
 1. **Wi-Fi is off** (Wi-Fi desactivado): Whyfy nunca activa el Wi-Fi, ni cambia de
-   red, ni explora. El menú indica que el Wi-Fi está desactivado hasta que lo
+   red, ni escanea. El menú indica que el Wi-Fi está desactivado hasta que lo
    vuelvas a activar.
 2. **Failed join backoff** (espera tras un fallo de conexión): tras una conexión fallida
-   espera 30 s, duplicándose con cada fallo hasta 5 minutos. Las exploraciones se
+   espera 30 s, duplicándose con cada fallo hasta 5 minutos. Los escaneos se
    pausan durante la espera; las acciones manuales siguen funcionando.
 3. **Disconnected** (sin conexión): conéctate inmediatamente a la red permitida
-   más fuerte de la exploración. El tiempo de enfriamiento no retrasa la reconexión.
-4. **Connected** (conectado): solo mejora cuando se cumple todo esto:
+   más fuerte del escaneo. El tiempo de enfriamiento no retrasa la reconexión.
+4. **Connected** (conectado): solo cambia a una red mejor cuando se cumple todo esto:
    - la red permitida más fuerte es un SSID distinto;
    - es al menos `switch_threshold_dbm` mejor que la red actual **en la misma
-     escala de exploración**: ambos valores proceden de la exploración, usando el
+     escala de escaneo**: ambos valores proceden del escaneo, usando el
      BSSID más fuerte de cada red. La lectura en vivo de la interfaz está en otra
-     escala y nunca se compara con los valores de exploración. Si el SSID actual
-     falta en la exploración (o solo tiene RSSI 0), esa exploración ni cambia de
+     escala y nunca se compara con los valores de escaneo. Si el SSID actual
+     falta en el escaneo (o solo tiene RSSI 0), ese escaneo ni cambia de
      red ni cuenta como confirmación, y se reinicia cualquier candidato pendiente;
    - ha pasado el tiempo de enfriamiento tras la última conexión correcta;
-   - fue la red permitida más fuerte en `confirm_scans` exploraciones consecutivas.
+   - fue la red permitida más fuerte en `confirm_scans` escaneos consecutivos.
 
 Las redes permitidas son la **lista blanca** cuando no está vacía; si no, tus
 **redes guardadas del sistema** (redes guardadas de macOS, conexiones de
@@ -438,9 +438,9 @@ RSSI 0, los nombres vacíos y los nombres `<redacted>` nunca son candidatos. Los
 SSID duplicados se reducen a su BSSID más fuerte.
 
 El RSSI de la red conectada se muestra como un solo valor en todas partes: título
-de la barra de menús, tarjeta principal, su fila en Saved nearby, el historial de
+de la barra de menús, tarjeta principal, su fila en la lista de redes guardadas cercanas, el historial de
 la minigráfica y `whyfy --status`. Usa la lectura más fuerte de la red actual en
-la última exploración cuando esa exploración la contiene, y si no, recurre a la
+el último escaneo cuando ese escaneo la contiene, y si no, recurre a la
 lectura en vivo de la interfaz. El historial de la minigráfica se reinicia cuando
 cambian el SSID conectado o esa fuente, así que nunca dibuja escalas mezcladas.
 
@@ -478,7 +478,7 @@ valores predeterminados.
 
 | Campo | Valor predeterminado | Valores válidos | Significado |
 |---|---|---|---|
-| `scan_interval` | `"5s"` | `250ms` a `1h`, o segundos como número | Tiempo entre exploraciones |
+| `scan_interval` | `"5s"` | `250ms` a `1h`, o segundos como número | Tiempo entre escaneos |
 | `switch_threshold_dbm` | `10` | entero `1`–`60` | Ganancia mínima de RSSI para justificar una mejora |
 | `cooldown_period` | `"5m"` | `1s` a `24h`, o segundos como número | Espera tras una conexión correcta antes de otra mejora |
 | `whitelist` | `[]` | hasta 64 SSID, cada uno de 1–32 bytes | Solo se permite conectarse a estos SSID; vacío significa usar las redes guardadas |
@@ -499,7 +499,7 @@ El CLI nunca toca el Wi-Fi por sí mismo; habla con la aplicación en ejecución
 
 ```sh
 whyfy --status      # estado actual de la aplicación
-whyfy --scan        # pide a la aplicación que explore; imprime las redes cercanas
+whyfy --scan        # pide a la aplicación que escanee; imprime las redes cercanas
 whyfy --help
 whyfy --version
 ```
@@ -518,8 +518,8 @@ carpeta que contiene `whyfy.exe`; en Command Prompt, ejecuta `whyfy`.
 
 `--enable-login` y `--disable-login` los usan `make install`/`uninstall`;
 ejecútalos a través de `~/Applications/Whyfy.app/Contents/MacOS/whyfy`. En Linux
-activan o desactivan la entrada de inicio automático XDG; en Windows, activa o
-desactiva Start at login en el panel emergente.
+activan o desactivan la entrada de inicio automático XDG; en Windows,
+actívalo o desactívalo en el panel emergente.
 
 ## Arquitectura
 
@@ -534,7 +534,7 @@ Objective-C para las API de macOS y archivos C para las API de Linux y Windows.
 ├── config.blood            # análisis de configuración JSON, análisis de duraciones, validación
 ├── platform.blood          # envoltorios tipados sobre la capa C
 ├── paths.blood             # ubicaciones de archivos bajo $HOME (por SO)
-├── protocol.blood          # resultado de exploración JSON (CLI) y modelo de UI del panel
+├── protocol.blood          # resultado de escaneo JSON (CLI) y modelo de UI del panel
 ├── cli.blood               # --status, --scan, ayudantes del elemento de inicio
 ├── app_tests.blood         # 9 pruebas de inicio de la app, actualización y peticiones del CLI
 ├── core_tests.blood        # 28 pruebas de cambio, escala RSSI y reglas de clasificación
@@ -573,7 +573,7 @@ Objective-C para las API de macOS y archivos C para las API de Linux y Windows.
 ```
 
 Blood gestiona cada decisión, el bucle, el estado de la UI y el CLI. En cada
-fotograma, Blood codifica un `UiModel` (texto principal, historial de señal,
+ciclo, Blood codifica un `UiModel` (texto principal, historial de señal,
 leyenda automática, filas ordenadas, aviso) como JSON y lo pasa a
 `wf_ui_update`; el panel emergente nativo solo dibuja ese modelo y devuelve los
 clics como una máscara de bits. No tiene lógica de cambio de red. La UI de Linux
@@ -584,7 +584,7 @@ directamente con la ABI de C, así que el proyecto no depende del paquete `objc`
 de Blood (que es solo para el espacio de trabajo y se rechaza para paquetes
 externos en el momento de escribir esto).
 
-Las exploraciones y conexiones usan manejadores opacos creados por la capa nativa y
+Los escaneos y conexiones usan manejadores opacos creados por la capa nativa y
 consultados desde Blood mientras `ui_pump` mantiene vivo el bucle de ejecución
 entre medias. `monitor.decide` permanece puro, y por eso las reglas de cambio se
 prueban sin Wi-Fi real.
@@ -592,9 +592,9 @@ prueban sin Wi-Fi real.
 ## Qué se probó
 
 - **macOS:** en hardware real. Se verificó el comportamiento en vivo en el Mac de
-  desarrollo: permiso de ubicación entre recompilaciones, exploraciones reales de
+  desarrollo: permiso de ubicación entre recompilaciones, escaneos reales de
   SSID/RSSI, reconexión automática tras la desconexión, cambio automático entre
-  dos redes guardadas en ambas direcciones y estado/exploración del CLI frente a
+  dos redes guardadas en ambas direcciones y estado/escaneo del CLI frente a
   la aplicación en ejecución.
 - **Linux:** con Wi-Fi simulado (radios `mac80211_hwsim` y hostapd) y el
   NetworkManager real en una pantalla virtual (Xvfb). Linux no se probó en
@@ -616,7 +616,7 @@ cualquier dato personal antes de publicar registros o capturas de pantalla.
 - **CoreWiFi es un framework privado.** Se verificó en macOS 27.2. Puede cambiar o
   desaparecer en cualquier actualización de macOS. Whyfy comprueba cada clase y
   selector antes de usarlos y recurre a `networksetup`; si ninguno de los dos
-  puede conectarse, el fallo se registra con espera. Solo las redes personales (PSK)
+  puede conectarse, el fallo se registra y se aplica una espera progresiva (backoff). Solo las redes personales (PSK)
   guardadas en modo sistema son elegibles para la ruta privada.
 - **El permiso de ubicación está ligado a la firma.** La firma ad-hoc pierde el
   permiso en cada recompilación, por eso la aplicación se firma con el
@@ -633,8 +633,7 @@ cualquier dato personal antes de publicar registros o capturas de pantalla.
   (requiere aprobación), aprueba Whyfy en
   **System Settings → General → Login Items** (Ajustes del Sistema → General →
   Elementos de inicio).
-- **El archivo de estado puede quedar obsoleto** si la aplicación se mata en
-  lugar de cerrarse; `--status` imprime lo que haya hasta que la aplicación vuelva
+- **El archivo de estado puede quedar obsoleto** si se fuerza el cierre de la aplicación en lugar de cerrarla; `--status` imprime lo que haya hasta que la aplicación vuelva
   a ejecutarse.
 - **Una conexión fallida en Linux puede bloquear lo suficiente para que `--scan`
   agote el tiempo de espera.** Volver a la red anterior tras una conexión fallida
@@ -644,9 +643,9 @@ cualquier dato personal antes de publicar registros o capturas de pantalla.
   con radios simuladas y Windows solo con Wi-Fi simulado.
 - **Las pruebas cubren las reglas y la configuración, no el Wi-Fi en vivo.**
   Comportamiento en vivo verificado en el Mac de desarrollo: permiso de ubicación
-  entre recompilaciones, exploraciones reales de SSID/RSSI, reconexión automática
+  entre recompilaciones, escaneos reales de SSID/RSSI, reconexión automática
   tras la desconexión, cambio automático entre dos redes guardadas en ambas
-  direcciones y estado/exploración del CLI frente a la aplicación en ejecución.
+  direcciones y estado/escaneo del CLI frente a la aplicación en ejecución.
 
 ## Licencia
 
