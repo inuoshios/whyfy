@@ -482,7 +482,7 @@ valores predeterminados.
 | `switch_threshold_dbm` | `10` | entero `1`–`60` | Ganancia mínima de RSSI para justificar una mejora |
 | `cooldown_period` | `"5m"` | `1s` a `24h`, o segundos como número | Espera tras una conexión correcta antes de otra mejora |
 | `whitelist` | `[]` | hasta 64 SSID, cada uno de 1–32 bytes | Solo se permite conectarse a estos SSID; vacío significa usar las redes guardadas |
-| `confirm_scans` | `3` | entero `1`–`20` | Exploraciones consecutivas más fuertes antes de una mejora |
+| `confirm_scans` | `3` | entero `1`–`20` | Escaneos consecutivos más fuertes antes de una mejora |
 | `apple_provider` | `false` | booleano | Aceptado e ignorado para configuraciones antiguas |
 
 Las duraciones aceptan cadenas como `"300ms"`, `"1m30s"`, `"1.5s"` y `"1h"`.
