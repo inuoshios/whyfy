@@ -18,7 +18,7 @@ perdue.
 | Windows 10 et 11 (x64) | `.zip` depuis [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Expérimental |
 
 Whyfy est une seule application qui peut démarrer à l'ouverture de session ; il
-n'y a pas de démon séparé à lancer ou à garder à l'écart.
+n'y a pas de démon séparé à lancer ni à surveiller.
 
 <p align="center">
   <picture>
@@ -147,8 +147,8 @@ Pour mettre à jour, quittez Whyfy, extrayez la nouvelle archive et exécutez
 installés et l'entrée de démarrage automatique, et conserve `~/.config/whyfy` et
 `~/.local/state/whyfy`. Les deux scripts refusent de s'exécuter en tant que root.
 
-Le démarrage à l'ouverture de session se bascule dans la fenêtre contextuelle,
-ou avec :
+Le démarrage à l'ouverture de session s'active ou se désactive dans la fenêtre
+contextuelle, ou avec :
 
 ```sh
 whyfy --enable-login
@@ -208,7 +208,7 @@ Windows affiche une erreur indiquant `VCRUNTIME140.dll was not found` et
 
 <https://aka.ms/vc14/vc_redist.x64.exe>
 
-La version Windows n'est pas signée par code. Lorsque vous démarrez
+La version Windows n'est pas signée. Lorsque vous démarrez
 `whyfy.exe`, Microsoft Defender SmartScreen peut afficher « Windows protected
 your PC » ou indiquer qu'il a empêché le démarrage d'une application non
 reconnue. Cliquez sur **More info** (Plus d'informations), puis sur
@@ -459,12 +459,13 @@ avec un RSSI de 0, les noms vides et les noms `<redacted>` ne sont jamais
 candidats. Les SSID en double sont fusionnés sur leur BSSID le plus fort.
 
 Le RSSI du réseau connecté s'affiche comme une seule valeur partout : titre de la
-barre de menus, carte principale, sa ligne dans Saved nearby, l'historique de la
+barre de menus, carte principale, sa ligne dans la liste « Réseaux enregistrés à
+proximité », l'historique de la
 mini-courbe et `whyfy --status`. Il utilise la lecture la plus forte du réseau
 actuel dans la dernière analyse lorsque celle-ci le contient, et revient sinon à
 la lecture en direct de l'interface. L'historique de la mini-courbe redémarre
-lorsque le SSID connecté ou cette source change, afin de ne jamais tracer
-d'échelles mélangées.
+lorsque le SSID connecté ou cette source change, afin de ne jamais afficher
+des échelles mélangées.
 
 ## Configuration
 
@@ -503,7 +504,7 @@ par défaut.
 | `scan_interval` | `"5s"` | `250ms` à `1h`, ou des secondes sous forme de nombre | Temps entre les analyses |
 | `switch_threshold_dbm` | `10` | entier `1`–`60` | Gain RSSI minimal justifiant une amélioration |
 | `cooldown_period` | `"5m"` | `1s` à `24h`, ou des secondes sous forme de nombre | Attente après une connexion réussie avant une autre amélioration |
-| `whitelist` | `[]` | jusqu'à 64 SSID, chacun de 1 à 32 octets | Seuls ces SSID peuvent être rejoints ; vide signifie utiliser les réseaux enregistrés |
+| `whitelist` | `[]` | jusqu'à 64 SSID, chacun de 1 à 32 octets | On ne peut se connecter qu'à ces SSID ; vide signifie utiliser les réseaux enregistrés |
 | `confirm_scans` | `3` | entier `1`–`20` | Analyses consécutives plus fortes avant une amélioration |
 | `apple_provider` | `false` | booléen | Accepté et ignoré pour les anciennes configurations |
 
@@ -511,7 +512,7 @@ Les durées acceptent des chaînes comme `"300ms"`, `"1m30s"`, `"1.5s"` et
 `"1h"`. Les nombres sont des secondes.
 
 Une entrée de la liste blanche doit aussi être un réseau enregistré dans le
-système pour pouvoir être rejoint sans mot de passe : un réseau enregistré macOS,
+système pour pouvoir s'y connecter sans mot de passe : un réseau enregistré macOS,
 une connexion NetworkManager enregistrée sous Linux ou un profil Wi-Fi enregistré
 sous Windows. La liste blanche ne fait que restreindre ce que Whyfy est autorisé à
 choisir.
@@ -568,9 +569,9 @@ Objective-C pour les API macOS et des fichiers C pour les API Linux et Windows.
 ├── version_tests.blood     # 1 test de cohérence de VERSION
 ├── LICENSE                 # licence MIT
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, connexion CoreWiFi, journaux, élément d'ouverture de session
-├── native/whyfy_ui.m       # fenêtre contextuelle AppKit personnalisée : dessin, test de survol, élément de barre d'état
+├── native/whyfy_ui.m       # fenêtre contextuelle AppKit personnalisée : dessin, détection des clics, élément de barre d'état
 ├── native/whyfy_mac_theme.h  # palette de la fenêtre contextuelle macOS partagée avec le test de contraste
-├── native/whyfy_panel_toggle.h  # politique de bascule et de test de survol du panneau de la barre de menus
+├── native/whyfy_panel_toggle.h  # politique de bascule et de détection des clics du panneau de la barre de menus
 ├── native/linux/           # backend NetworkManager, fenêtre contextuelle GTK, tray StatusNotifierItem
 ├── native/windows/         # backend WLAN natif, fenêtre contextuelle Win32, icône de zone de notification
 ├── tests/
@@ -596,7 +597,7 @@ Objective-C pour les API macOS et des fichiers C pour les API Linux et Windows.
 └── package.blood           # manifeste Blood, symboles FFI, frameworks, source natif
 ```
 
-Blood gère chaque décision, la boucle, l'état de l'UI et le CLI. À chaque image,
+Blood gère chaque décision, la boucle, l'état de l'UI et le CLI. À chaque cycle,
 Blood encode un `UiModel` (texte principal, historique du signal, légende
 automatique, lignes classées, avis) en JSON et le transmet à `wf_ui_update` ; la
 fenêtre contextuelle native dessine uniquement ce modèle et renvoie les clics sous
@@ -622,7 +623,7 @@ testées sans vrai Wi-Fi.
   du CLI face à l'application en cours d'exécution.
 - **Linux :** avec du Wi-Fi simulé (radios `mac80211_hwsim` et hostapd) et le vrai
   NetworkManager sur un écran virtuel (Xvfb). Linux n'a pas été testé sur du vrai
-  matériel Wi-Fi ni dans une véritable session de bureau. Le binaire de version a
+  matériel Wi-Fi ni dans une véritable session de bureau. Le binaire de release a
   été vérifié sur Ubuntu 22.04 et 24.04, Debian 12 et 13 et Fedora 45, et les
   paquets ont été installés, mis à jour et supprimés sur Ubuntu 24.04.
 - **Windows :** uniquement avec du Wi-Fi simulé, sur des machines de compilation
@@ -641,7 +642,7 @@ publier des journaux ou des captures d'écran.
 - **CoreWiFi est un framework privé.** Il a été vérifié sur macOS 27.2. Il peut
   changer ou disparaître dans n'importe quelle mise à jour de macOS. Whyfy vérifie
   chaque classe et sélecteur avant utilisation et se rabat sur `networksetup` ; si
-  aucun des deux ne peut se connecter, l'échec est journalisé avec une attente.
+  aucun des deux ne peut se connecter, l'échec est journalisé et une temporisation est appliquée.
   Seuls les réseaux personnels (PSK) enregistrés en mode système sont éligibles au
   chemin privé.
 - **L'autorisation de localisation est liée à la signature.** La signature ad hoc
@@ -649,13 +650,13 @@ publier des journaux ou des captures d'écran.
   signée avec le certificat local de `make cert`. Supprimer le certificat ou
   modifier l'identifiant de bundle oblige à approuver à nouveau l'accès à la
   localisation.
-- **Les versions de publication ne sont pas encore notariées.** Ce Mac n'a pas de
+- **Les compilations de release ne sont pas encore notariées.** Ce Mac n'a pas de
   certificat Apple Developer ID ; le DMG/ZIP utilise donc le certificat local et
   le cask Homebrew supprime la quarantaine après installation. Pour obtenir des
   téléchargements acceptés par Gatekeeper, compilez avec une identité Developer ID
   Application (`SIGN_ID`, `SIGN_FLAGS="--timestamp --options runtime"`), notarisez
   avec `NOTARIZE=1 NOTARY_PROFILE=... make package` et publiez le DMG obtenu dans
-  la même version.
+  la même publication.
 - **Start at login** utilise `SMAppService`. Si macOS signale "requires approval"
   (nécessite une approbation), approuvez Whyfy dans
   **System Settings → General → Login Items** (Réglages Système → Général →
