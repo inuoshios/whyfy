@@ -17,7 +17,7 @@ quando a conexão cai.
 | Windows 10 e 11 (x64) | `.zip` do [GitHub Releases](https://github.com/inuoshios/whyfy/releases) | Experimental |
 
 O Whyfy é um único aplicativo que pode iniciar ao fazer login; não há um daemon
-separado para executar ou manter fora do caminho.
+separado para executar nem para monitorar.
 
 <p align="center">
   <picture>
@@ -91,8 +91,8 @@ Baixe a versão mais recente do
 [GitHub Releases](https://github.com/inuoshios/whyfy/releases) e verifique
 primeiro com o arquivo `.sha256`. Use `whyfy_<version>_amd64.deb` no Ubuntu e
 Debian, ou `whyfy-<version>-linux-x64.tar.gz` em qualquer distribuição suportada,
-incluindo Fedora. O Whyfy usa o NetworkManager para ler e entrar em redes, e
-entra apenas em conexões já salvas no NetworkManager.
+incluindo Fedora. O Whyfy usa o NetworkManager para ler e se conectar a redes, e
+só se conecta a conexões já salvas no NetworkManager.
 
 Do `.deb`:
 
@@ -170,15 +170,15 @@ Para o `.deb`, execute
 `cp /usr/share/doc/whyfy/config.example.json ~/.config/whyfy/config.json` em vez
 disso.
 
-Notas sobre a bandeja e a área de trabalho:
+Notas sobre a bandeja e o ambiente de desktop:
 
 - No GNOME, a bandeja precisa da extensão AppIndicator (o Ubuntu já a traz). Pelo
-  comportamento publicado dessas áreas de trabalho, um clique abre o menu da
-  bandeja e um clique duplo abre o popover no GNOME; no KDE e em áreas de
-  trabalho semelhantes, um clique abre o popover. Essas ações de clique são
-  esperadas, não testadas em uma sessão de área de trabalho real.
-- No Wayland, a área de trabalho decide onde o popover aparece.
-- Se uma senha salva estiver errada ou ausente, a área de trabalho pode pedi-la.
+  comportamento publicado desses ambientes de desktop, um clique abre o menu da
+  bandeja e um clique duplo abre o popover no GNOME; no KDE e em ambientes de
+  desktop semelhantes, um clique abre o popover. Essas ações de clique são
+  esperadas, não testadas em uma sessão de desktop real.
+- No Wayland, o ambiente de desktop decide onde o popover aparece.
+- Se uma senha salva estiver errada ou ausente, o ambiente de desktop pode pedi-la.
 - O NetworkManager informa a intensidade do sinal como um valor de qualidade de 0
   a 100. O Whyfy mapeia isso para -100 a -40 dBm, então sinais mais fortes que
   cerca de -40 dBm são todos exibidos como -40.
@@ -369,7 +369,7 @@ abrir o popover do Whyfy. O título mostra `∞ −46` (RSSI atual), `∞ ?` (n�
 conectado ou bloqueado) ou `∞ off` (Wi-Fi desligado).
 
 O popover segue a aparência clara ou escura do sistema. Ele é quase sólido, com
-uma base na cor do tema sobre um leve toque de vidro para que o texto continue
+uma base na cor do tema sobre um leve efeito de vidro para que o texto continue
 legível sobre qualquer janela:
 
 - **Current network card** (cartão da rede atual): orbe de Wi-Fi com um ponto de
@@ -377,7 +377,7 @@ legível sobre qualquer janela:
   minigráfico de sinal de 16 segundos. A cor muda de verde-azulado para âmbar
   quente quando o sinal está fraco.
 - **Scan now / Reconnect tiles** (blocos Escanear agora / Reconectar): atualiza as
-  redes próximas ou entra imediatamente na rede permitida mais forte (funciona
+  redes próximas ou se conecta imediatamente à rede permitida mais forte (funciona
   mesmo com o Auto switch desligado).
 - **Auto switch card** (cartão de troca automática): liga ou desliga a troca
   automática; a legenda mostra o que o Whyfy está fazendo (`watching saved
@@ -388,22 +388,22 @@ legível sobre qualquer janela:
   mais fortes da última varredura, com barras de sinal, RSSI e etiquetas de status
   (`Connected` (Conectado), `Best` (Melhor)). Durante uma melhoria, a linha de
   destino mostra quanto mais forte ela é e se está confirmando ou conectando.
-- **Start at login pill** (pílula Start at login): alterna o item de login.
-- **Logs button and Quit pill** (botão de logs e pílula Quit).
+- **Start at login pill** (botão Start at login em formato de pílula): alterna o item de login.
+- **Logs button and Quit pill** (botão de logs e botão Quit em formato de pílula).
 - **Permission card** (cartão de permissão): aparece no lugar do conteúdo ao vivo
   quando o acesso à Localização está ausente ou negado, com um botão
   **Open Location Settings…** (Abrir configurações de Localização…).
 
 Avisos de curta duração (resultados de conexão, de varredura, erros de
-configuração) aparecem como uma pequena pílula acima do rodapé. Escanear e
+configuração) aparecem como um pequeno aviso em formato de pílula acima do rodapé. Escanear e
 conectar nunca bloqueiam o popover: uma conexão continua atualizando-o e uma
 segunda conexão não pode começar antes que a primeira termine.
 
 ## Como a troca funciona
 
 As regras ficam em `core.blood` e são independentes do sistema operacional. Cada
-varredura gera uma observação; o monitor retorna "não fazer nada" ou "entrar
-neste SSID".
+varredura gera uma observação; o monitor retorna "não fazer nada" ou "conectar-se a
+este SSID".
 
 1. **Wi-Fi is off** (Wi-Fi desligado): o Whyfy nunca liga o Wi-Fi, não troca nem
    faz varredura. O menu diz que o Wi-Fi está desligado até você ligá-lo
@@ -411,10 +411,10 @@ neste SSID".
 2. **Failed join backoff** (espera após falha de conexão): após uma conexão
    falha, espera 30 s, dobrando a cada falha até 5 minutos. As varreduras pausam
    durante a espera; ações manuais continuam funcionando.
-3. **Disconnected** (desconectado): entre imediatamente na rede permitida mais
-   forte da varredura. O tempo de resfriamento não atrasa a reconexão.
-4. **Connected** (conectado): melhore apenas quando todas estas condições forem
-   verdadeiras:
+3. **Disconnected** (desconectado): conecte-se imediatamente à rede permitida
+   mais forte da varredura. O tempo de resfriamento não atrasa a reconexão.
+4. **Connected** (conectado): passe para uma rede melhor apenas quando todas estas
+   condições forem verdadeiras:
    - a rede permitida mais forte é um SSID diferente;
    - ela é pelo menos `switch_threshold_dbm` melhor que a rede atual **na mesma
      escala de varredura**: ambos os valores vêm da varredura, usando o BSSID
@@ -429,11 +429,11 @@ neste SSID".
 As redes permitidas são a **lista de permissões** quando não está vazia; caso
 contrário, são as suas **redes salvas do sistema** (redes salvas do macOS,
 conexões do NetworkManager no Linux ou perfis de Wi-Fi salvos no Windows).
-Entradas com RSSI 0, nomes vazios e nomes `<redacted>` nunca são candidatas.
+Entradas com RSSI 0, nomes vazios e nomes `<redacted>` nunca são candidatos.
 SSIDs duplicados são reduzidos ao seu BSSID mais forte.
 
 O RSSI da rede conectada é mostrado como um único valor em todos os lugares:
-título da barra de menus, cartão principal, sua linha em Saved nearby, o histórico
+título da barra de menus, cartão principal, sua linha na lista de redes salvas próximas, o histórico
 do minigráfico e `whyfy --status`. Ele usa a leitura mais forte da rede atual na
 última varredura quando essa varredura a contém, e recorre à leitura ao vivo da
 interface caso contrário. O histórico do minigráfico reinicia quando o SSID
@@ -475,7 +475,7 @@ Valores inválidos são rejeitados: o Whyfy registra o motivo no log, mostra
 | `scan_interval` | `"5s"` | `250ms` a `1h`, ou segundos como número | Tempo entre varreduras |
 | `switch_threshold_dbm` | `10` | inteiro `1`–`60` | Ganho mínimo de RSSI para justificar uma melhoria |
 | `cooldown_period` | `"5m"` | `1s` a `24h`, ou segundos como número | Espera após uma conexão bem-sucedida antes de outra melhoria |
-| `whitelist` | `[]` | até 64 SSIDs, cada um com 1–32 bytes | Apenas estes SSIDs podem ser acessados; vazio significa usar as redes salvas |
+| `whitelist` | `[]` | até 64 SSIDs, cada um com 1–32 bytes | Só é possível conectar-se a estes SSIDs; vazio significa usar as redes salvas |
 | `confirm_scans` | `3` | inteiro `1`–`20` | Varreduras consecutivas mais fortes antes de uma melhoria |
 | `apple_provider` | `false` | booleano | Aceito e ignorado para configurações antigas |
 
@@ -483,7 +483,7 @@ Durações aceitam strings como `"300ms"`, `"1m30s"`, `"1.5s"` e `"1h"`. Número
 são segundos.
 
 Uma entrada da lista de permissões também precisa ser uma rede salva no sistema
-para ser acessada sem senha: uma rede salva do macOS, uma conexão salva do
+para que seja possível conectar-se sem senha: uma rede salva do macOS, uma conexão salva do
 NetworkManager no Linux ou um perfil de Wi-Fi salvo no Windows. A lista de
 permissões apenas restringe o que o Whyfy pode escolher.
 
@@ -540,9 +540,9 @@ Windows.
 ├── version_tests.blood     # 1 teste de consistência do VERSION
 ├── LICENSE                 # licença MIT
 ├── native/whyfy.m          # CoreLocation, CoreWLAN, conexão via CoreWiFi, logs, item de login
-├── native/whyfy_ui.m       # popover AppKit personalizado: desenho, teste de acerto, item de status
+├── native/whyfy_ui.m       # popover AppKit personalizado: desenho, detecção de cliques, item de status
 ├── native/whyfy_mac_theme.h  # paleta do popover do macOS compartilhada com o teste de contraste
-├── native/whyfy_panel_toggle.h  # política de alternância e teste de acerto do painel da barra de menus
+├── native/whyfy_panel_toggle.h  # política de alternância e detecção de cliques do painel da barra de menus
 ├── native/linux/           # backend NetworkManager, popover GTK, bandeja StatusNotifierItem
 ├── native/windows/         # backend WLAN nativo, popover Win32, ícone de bandeja
 ├── tests/
@@ -569,7 +569,7 @@ Windows.
 ```
 
 O Blood cuida de todas as decisões, do loop, do estado da UI e do CLI. A cada
-quadro, o Blood codifica um `UiModel` (texto principal, histórico de sinal,
+ciclo, o Blood codifica um `UiModel` (texto principal, histórico de sinal,
 legenda automática, linhas ordenadas, aviso) como JSON e o passa para
 `wf_ui_update`; o popover nativo apenas desenha esse modelo e reporta cliques de
 volta como uma máscara de bits. Ele não tem lógica de troca. A UI do Linux é
@@ -594,7 +594,7 @@ testadas sem Wi-Fi real.
   aplicativo em execução.
 - **Linux:** com Wi-Fi simulado (rádios `mac80211_hwsim` e hostapd) e o
   NetworkManager real em uma tela virtual (Xvfb). O Linux não foi testado em
-  hardware Wi-Fi real nem em uma sessão de área de trabalho real. O binário da
+  hardware Wi-Fi real nem em uma sessão de desktop real. O binário da
   versão foi verificado no Ubuntu 22.04 e 24.04, Debian 12 e 13 e Fedora 45, e os
   pacotes foram instalados, atualizados e removidos no Ubuntu 24.04.
 - **Windows:** apenas com Wi-Fi simulado, em máquinas de build sem adaptador
@@ -602,8 +602,8 @@ testadas sem Wi-Fi real.
 
 Relatos de bugs são bem-vindos em
 [github.com/inuoshios/whyfy/issues](https://github.com/inuoshios/whyfy/issues).
-Inclua a versão do Whyfy (`whyfy --version`), seu sistema operacional e versão da
-área de trabalho ou do Windows, o que você fez, o que aconteceu e as linhas de
+Inclua a versão do Whyfy (`whyfy --version`), seu sistema operacional e versão do
+ambiente de desktop ou do Windows, o que você fez, o que aconteceu e as linhas de
 log relevantes. Remova ou substitua nomes de redes Wi-Fi (SSIDs), BSSIDs e
 quaisquer dados pessoais antes de publicar logs ou capturas de tela.
 
@@ -612,7 +612,7 @@ quaisquer dados pessoais antes de publicar logs ou capturas de tela.
 - **CoreWiFi é um framework privado.** Foi verificado no macOS 27.2. Ele pode
   mudar ou desaparecer em qualquer atualização do macOS. O Whyfy verifica cada
   classe e seletor antes de usar e recorre ao `networksetup`; se nenhum dos dois
-  conseguir conectar, a falha é registrada no log com espera. Apenas redes
+  conseguir conectar, a falha é registrada no log e uma espera progressiva (backoff) é aplicada. Apenas redes
   pessoais (PSK) salvas em modo de sistema são elegíveis para o caminho privado.
 - **A permissão de Localização está atrelada à assinatura.** A assinatura ad-hoc
   perde a autorização a cada recompilação, por isso o aplicativo é assinado com o
@@ -635,7 +635,7 @@ quaisquer dados pessoais antes de publicar logs ou capturas de tela.
 - **Uma conexão Linux com falha pode bloquear tempo suficiente para o `--scan`
   expirar.** Voltar à rede antiga após uma conexão falha pode levar até cerca de
   15 s. Se `whyfy --scan` expirar durante essa conexão, execute-o novamente.
-- **Hardware Wi-Fi real do Linux e do Windows não foi testado.** O Linux foi
+- **O hardware Wi-Fi real do Linux e do Windows não foi testado.** O Linux foi
   testado com rádios simulados e o Windows apenas com Wi-Fi simulado.
 - **Os testes cobrem as regras e a configuração, não o Wi-Fi ao vivo.**
   Comportamento ao vivo verificado no Mac de desenvolvimento: permissão de
